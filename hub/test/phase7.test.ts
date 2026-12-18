@@ -549,8 +549,22 @@ describe("Phase 7: chat Laptri tool, attachment, and download endpoint", () => {
       assert.equal(download.bytes.subarray(0, 2).toString("latin1"), "PK");
       assert.ok(repo.auditLogs.some((log) => log.action === "report.downloaded"));
 
+      const listUnauth = await callAdmin(server, "GET", "/api/admin/reports");
+      assert.equal(listUnauth.statusCode, 401);
+
+      const list = await callAdmin(server, "GET", "/api/admin/reports", {
+        token: ADMIN_TOKEN,
+      });
+      assert.equal(list.statusCode, 200);
+      const listJson = JSON.parse(list.text) as {
+        reports: { id: string; title: string; filename: string; byte_size: number }[];
+      };
+      assert.ok(listJson.reports.some((r) => r.id === artifact.id && r.filename === artifact.filename));
+
       const html = await callAdmin(server, "GET", "/");
-      assert.match(html.text, /General Chat \(Laptri\)/);
+      assert.match(html.text, /id="tab-laptri"/);
+      assert.match(html.text, /id="view-laptri"/);
+      assert.match(html.text, /Generated Reports/);
       const js = await callAdmin(server, "GET", "/app.js");
       assert.match(js.text, /msg\.report_artifact/);
       assert.match(js.text, /Download \.xlsx/);

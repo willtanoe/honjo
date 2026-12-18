@@ -55,6 +55,7 @@ export {
 } from "./engine/itop/exporter.ts";
 export {
   handleDownloadReport,
+  handleListReports,
   serializeReportArtifact,
 } from "./api/admin/reports.ts";
 export {

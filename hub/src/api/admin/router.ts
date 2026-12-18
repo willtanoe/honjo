@@ -21,7 +21,7 @@ import {
   handlePatchItopAsset,
   handleUploadItopBaseline,
 } from "./itop.ts";
-import { handleDownloadReport } from "./reports.ts";
+import { handleDownloadReport, handleListReports } from "./reports.ts";
 import { handleAdminRunTriage } from "./triage.ts";
 import {
   handleListUpdateReleases,
@@ -137,6 +137,10 @@ export async function routeAdminApiRequest(
       parsedBody,
       deps.repository,
     );
+  }
+
+  if (pathname === "/api/admin/reports" && method === "GET") {
+    return handleListReports(deps.repository);
   }
 
   const reportDownloadMatch = REPORT_DOWNLOAD_REGEX.exec(pathname);

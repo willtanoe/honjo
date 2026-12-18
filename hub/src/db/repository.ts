@@ -402,6 +402,7 @@ export interface HubRepository extends AgentRepository {
     now?: Date,
   ): Promise<ReportArtifactRecord>;
   getReportArtifact(reportId: string): Promise<ReportArtifactRecord | null>;
+  listReportArtifacts(): Promise<readonly ReportArtifactRecord[]>;
   listFindings(filter?: {
     readonly from?: Date;
     readonly to?: Date;
@@ -2028,6 +2029,13 @@ export class PrismaAgentRepository implements HubRepository {
     });
   }
 
+  public async listReportArtifacts(): Promise<readonly ReportArtifactRecord[]> {
+    return this.prisma.$transaction(async (tx) => {
+      const rows = await tx.reportArtifact.findMany({ orderBy: { createdAt: "desc" } });
+      return rows.map(mapReportArtifactRow);
+    });
+  }
+
   public async listFindings(filter?: {
     readonly from?: Date;
     readonly to?: Date;
@@ -3122,6 +3130,12 @@ export class InMemoryAgentRepository implements HubRepository {
 
   public async getReportArtifact(reportId: string): Promise<ReportArtifactRecord | null> {
     return this.reportArtifacts.get(reportId) ?? null;
+  }
+
+  public async listReportArtifacts(): Promise<readonly ReportArtifactRecord[]> {
+    return [...this.reportArtifacts.values()].sort(
+      (a, b) => b.createdAt.getTime() - a.createdAt.getTime() || a.id.localeCompare(b.id),
+    );
   }
 
   public async listFindings(filter?: {

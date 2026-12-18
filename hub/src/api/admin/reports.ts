@@ -34,6 +34,16 @@ function safeDownloadFilename(filename: string): string {
   return cleaned.length > 0 ? cleaned : "report.xlsx";
 }
 
+export async function handleListReports(
+  repository: HubRepository,
+): Promise<AdminHttpResponse> {
+  const artifacts = await repository.listReportArtifacts();
+  return {
+    statusCode: 200,
+    body: { reports: artifacts.map(serializeReportArtifact) },
+  };
+}
+
 export async function handleDownloadReport(
   admin: VerifiedAdminIdentity,
   reportId: string,
