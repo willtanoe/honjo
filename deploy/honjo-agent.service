@@ -1,0 +1,38 @@
+[Unit]
+Description=Honjo Zero-Trust Host Agent
+After=network-online.target
+Wants=network-online.target
+# Never let the start-rate limiter stop restarts: the self-updater relies on systemd
+# restarting the new binary so it can reconcile a pending update or roll back to agent.prev.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=root
+Group=root
+ExecStart=/usr/local/bin/honjo-agent
+EnvironmentFile=-/etc/honjo/agent.env
+
+# A clean exit follows a signed self-update swap; always restart to enter the new binary.
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+# Hardening (required by Honjo production baseline).
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+ProtectKernelModules=true
+ProtectClock=true
+UMask=0077
+
+# State and quarantine vault directories, created with restricted permissions.
+StateDirectory=honjo-agent agent-vault
+StateDirectoryMode=0700
+LogsDirectory=honjo
+LogsDirectoryMode=0750
+
+[Install]
+WantedBy=multi-user.target
