@@ -1,154 +1,136 @@
-# DESIGN.md — Honjo Operational Console
+# DESIGN.md — Honjo Operational Console (Refined Dark)
 
-## 1. Design Philosophy & Aesthetic Direction
-- **Style:** Utilitarian Security & Operations Console (High-density, scannable, zero-fluff).
-- **Profiles:** `ENERGY 1` (calm, focused) / `RHYTHM 1` (tight, structured grid) / `MOTION 1` (minimal, functional transitions only).
-- **Theme:** Dark-mode first (reduces eye strain during long incident response sessions).
-- **Core Principle:** Evidence before action. Every destructive or state-changing action (ACC) must be visually anchored to its verified evidence, compatibility status, `precondition_digest`, and `expires_at` (TTL).
+## 1. Visual Direction & Benchmark
+- **Benchmark:** Linear, Vercel Dashboard, Tailscale Admin Console, Cloudflare Zero Trust.
+- **Character:** Calm, crisp, precision-engineered dark console. High signal-to-noise without looking like a raw HTML wireframe.
+- **Core Shifts from Raw Utilitarian:**
+  - Use **neutral obsidian/zinc surfaces** (NOT saturated navy blue).
+  - Separate hierarchy through **subtle surface stepping & whitespace**, NOT heavy 1px boxes around everything ("zero border-soup").
+  - Primary actions use **crisp high-contrast monochrome** (`#fafafa` bg / `#09090b` text) — reserve color strictly for status, severity, and active states.
 
 ---
 
-## 2. Color System (Semantic Tokens Only)
-Do not invent arbitrary hex codes. Use CSS custom properties strictly mapped to semantic roles:
-
+## 2. Color Tokens (Neutral Zinc + Hairlines)
 ```css
 :root {
-  /* Surfaces */
-  --bg-canvas: #0b0e14;        /* App background */
-  --bg-surface: #11161f;       /* Panels, cards, split-pane */
-  --bg-surface-hover: #171e2b; /* List item hover */
-  --bg-code: #080a0f;          /* Logs, file snippets, JSON payloads */
+  /* Surfaces (Neutral Zinc) */
+  --bg-canvas: #09090b;          /* Outer shell / window background */
+  --bg-sidebar: #0c0c0f;         /* Left rail / queue list */
+  --bg-surface: #121215;         /* Cards, drawers, active panels */
+  --bg-elevated: #18181b;        /* Inputs, popovers, dropdowns, modals */
+  --bg-hover: rgba(255, 255, 255, 0.04);
+  --bg-active: rgba(255, 255, 255, 0.07);
+  --bg-code: #0a0a0c;            /* Logs, JSON, snippets */
 
-  /* Borders */
-  --border-subtle: #1f2937;    /* Dividers, panel edges */
-  --border-strong: #374151;    /* Active inputs, selected cards */
+  /* Hairline Borders (low-opacity white, never harsh grey) */
+  --border-subtle: rgba(255, 255, 255, 0.07);
+  --border-default: rgba(255, 255, 255, 0.11);
+  --border-focus: rgba(255, 255, 255, 0.28);
 
-  /* Text */
-  --text-primary: #e5e7eb;     /* Main headings, primary values */
-  --text-secondary: #9ca3af;   /* Metadata, timestamps, labels */
-  --text-muted: #6b7280;       /* Disabled states, secondary hints */
+  /* Text Hierarchy */
+  --text-primary: #f4f4f5;       /* Titles, primary metrics, active labels */
+  --text-secondary: #a1a1aa;     /* Body, table cells, descriptions */
+  --text-muted: #71717a;         /* Placeholders, timestamps, section labels */
 
-  /* Semantic Status & Severity */
-  --status-critical: #ef4444;  /* Critical severity, Reject, Aborted/Drift */
-  --status-high: #f97316;      /* High severity, Warnings */
-  --status-medium: #eab308;    /* Pending ACC, Compatibility caution */
-  --status-safe: #22c55e;      /* Verified, Compatible, Healthy node */
-  --status-info: #3b82f6;      /* Active selection, Read-only tool calls */
+  /* Primary Monochrome Button */
+  --btn-primary-bg: #f4f4f5;
+  --btn-primary-text: #09090b;
+  --btn-primary-hover: #e4e4e7;
 
-  /* Subtle Status Backgrounds (12% opacity) */
-  --bg-critical-subtle: rgba(239, 68, 68, 0.12);
-  --bg-medium-subtle: rgba(234, 179, 8, 0.12);
-  --bg-safe-subtle: rgba(34, 197, 94, 0.12);
-  --bg-info-subtle: rgba(59, 130, 246, 0.12);
+  /* Status & Severity (Restrained, crisp dots & subtle tinted pills) */
+  --status-critical: #f87171;
+  --status-critical-bg: rgba(248, 113, 113, 0.10);
+  --status-critical-border: rgba(248, 113, 113, 0.25);
+
+  --status-high: #fb923c;
+  --status-high-bg: rgba(251, 146, 60, 0.10);
+
+  --status-warning: #facc15;
+  --status-warning-bg: rgba(250, 204, 21, 0.10);
+  --status-warning-border: rgba(250, 204, 21, 0.25);
+
+  --status-success: #4ade80;
+  --status-success-bg: rgba(74, 222, 128, 0.10);
+  --status-success-border: rgba(74, 222, 128, 0.22);
+
+  --status-info: #60a5fa;
+  --status-info-bg: rgba(96, 165, 250, 0.10);
 }
-3. Typography
-UI & Prose (--font-sans): Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif
 
-Technical Data (--font-mono): "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, monospace
+3. Shape, Elevation & Spacing
+Border Radius:
 
-Mandatory Monospace Usage:
+Panels, modals, drawers: 10px
 
-File paths (/home/tenant/public_html/...)
+Inputs, buttons, cards, badges: 6px
 
-Domain names & node_id
+Status dots & counters: 9999px (pill)
 
-precondition_digest (SHA-256) & Ed25519 signatures
+Elevation: Use subtle 1px solid var(--border-subtle) + ultra-soft box-shadow: 0 8px 30px rgba(0,0,0,0.45) on modals, drawers, and dropdowns only.
 
-expires_at (TTL countdowns & ISO timestamps)
+Spacing: Generous internal padding (16px–24px inside views, 12px–16px inside cards). Keep line widths constrained (max-width: 1280px centered for table/settings views, or clean split-pane filling viewport without cramped edges).
 
-Raw logs, file snippets, and ExecutionBundle JSON diffs
+4. Typography
+UI Font: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif (with -webkit-font-smoothing: antialiased and font-feature-settings: "cv02", "cv03", "cv04", "cv11").
 
-Scale:
+Mono Font: "JetBrains Mono", "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace (font-variant-numeric: tabular-nums).
 
-Page/Topbar Title: 14px (600 weight)
+Scale & Weight:
 
-Section Headers: 12px uppercase, 0.05em letter-spacing, --text-secondary
+Brand / View Title: 15px–18px, weight 600, letter-spacing -0.02em.
 
-Body / Chat: 13px, line-height 1.5
+Section Labels: 11px, weight 500, uppercase, letter-spacing 0.06em, --text-muted.
 
-Code / Logs / Digests: 12px, line-height 1.45, overflow-wrap: anywhere
+Body / UI Controls: 13px, line-height 1.5.
 
-4. Layout & Spacing Grid
-Base Unit: 4px grid (8px, 12px, 16px, 24px).
+Code / Paths / Digests / SN / IPs: 12px, --font-mono, overflow-wrap: anywhere.
 
-Top Bar (height: 48px, fixed):
+5. Layout Architecture (Clean Shell + Real Views)
+Single Slim Topbar (height: 52px, bottom border var(--border-subtle)):
 
-Left: App title (Honjo) + Environment badge.
+Left: Minimal logo mark + Honjo (NO phase badges like PHASE 5 CONSOLE).
 
-Right: Active Node count (e.g., 3/3 Nodes Online), Pending ACC counter badge.
+Center/Left-inline: Clean underline navigation tabs (NOT full-width boxes):
 
-Main Workspace (Desktop >= 1024px — Split-Pane):
+Inbox (ACC) (with tiny count badge)
 
-Left Pane (width: 340px fixed, scrollable):
+Chat & Laptri
 
-Filter bar: Status (pending_acc, approved, verified, all) & Severity (critical, high, medium).
+Assets (iTop)
 
-Compact ACC Queue List: Each item shows severity dot, domain + node_id (mono), short finding summary, and TTL remaining.
+Right: Minimal status pill (● 2 Online) + compact Disconnect / Token icon button.
 
-Selected item has 2px solid var(--status-info) left border and --bg-surface-hover.
+Auth Gate (Unauthenticated): DO NOT permanently stuff a token input inside the header. If not connected/missing token, show a clean centered card overlay (Enter Admin Token + Connect) over the dimmed canvas.
 
-Right Pane (flex: 1, split vertically or tabbed into 2 clear zones):
+View 1 — Inbox (ACC) (Master-Detail Split-Pane):
 
-Zone A — Finding & Gate ACC Detail:
+Left Rail (340px, border-right hairline): compact search/filter bar (status & severity pills) + scrollable finding rows with hover surface shift, 6px severity dot, domain mono title, muted node + TTL. Selected row uses --bg-active (no harsh outer border).
 
-Header: Finding title, node_id, domain, status badge, TTL countdown.
+Right Canvas (flex: 1, comfortable 24px–32px padding): Finding header, clean key-value metadata grid, collapsible evidence snippet (--bg-code), compatibility badge, execution plan summary, and bottom-right action bar (Reject ghost/outline + ACC & Sign crisp white primary button triggering confirmation modal).
 
-Evidence & Compatibility block: Monospace snippet + explicit compatibility verdict (PASSED / CONFLICT / RESTART REQUIRED).
+View 2 — Chat & Laptri (Full-Focus Workspace):
 
-Execution Plan Card: Action enum (quarantine_file, patch_pkg, reload_svc), exact target_path, and precondition_digest.
+Centered conversational container (max-width: 820px), scope selector pill bar at top (General / Laptri toggle vs Lock Domain selector), clean user/assistant bubbles, collapsible monospace tool-call rows, and sleek .xlsx attachment card (file icon, monospace filename, sheet tags, size, download button).
 
-Action Bar: Reject (secondary/outline) and ACC & Sign (primary, triggers confirmation).
+Composer anchored cleanly at bottom with rounded --bg-elevated container and integrated send button inside.
 
-Zone B — Ad-Hoc Scoped Chat Panel:
+View 3 — Assets (iTop) (Clean Data Table + Slide-Over Drawer):
 
-Context banner showing locked scope (e.g., Scope: web-a.com on node-01 | Read-Only Tools Active | 0/8 calls).
+Single unified header toolbar: Title + stat summary chips (Synced, Drift, New, Orphan) + one Export CSV dropdown/segmented menu (Servers, Services, Domains, Delta, Full Merged) + Upload Baseline button (opens styled dashed dropzone modal — NO raw browser <input type="file">).
 
-Message stream distinguishing User, Assistant, and collapsible ReadOnlyTool call/result cards (mono).
+Clean borderless-sided table (horizontal 1px row hairlines only, generous row height 44px, monospace SN/IP/Node ID, hover highlight, crisp status pill + inline diff expander).
 
-Input box at bottom with Enter to send, Shift+Enter for newline.
+Clicking Edit on a row opens a right-side slide-over drawer (width: 420px) for Asset Name, Codename, Organization, Location, Serial Override, and Notes — never dump the form permanently beneath the table.
 
-Responsive (< 1024px): Stack panes vertically with clear tab toggle between Queue, Detail, and Chat.
+6. Hard Component & State Rules
+Always enforce [hidden] { display: none !important; } so banners, modals, and inactive views never leak into the DOM layout.
 
-5. Critical Interaction Patterns & Safety Guards
-ACC Confirmation Guard (Anti-Misclick):
+Error Banner: Render ONLY when a real non-empty error message exists, slim single-line toast/bar with close button + Retry.
 
-Clicking ACC & Sign MUST NOT immediately sign the bundle.
+Native Form Styling: Style <select> with custom chevron & dark surface; replace raw <input type="file"> with a custom clickable dashed upload button/dropzone.
 
-Open a compact inline confirmation bar or modal displaying:
+Empty States: Centered icon + 1 concise title + 1 muted subtitle + 1 relevant action button (no floating raw table headers over blank space).
 
-action_type + target_path
+Transitions: Subtle 120–160ms ease for hover, focus, active tab underline, and drawer open/close.
 
-node_id
-
-precondition_digest (first 16 chars + copy button)
-
-expires_at
-
-Require explicit click on Confirm & Sign (Ed25519) to execute.
-
-Expired / Drift State:
-
-If now > expires_at, disable ACC & Sign button immediately and display an EXPIRED — Re-scan Required badge.
-
-Required UI States:
-
-Empty State: Clear, concise operational message (e.g., "No pending ACC jobs. All nodes nominal.").
-
-Loading State: Subtle inline text or 1px linear progress bar (no spinning full-screen overlays).
-
-Error State: High-contrast --bg-critical-subtle banner with exact error message and retry button.
-
-Keyboard Accessibility:
-
-Visible 2px solid var(--status-info) focus ring on all interactive elements (:focus-visible).
-
-Escape closes the ACC confirmation modal.
-
-6. Strict Anti-Patterns (PROHIBITED)
-NO decorative gradients, glow effects, glassmorphism (backdrop-filter: blur), or drop shadows.
-
-NO marketing copy, hero sections, illustrations, or emoji clutter in operational headers.
-
-NO bounce, spring, or slide-in animations (transition max 120ms ease for hover/focus only).
-
-NO auto-executing actions from chat responses; chat can only propose a revised plan card that still requires the ACC & Sign flow.
+Strict Prohibitions: NO neon glows, NO loud rainbow gradients, NO nested heavy borders, NO raw white native buttons, NO phase numbers in UI chrome.
