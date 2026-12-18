@@ -187,6 +187,42 @@ export function renderOperationalConsoleHtml(): string {
           </table>
         </div>
       </div>
+
+      <div id="health-services-drawer" class="drawer-backdrop" hidden>
+        <aside class="drawer-panel health-services-panel" role="dialog" aria-modal="true" aria-labelledby="services-drawer-title">
+          <div class="drawer-head">
+            <div>
+              <div class="section-label">Webhost Services</div>
+              <div class="services-drawer-title-row">
+                <h3 id="services-drawer-title" class="drawer-title mono"><span id="services-drawer-node"></span></h3>
+                <span id="services-drawer-status" class="pill mono"></span>
+              </div>
+              <div id="services-drawer-summary" class="drawer-sub mono"></div>
+              <div id="services-drawer-seen" class="drawer-sub"></div>
+            </div>
+            <button id="btn-services-close" type="button" class="icon-btn" aria-label="Close services drawer">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></svg>
+            </button>
+          </div>
+          <div class="services-drawer-body">
+            <div class="services-filter-bar">
+              <input id="services-filter-input" class="input-control input-sm" type="search" placeholder="Search service name" aria-label="Search services">
+              <div class="services-filter-pills" role="group" aria-label="Filter services by state">
+                <button id="services-filter-all" type="button" class="pill filter-pill" data-services-filter="all" aria-pressed="true">All</button>
+                <button id="services-filter-down" type="button" class="pill filter-pill" data-services-filter="down" aria-pressed="false">Down</button>
+                <button id="services-filter-active" type="button" class="pill filter-pill" data-services-filter="active" aria-pressed="false">Active</button>
+                <button id="services-filter-unknown" type="button" class="pill filter-pill" data-services-filter="unknown" aria-pressed="false">Unknown</button>
+              </div>
+            </div>
+            <div id="services-impact-note" class="services-impact-note" hidden></div>
+            <ul id="services-drawer-list" class="services-drawer-list"></ul>
+          </div>
+          <div class="drawer-footer">
+            <button id="btn-services-footer-close" type="button" class="btn btn-ghost">Close</button>
+            <button id="btn-services-inspect" type="button" class="btn btn-primary">Inspect in Chat</button>
+          </div>
+        </aside>
+      </div>
     </section>
 
     <section id="view-inbox" class="view view-inbox" aria-labelledby="heading-inbox" hidden>

@@ -647,7 +647,6 @@ textarea:disabled {
 /* Main shell and views */
 .main-shell {
   position: relative;
-  z-index: 1;
   min-height: calc(100dvh - 52px);
 }
 
@@ -2177,6 +2176,216 @@ textarea:disabled {
   color: var(--text-muted);
   background: var(--bg-code);
   border-color: var(--border-subtle);
+}
+
+@media (max-width: 980px) {
+  .view-health {
+    padding: 18px 16px 32px;
+  }
+}
+
+.services-details-btn {
+  cursor: pointer;
+  border: 1px solid var(--border-default);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  transition: background 180ms var(--ease), border-color 180ms var(--ease);
+}
+
+.services-details-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-focus);
+}
+
+.services-details-btn:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+/* Services slide-over drawer (reuses Assets drawer shell) */
+.services-drawer-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.services-drawer-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 22px 18px;
+  overflow: hidden;
+}
+
+.services-filter-bar {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.services-filter-bar .input-sm {
+  max-width: none;
+  width: 100%;
+  border-radius: var(--radius-pill);
+}
+
+.services-filter-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.filter-pill {
+  cursor: pointer;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  transition: background 180ms var(--ease), color 180ms var(--ease), border-color 180ms var(--ease);
+}
+
+.filter-pill:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.filter-pill[aria-pressed="true"] {
+  background: var(--bg-active);
+  color: var(--text-primary);
+  border-color: var(--border-focus);
+}
+
+.services-impact-note {
+  flex-shrink: 0;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--status-warning-bg);
+  color: var(--status-warning);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.services-drawer-list {
+  list-style: none;
+  margin: 0;
+  padding: 0 2px 0 0;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.services-drawer-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 4px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.services-drawer-item:last-child {
+  border-bottom: 0;
+}
+
+.services-drawer-item-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.services-drawer-item-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.service-name {
+  color: var(--text-primary);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.service-state-dot {
+  width: 8px;
+  height: 8px;
+  margin-top: 5px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--text-muted);
+}
+
+.service-dot-active {
+  background: var(--status-success);
+}
+
+.service-dot-inactive {
+  background: var(--status-warning);
+}
+
+.service-dot-failed {
+  background: var(--status-critical);
+}
+
+.service-dot-unknown {
+  background: var(--text-muted);
+}
+
+.service-state-badge {
+  margin-left: auto;
+  font-size: 10px;
+  letter-spacing: 0.02em;
+}
+
+.service-badge-active {
+  color: var(--status-success);
+  background: var(--status-success-bg);
+  border-color: var(--status-success-border);
+}
+
+.service-badge-inactive {
+  color: var(--status-warning);
+  background: var(--status-warning-bg);
+  border-color: var(--status-warning-border);
+}
+
+.service-badge-failed {
+  color: var(--status-critical);
+  background: var(--status-critical-bg);
+  border-color: var(--status-critical-border);
+}
+
+.service-badge-unknown {
+  color: var(--text-muted);
+  background: var(--bg-code);
+  border-color: var(--border-subtle);
+}
+
+.service-global-tag {
+  color: var(--status-info);
+  background: var(--status-info-bg);
+  border-color: var(--status-info-border);
+  font-size: 10px;
+}
+
+.services-drawer-detail {
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.services-drawer-empty {
+  padding: 22px 8px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 12px;
 }
 
 @media (max-width: 980px) {

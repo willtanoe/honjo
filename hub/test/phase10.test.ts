@@ -296,6 +296,72 @@ describe("Phase 8: hub heartbeat persistence, evaluator, and endpoints", () => {
     }
   });
 
+  it("returns complete service_states without truncation and renders a searchable Services drawer", async () => {
+    const { publicKeyPem, privateKeyPem } = generateEd25519KeyPairPem();
+    const repo = new InMemoryAgentRepository();
+    const manyServices = [
+      { name: "lsws", state: "active" as const },
+      { name: "lsphp83", state: "active" as const },
+      { name: "lsphp74", state: "active" as const },
+      { name: "mariadb", state: "active" as const },
+      { name: "redis", state: "active" as const },
+      { name: "cron", state: "active" as const },
+      { name: "sshd", state: "active" as const },
+      { name: "postfix", state: "active" as const },
+      { name: "dovecot", state: "inactive" as const, detail: "no running process observed" },
+      { name: "fail2ban", state: "failed" as const, detail: "supervisor reported failure" },
+      { name: "pure-ftpd", state: "unknown" as const },
+      { name: "custom-daemon", state: "active" as const },
+    ];
+    await repo.recordHealthHeartbeat(
+      NODE_IDENTITY,
+      buildHealthPayload({ service_states: manyServices }),
+      new Date(),
+    );
+    const server = createAdminServer({
+      adminToken: ADMIN_TOKEN,
+      repository: repo,
+      signer: new Ed25519BundleSigner(privateKeyPem, publicKeyPem),
+      llmClient: dummyLlm(),
+    });
+
+    const health = await callPlainHttpServer(server, "GET", "/api/admin/health", {
+      token: ADMIN_TOKEN,
+    });
+    assert.equal(health.statusCode, 200);
+    const webhosts = health.json["webhosts"] as {
+      health: { service_states: { name: string; state: string }[] };
+    }[];
+    const states = webhosts[0]?.health.service_states ?? [];
+    assert.equal(states.length, manyServices.length, "all service states must be returned");
+    assert.ok(states.some((s) => s.name === "custom-daemon"));
+
+    const html = await callPlainHttpServer(server, "GET", "/");
+    assert.match(html.text, /id="health-services-drawer"/);
+    assert.match(html.text, /id="services-drawer-list"/);
+    assert.match(html.text, /id="services-filter-input"/);
+    assert.match(html.text, /id="services-filter-all"/);
+    assert.match(html.text, /id="services-filter-down"/);
+    assert.match(html.text, /id="services-filter-active"/);
+    assert.match(html.text, /id="services-filter-unknown"/);
+    assert.match(html.text, /id="btn-services-close"/);
+    assert.match(html.text, /id="btn-services-inspect"/);
+    assert.match(html.text, /Inspect in Chat/);
+
+    const js = await callPlainHttpServer(server, "GET", "/app.js");
+    assert.match(js.text, /SERVICE_STATE_PRIORITY = \{ failed: 0, inactive: 1, unknown: 2, active: 3 \}/);
+    assert.match(js.text, /Details/);
+    assert.match(js.text, /services-drawer-list/);
+    assert.match(js.text, /services-filter-input/);
+    assert.match(js.text, /data-services-filter/);
+    assert.match(js.text, /renderServicesDrawer/);
+    assert.match(js.text, /No services match the current filter or search\./);
+    assert.match(js.text, /for \(const svc of filtered\)/);
+    assert.equal(/filtered\.slice\(/.test(js.text), false);
+    assert.equal(/servicesDrawer[\s\S]{0,200}\.slice\(/.test(js.text), false);
+    server.close();
+  });
+
   it("serves authenticated admin health endpoints and requires admin auth", async () => {
     const { publicKeyPem, privateKeyPem } = generateEd25519KeyPairPem();
     const repo = new InMemoryAgentRepository();

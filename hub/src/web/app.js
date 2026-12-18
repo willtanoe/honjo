@@ -19,6 +19,7 @@
     baselineFile: null,
     healthData: null,
     healthPollTimer: null,
+    servicesDrawer: null,
   };
 
   const el = (id) => document.getElementById(id);
@@ -113,6 +114,7 @@
     state.editingNodeId = null;
     state.baselineFile = null;
     state.healthData = null;
+    state.servicesDrawer = null;
     stopHealthPolling();
   }
 
@@ -1650,6 +1652,199 @@
     }
   }
 
+  const SERVICE_STATE_PRIORITY = { failed: 0, inactive: 1, unknown: 2, active: 3 };
+
+  function sortServiceStates(states) {
+    return [...states].sort((a, b) => {
+      const pa = SERVICE_STATE_PRIORITY[a.state] ?? 9;
+      const pb = SERVICE_STATE_PRIORITY[b.state] ?? 9;
+      if (pa !== pb) {
+        return pa - pb;
+      }
+      return String(a.name || "").localeCompare(String(b.name || ""));
+    });
+  }
+
+  function serviceStateClass(state) {
+    if (state === "active") {
+      return "svc-active";
+    }
+    if (state === "inactive" || state === "failed") {
+      return "svc-down";
+    }
+    return "svc-unknown";
+  }
+
+  function isGlobalPhpService(name) {
+    const lower = String(name || "").toLowerCase();
+    return lower.startsWith("lsphp") || lower.startsWith("php-fpm") || lower.startsWith("php ");
+  }
+
+  function isWebServerService(name) {
+    const lower = String(name || "").toLowerCase();
+    return lower === "lsws" || lower === "nginx" || lower === "apache2" || isGlobalPhpService(name);
+  }
+
+  function updateServicesFilterUI() {
+    const filter = state.servicesDrawer ? state.servicesDrawer.filter : "all";
+    for (const btn of document.querySelectorAll("[data-services-filter]")) {
+      btn.setAttribute("aria-pressed", String(btn.getAttribute("data-services-filter") === filter));
+    }
+  }
+
+  function renderServicesDrawer() {
+    const ctx = state.servicesDrawer;
+    if (!ctx) {
+      return;
+    }
+    const host = (state.healthData && state.healthData.webhosts
+      ? state.healthData.webhosts
+      : []).find((item) => item.node_id === ctx.nodeId) || null;
+    if (!host) {
+      return;
+    }
+    const health = host.health || {};
+    const allStates = Array.isArray(health.service_states) ? health.service_states : [];
+    const sorted = sortServiceStates(allStates);
+    const activeCount = allStates.filter((svc) => svc.state === "active").length;
+    const downCount = allStates.filter((svc) => svc.state === "failed" || svc.state === "inactive").length;
+    const unknownCount = allStates.filter((svc) => svc.state === "unknown").length;
+
+    if (el("services-drawer-node")) el("services-drawer-node").textContent = host.node_id;
+    const statusEl = el("services-drawer-status");
+    if (statusEl) {
+      const status = host.status || "offline";
+      statusEl.textContent = String(status).toUpperCase();
+      statusEl.className = `pill mono ${
+        status === "online" ? "badge-safe" : status === "degraded" ? "badge-drift" : "badge-critical"
+      }`;
+    }
+    if (el("services-drawer-summary")) {
+      el("services-drawer-summary").textContent = `${activeCount} active · ${downCount} down · ${unknownCount} unknown`;
+    }
+    const seenEl = el("services-drawer-seen");
+    if (seenEl) {
+      const seenAt = health.last_heartbeat_at || null;
+      seenEl.textContent = `Last seen ${formatRelativeTime(seenAt)}`;
+      if (seenAt) {
+        seenEl.title = formatLocalTimestamp(seenAt);
+      } else {
+        seenEl.removeAttribute("title");
+      }
+    }
+
+    const downImpact = sorted.filter(
+      (svc) =>
+        isWebServerService(svc.name) &&
+        (svc.state === "failed" || svc.state === "inactive" || svc.state === "unknown"),
+    );
+    const note = el("services-impact-note");
+    if (note) {
+      const hasGlobalService = sorted.some((svc) => isWebServerService(svc.name));
+      note.hidden = !hasGlobalService && downImpact.length === 0;
+      if (downImpact.length > 0) {
+        note.textContent = `Global PHP / web server issue: ${downImpact.map((svc) => svc.name).join(", ")} is not active on this webhost. Restart or configuration changes affect all ${host.site_count} sites.`;
+      } else if (hasGlobalService) {
+        note.textContent = `Global PHP and web server services on this webhost affect all ${host.site_count} sites.`;
+      } else {
+        note.textContent = "";
+      }
+    }
+
+    const filter = ctx.filter || "all";
+    const query = String(ctx.search || "").trim().toLowerCase();
+    const filtered = sorted.filter((svc) => {
+      const state = String(svc.state || "unknown");
+      if (filter === "down" && state !== "failed" && state !== "inactive") return false;
+      if (filter === "active" && state !== "active") return false;
+      if (filter === "unknown" && state !== "unknown") return false;
+      if (query.length > 0 && !String(svc.name || "").toLowerCase().includes(query)) return false;
+      return true;
+    });
+
+    const list = el("services-drawer-list");
+    if (!list) {
+      return;
+    }
+    list.textContent = "";
+    if (filtered.length === 0) {
+      const li = document.createElement("li");
+      li.className = "services-drawer-empty";
+      li.textContent = allStates.length === 0
+        ? "No service data reported for this webhost."
+        : "No services match the current filter or search.";
+      list.appendChild(li);
+      return;
+    }
+    for (const svc of filtered) {
+      const li = document.createElement("li");
+      li.className = "services-drawer-item";
+
+      const dot = document.createElement("span");
+      dot.className = `service-state-dot service-dot-${svc.state || "unknown"}`;
+      dot.setAttribute("aria-hidden", "true");
+
+      const body = document.createElement("div");
+      body.className = "services-drawer-item-body";
+      const topLine = document.createElement("div");
+      topLine.className = "services-drawer-item-top";
+      const name = document.createElement("span");
+      name.className = "service-name mono";
+      name.textContent = svc.name || "unknown";
+      topLine.appendChild(name);
+      if (isGlobalPhpService(svc.name)) {
+        const tag = document.createElement("span");
+        tag.className = "pill service-global-tag mono";
+        tag.textContent = "Global PHP";
+        topLine.appendChild(tag);
+      }
+      const badge = document.createElement("span");
+      badge.className = `pill mono service-state-badge service-badge-${svc.state || "unknown"}`;
+      badge.textContent = String(svc.state || "unknown").toUpperCase();
+      topLine.appendChild(badge);
+      body.appendChild(topLine);
+      if (typeof svc.detail === "string" && svc.detail.trim().length > 0) {
+        const detail = document.createElement("div");
+        detail.className = "services-drawer-detail";
+        detail.textContent = svc.detail;
+        body.appendChild(detail);
+      }
+      li.append(dot, body);
+      list.appendChild(li);
+    }
+  }
+
+  function setServicesDrawerFilter(filter) {
+    if (!state.servicesDrawer) {
+      return;
+    }
+    state.servicesDrawer.filter = filter;
+    updateServicesFilterUI();
+    renderServicesDrawer();
+  }
+
+  function openServicesDrawer(nodeId) {
+    state.servicesDrawer = { nodeId, filter: "all", search: "" };
+    const input = el("services-filter-input");
+    if (input) {
+      input.value = "";
+    }
+    updateServicesFilterUI();
+    renderServicesDrawer();
+    const drawer = el("health-services-drawer");
+    if (drawer) {
+      drawer.hidden = false;
+    }
+  }
+
+  function closeServicesDrawer() {
+    const drawer = el("health-services-drawer");
+    if (drawer) {
+      drawer.hidden = true;
+    }
+    state.servicesDrawer = null;
+  }
+
   function renderHealth() {
     const data = state.healthData;
     if (!data) {
@@ -1808,22 +2003,29 @@
       const states = Array.isArray(health.service_states) ? health.service_states : [];
       if (states.length === 0) {
         const none = document.createElement("span");
-        none.className = "pill mono";
-        none.textContent = "no services";
+        none.className = "cell-sub";
+        none.textContent = DASH;
         servicesWrap.appendChild(none);
       } else {
-        for (const svc of states) {
+        const sortedStates = sortServiceStates(states);
+        const visibleStates = sortedStates.slice(0, 3);
+        for (const svc of visibleStates) {
           const chip = document.createElement("span");
-          const stateClass = svc.state === "active"
-            ? "svc-active"
-            : svc.state === "inactive" || svc.state === "failed"
-              ? "svc-down"
-              : "svc-unknown";
-          chip.className = `pill mono ${stateClass}`;
+          chip.className = `pill mono ${serviceStateClass(svc.state)}`;
           chip.textContent = svc.name;
           chip.title = `${svc.name}: ${svc.state}${svc.detail ? ` (${svc.detail})` : ""}`;
           servicesWrap.appendChild(chip);
         }
+        const hiddenCount = sortedStates.length - visibleStates.length;
+        const detailsBtn = document.createElement("button");
+        detailsBtn.type = "button";
+        detailsBtn.className = "pill services-details-btn mono";
+        detailsBtn.textContent = hiddenCount > 0
+          ? `+${hiddenCount} · Details`
+          : `Details (${sortedStates.length})`;
+        detailsBtn.setAttribute("aria-label", `View all ${sortedStates.length} services on ${host.node_id}`);
+        detailsBtn.addEventListener("click", () => openServicesDrawer(host.node_id));
+        servicesWrap.appendChild(detailsBtn);
       }
       servicesTd.appendChild(servicesWrap);
       tr.appendChild(servicesTd);
@@ -1847,6 +2049,10 @@
       tr.appendChild(actionTd);
 
       tbody.appendChild(tr);
+    }
+    const drawer = el("health-services-drawer");
+    if (drawer && !drawer.hidden && state.servicesDrawer) {
+      renderServicesDrawer();
     }
   }
 
@@ -2104,6 +2310,42 @@
     if (el("btn-health-refresh")) {
       el("btn-health-refresh").addEventListener("click", () => void loadHealth());
     }
+    if (el("services-filter-input")) {
+      el("services-filter-input").addEventListener("input", (ev) => {
+        if (!state.servicesDrawer) {
+          return;
+        }
+        state.servicesDrawer.search = ev.target.value || "";
+        renderServicesDrawer();
+      });
+    }
+    for (const btn of document.querySelectorAll("[data-services-filter]")) {
+      btn.addEventListener("click", () => {
+        setServicesDrawerFilter(btn.getAttribute("data-services-filter") || "all");
+      });
+    }
+    if (el("btn-services-close")) {
+      el("btn-services-close").addEventListener("click", closeServicesDrawer);
+    }
+    if (el("btn-services-footer-close")) {
+      el("btn-services-footer-close").addEventListener("click", closeServicesDrawer);
+    }
+    if (el("health-services-drawer")) {
+      el("health-services-drawer").addEventListener("click", (ev) => {
+        if (ev.target === el("health-services-drawer")) {
+          closeServicesDrawer();
+        }
+      });
+    }
+    if (el("btn-services-inspect")) {
+      el("btn-services-inspect").addEventListener("click", () => {
+        const nodeId = state.servicesDrawer ? state.servicesDrawer.nodeId : null;
+        closeServicesDrawer();
+        if (nodeId) {
+          void investigateWebhost(nodeId);
+        }
+      });
+    }
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden && state.authenticated) {
         void loadHealth();
@@ -2199,6 +2441,11 @@
       const uploadModal = el("upload-modal");
       if (uploadModal && !uploadModal.hidden) {
         closeUploadModal();
+        return;
+      }
+      const servicesDrawer = el("health-services-drawer");
+      if (servicesDrawer && !servicesDrawer.hidden) {
+        closeServicesDrawer();
         return;
       }
       const drawer = el("asset-drawer");

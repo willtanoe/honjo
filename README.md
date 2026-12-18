@@ -314,7 +314,7 @@ Standalone full-screen login page. Session is verified with `GET /api/admin/auth
 - Fleet summary pills: `Online`, `Degraded`, `Offline`, `Open Alerts`.
 - `Live · 30s` indicator + manual refresh; polling pauses when the browser tab is hidden or user signs out.
 - **Open Alerts** strip (only when alerts exist): severity dot, webhost, summary, first-seen time, `Investigate` action.
-- **Webhosts Health** table: status dot, node id, uptime, site count, load (`m1 / m5 / m15`), memory bar + `%` (+ swap), disk bar + `%` + used/total GB, inode bar + `%` (amber `>=85%`, red `>=95%`), service chips (green active, red inactive/failed, muted unknown, including global PHP), relative `Last seen`, `Inspect` action to Chat.
+- **Webhosts Health** table: status dot, node id, uptime, site count, load (`m1 / m5 / m15`), memory bar + `%` (+ swap), disk bar + `%` + used/total GB, inode bar + `%` (amber `>=85%`, red `>=95%`), compact service chips sorted `failed -> inactive -> unknown -> active` (max 3 visible) with a `+N · Details` / `Details (N)` pill, relative `Last seen`, `Inspect` action to Chat. The `Details` pill opens a slide-over drawer with webhost status/summary/last seen, service name search, `All`/`Down`/`Active`/`Unknown` filter pills, full scrollable service list (state dot, `Global PHP` tag, state badge, detail line), impact note for global PHP/web server, and `Close` / `Inspect in Chat` footer actions.
 - Topbar shows `X/Y Online`, plus `Degraded` / `Offline` pills when present.
 
 ### Inbox (ACC)
