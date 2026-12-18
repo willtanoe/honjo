@@ -3,11 +3,25 @@ import {
   type Server as HttpServer,
   type ServerResponse,
 } from "node:http";
+import {
+  handleAdminLogin,
+  handleAdminLogout,
+  handleAdminMe,
+} from "./api/admin/auth.ts";
 import { routeAdminApiRequest } from "./api/admin/router.ts";
 import { createDefaultHubRepository, type HubRepository } from "./db/repository.ts";
 import type { LlmProviderClient } from "./engine/llm/client.ts";
 import type { Ed25519BundleSigner } from "./engine/signer/ed25519.ts";
-import { authenticateAdminRequest } from "./security/admin-auth.ts";
+import {
+  AdminLoginRateLimiter,
+  AdminSessionStore,
+  authenticateAdminRequest,
+  authenticateAdminSession,
+  getAdminSessionToken,
+  isHttpsRequest,
+  validateCsrfRequest,
+  type VerifiedAdminIdentity,
+} from "./security/admin-auth.ts";
 import {
   InvalidJsonError,
   PayloadTooLargeError,
@@ -26,10 +40,36 @@ const MAX_ITOP_UPLOAD_BYTES = 5 * 1024 * 1024;
 
 export interface AdminServerConfig {
   readonly adminToken: string;
+  /** Username for console login; defaults to HONJO_ADMIN_USER or "admin". */
+  readonly adminUser?: string;
+  /** Password for console login; defaults to HONJO_ADMIN_PASSWORD or adminToken. */
+  readonly adminPassword?: string;
   /** Defaults to the Prisma-backed repository when DATABASE_URL is set. */
   readonly repository?: HubRepository;
   readonly signer: Ed25519BundleSigner;
   readonly llmClient: LlmProviderClient;
+}
+
+function writeJsonWithHeaders(
+  res: ServerResponse,
+  response: {
+    readonly statusCode: number;
+    readonly body: Record<string, unknown>;
+    readonly headers?: Readonly<Record<string, string | string[]>>;
+  },
+): void {
+  if (!response.headers) {
+    writeJson(res, response.statusCode, response.body);
+    return;
+  }
+  const serialized = JSON.stringify(response.body);
+  res.writeHead(response.statusCode, {
+    "content-type": "application/json; charset=utf-8",
+    "content-length": Buffer.byteLength(serialized, "utf8"),
+    "x-content-type-options": "nosniff",
+    ...response.headers,
+  });
+  res.end(serialized);
 }
 
 function writeStaticAsset(
@@ -53,6 +93,23 @@ export function createAdminServer(config: AdminServerConfig): HttpServer {
   if (!config.adminToken || config.adminToken.length < 16) {
     throw new Error("AdminServerConfig.adminToken must be at least 16 characters");
   }
+  const adminUser = (config.adminUser ?? process.env["HONJO_ADMIN_USER"] ?? "admin").trim();
+  if (adminUser.length === 0) {
+    throw new Error("Admin username must not be empty");
+  }
+  const adminPassword = config.adminPassword ?? process.env["HONJO_ADMIN_PASSWORD"] ?? config.adminToken;
+  if (adminPassword.length === 0) {
+    throw new Error("Admin password must not be empty");
+  }
+  const sessions = new AdminSessionStore();
+  const loginLimiter = new AdminLoginRateLimiter();
+  const authConfig = {
+    adminUser,
+    adminPassword,
+    sessions,
+    loginLimiter,
+    repository,
+  };
 
   return createHttpServer(async (req, res) => {
     try {
@@ -94,14 +151,64 @@ export function createAdminServer(config: AdminServerConfig): HttpServer {
         return;
       }
 
-      const admin = authenticateAdminRequest(req, config.adminToken);
+      const sessionToken = getAdminSessionToken(req);
+      const secure = isHttpsRequest(req);
+      const clientIp =
+        (typeof req.socket.remoteAddress === "string" && req.socket.remoteAddress) ||
+        "unknown";
+      const csrfValid = validateCsrfRequest(req);
+
+      if (pathname === "/api/admin/auth/login" && req.method === "POST") {
+        const parsedBody = await readBoundedJsonBody(req, MAX_ADMIN_BODY_BYTES);
+        const response = await handleAdminLogin(
+          parsedBody,
+          { ip: clientIp, secure, sessionToken, csrfValid },
+          authConfig,
+        );
+        writeJsonWithHeaders(res, response);
+        return;
+      }
+      if (pathname === "/api/admin/auth/logout" && req.method === "POST") {
+        req.resume();
+        const response = await handleAdminLogout(
+          { ip: clientIp, secure, sessionToken, csrfValid },
+          authConfig,
+        );
+        writeJsonWithHeaders(res, response);
+        return;
+      }
+      if (pathname === "/api/admin/auth/me" && req.method === "GET") {
+        const response = handleAdminMe({ sessionToken }, authConfig);
+        writeJsonWithHeaders(res, response);
+        return;
+      }
+
+      // Backward-compatible Bearer token auth for API/CLI clients.
+      const bearerAdmin = authenticateAdminRequest(req, config.adminToken);
+      let admin: VerifiedAdminIdentity | null = bearerAdmin;
+      if (!admin) {
+        admin = authenticateAdminSession(req, sessions);
+        if (admin && (req.method === "POST" || req.method === "PATCH" || req.method === "DELETE")) {
+          if (!csrfValid) {
+            writeJson(res, 403, {
+              error: "csrf_rejected",
+              message: "Missing or invalid Origin/Referer for cookie-authenticated request.",
+            });
+            return;
+          }
+        }
+      }
       if (!admin) {
         writeJson(res, 401, { error: "unauthorized_admin" });
         return;
       }
 
       let parsedBody: unknown = null;
-      if (req.method === "POST" || req.method === "PATCH") {
+      if (
+        (req.method === "POST" || req.method === "PATCH") &&
+        pathname !== "/api/admin/auth/login" &&
+        pathname !== "/api/admin/auth/logout"
+      ) {
         if (pathname === "/api/admin/itop/baseline" && req.method === "POST") {
           const contentType = String(req.headers["content-type"] ?? "").toLowerCase();
           if (contentType.includes("application/json")) {
@@ -140,7 +247,7 @@ export function createAdminServer(config: AdminServerConfig): HttpServer {
         res.end(payload);
         return;
       }
-      writeJson(res, response.statusCode, response.body);
+      writeJsonWithHeaders(res, response);
     } catch (err) {
       if (err instanceof PayloadTooLargeError) {
         writeJson(

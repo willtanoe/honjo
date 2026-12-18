@@ -8,7 +8,7 @@ export interface AdminHttpResponse {
   /** When present, sent verbatim instead of JSON (e.g. CSV/XLSX downloads). */
   readonly rawBody?: string | Buffer;
   readonly contentType?: string;
-  readonly headers?: Readonly<Record<string, string>>;
+  readonly headers?: Readonly<Record<string, string | string[]>>;
 }
 
 export function serializeAccJob(job: AccJobRecord): Record<string, unknown> {

@@ -1,0 +1,177 @@
+import type { HubRepository } from "../../db/repository.ts";
+import {
+  AdminLoginRateLimiter,
+  AdminSessionStore,
+  buildAdminSessionCookie,
+  clearAdminSessionCookie,
+  verifyAdminCredentials,
+} from "../../security/admin-auth.ts";
+import type { AdminHttpResponse } from "./acc.ts";
+
+export interface AdminAuthConfig {
+  readonly adminUser: string;
+  readonly adminPassword: string;
+  readonly sessions: AdminSessionStore;
+  readonly loginLimiter: AdminLoginRateLimiter;
+  readonly repository: HubRepository;
+}
+
+export interface AdminAuthRequestContext {
+  readonly ip: string;
+  readonly secure: boolean;
+  readonly sessionToken: string | null;
+  readonly csrfValid: boolean;
+}
+
+function readString(
+  body: unknown,
+  key: string,
+): string {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return "";
+  }
+  const value = (body as Record<string, unknown>)[key];
+  return typeof value === "string" ? value : "";
+}
+
+export async function handleAdminLogin(
+  parsedBody: unknown,
+  context: AdminAuthRequestContext,
+  config: AdminAuthConfig,
+  now: Date = new Date(),
+): Promise<AdminHttpResponse> {
+  const nowMs = now.getTime();
+  if (config.loginLimiter.isLimited(context.ip, nowMs)) {
+    return {
+      statusCode: 429,
+      body: {
+        error: "rate_limited",
+        message: "Too many failed login attempts. Try again in a minute.",
+      },
+      headers: { "retry-after": "60" },
+    };
+  }
+
+  const username = readString(parsedBody, "username").trim();
+  const password = readString(parsedBody, "password");
+  if (username.length === 0 || password.length === 0) {
+    return {
+      statusCode: 400,
+      body: {
+        error: "invalid_login_payload",
+        message: "Username and password are required.",
+      },
+    };
+  }
+
+  if (
+    !verifyAdminCredentials(
+      username,
+      password,
+      config.adminUser,
+      config.adminPassword,
+    )
+  ) {
+    config.loginLimiter.recordFailure(context.ip, nowMs);
+    await config.repository.appendAuditLog(
+      {
+        actorType: "admin",
+        actorId: username,
+        action: "admin.auth.login_failed",
+        metadataJson: { username, ip: context.ip },
+      },
+      now,
+    );
+    return {
+      statusCode: 401,
+      body: {
+        error: "invalid_credentials",
+        message: "Invalid username or password.",
+      },
+    };
+  }
+
+  config.loginLimiter.reset(context.ip);
+  const session = config.sessions.create(username, nowMs);
+  await config.repository.appendAuditLog(
+    {
+      actorType: "admin",
+      actorId: username,
+      action: "admin.auth.login",
+      metadataJson: { username, ip: context.ip },
+    },
+    now,
+  );
+  return {
+    statusCode: 200,
+    body: {
+      authenticated: true,
+      username,
+      expires_at: new Date(session.expiresAt).toISOString(),
+    },
+    headers: {
+      "set-cookie": buildAdminSessionCookie(
+        session.token,
+        context.secure,
+        config.sessions.ttlSeconds,
+      ),
+    },
+  };
+}
+
+export async function handleAdminLogout(
+  context: AdminAuthRequestContext,
+  config: AdminAuthConfig,
+  now: Date = new Date(),
+): Promise<AdminHttpResponse> {
+  if (context.sessionToken && !context.csrfValid) {
+    return {
+      statusCode: 403,
+      body: {
+        error: "csrf_rejected",
+        message: "Missing or invalid Origin/Referer for cookie-authenticated request.",
+      },
+    };
+  }
+  config.sessions.revoke(context.sessionToken);
+  if (context.sessionToken) {
+    await config.repository.appendAuditLog(
+      {
+        actorType: "admin",
+        actorId: "session",
+        action: "admin.auth.logout",
+        metadataJson: { ip: context.ip },
+      },
+      now,
+    );
+  }
+  return {
+    statusCode: 200,
+    body: { authenticated: false },
+    headers: {
+      "set-cookie": clearAdminSessionCookie(context.secure),
+    },
+  };
+}
+
+export function handleAdminMe(
+  context: Pick<AdminAuthRequestContext, "sessionToken">,
+  config: AdminAuthConfig,
+  now: Date = new Date(),
+): AdminHttpResponse {
+  const session = config.sessions.validate(context.sessionToken, now.getTime());
+  if (!session) {
+    return {
+      statusCode: 401,
+      body: { authenticated: false, error: "unauthorized_admin" },
+    };
+  }
+  return {
+    statusCode: 200,
+    body: {
+      authenticated: true,
+      username: session.username,
+      expires_at: new Date(session.expiresAt).toISOString(),
+    },
+  };
+}

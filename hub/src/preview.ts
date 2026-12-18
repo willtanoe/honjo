@@ -27,6 +27,10 @@ import {
 const HOST = "127.0.0.1";
 const PORT = Number.parseInt(process.env["HONJO_PREVIEW_PORT"] ?? "3000", 10);
 const RAW_ADMIN_TOKEN = (process.env["HONJO_ADMIN_TOKEN"] ?? "dev-preview").trim();
+const PREVIEW_USER = (process.env["HONJO_ADMIN_USER"] ?? "admin").trim();
+const PREVIEW_PASSWORD = (
+  process.env["HONJO_ADMIN_PASSWORD"] ?? RAW_ADMIN_TOKEN
+).trim();
 // Production admin auth enforces a 16+ character token. Preview keeps that check and maps the
 // short local demo token to an internal token before the admin auth handler runs.
 const ADMIN_TOKEN =
@@ -645,6 +649,9 @@ async function main(): Promise<void> {
   if (RAW_ADMIN_TOKEN.length === 0) {
     throw new Error("HONJO_ADMIN_TOKEN cannot be empty in preview mode");
   }
+  if (PREVIEW_USER.length === 0 || PREVIEW_PASSWORD.length === 0) {
+    throw new Error("Preview login credentials cannot be empty");
+  }
 
   const reportDir = mkdtempSync(tmpdir() + "/honjo-preview-reports-");
   process.env["HONJO_REPORT_STORAGE_DIR"] = reportDir;
@@ -661,6 +668,8 @@ async function main(): Promise<void> {
 
   const server = createAdminServer({
     adminToken: ADMIN_TOKEN,
+    adminUser: PREVIEW_USER,
+    adminPassword: PREVIEW_PASSWORD,
     repository,
     signer,
     llmClient,
@@ -692,7 +701,9 @@ async function main(): Promise<void> {
 
   server.listen(PORT, HOST, () => {
     console.log(`Honjo preview running at http://${HOST}:${PORT}`);
-    console.log(`Admin token: ${RAW_ADMIN_TOKEN}`);
+    console.log(`Login username: ${PREVIEW_USER}`);
+    console.log(`Login password: ${PREVIEW_PASSWORD}`);
+    console.log(`Bearer token (API/CLI): ${RAW_ADMIN_TOKEN}`);
     console.log(
       apiKey
         ? "LLM: DirectHttpLlmClient (HONJO_LLM_API_KEY set)"
