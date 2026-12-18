@@ -2,6 +2,13 @@
 
 This document is the implementation reference for Honjo (Phases 1–7). Any endpoint, schema, allowlist, or state transition below is normative.
 
+## 0. Shared-Hosting Architecture Model (Normative)
+- **Node = Webhost:** Each node is one shared-hosting server that hosts many websites/domains. Persistence is 1:N (`Node` -> `DomainInventory`); exports keep `servers` one row per webhost and `domains` as a separate 1:N table.
+- **PHP is Host-Global:** PHP runtimes (`lsphp83`, `lsphp74`, `php-fpm 8.2`, etc.) belong to the webhost and are collected into `hardware_info.php_runtimes`. They are not per-domain settings.
+- **Blast-Radius Rule:** Global changes (`php.ini`, `lsphp`/`php-fpm`, `lsws`/`nginx`/`apache2` reload/restart, host-level rules) affect every site on the webhost. Every plan, analysis, and LLM response MUST call out the affected site count from inventory.
+- **Webhost-First vs Site-Focus:** Chat sessions lock on the webhost (`node_id`) and optionally focus one domain. `webhost-wide` mode uses host-level read-only diagnostics; domain focus remains strictly contained to that site's docroot/vhost.
+- **No Fabrication:** LLM prompts forbid inventing PHP versions, site counts, serial numbers, IPs, or paths outside telemetry/inventory.
+
 ## 1. Components
 - **Agent (`/agent`):** Pure Rust static `musl` target. Outbound-only mTLS client; opens zero listening sockets. Collects telemetry, runs allowlisted read-only diagnostics, executes Ed25519-signed bundles, and performs signed self-update with rollback.
 - **Hub (`/hub`):** TypeScript (Node + Prisma/PostgreSQL). Serves mTLS `/api/agent/*` on one server and bearer-auth `/api/admin/*` + Operational Console on a separate plain-HTTP server. Uses Direct LLM API with strict JSON Schema Structured Outputs.
@@ -41,10 +48,10 @@ Admin routes are served by `admin-server.ts` behind `admin-auth.ts` (constant-ti
 - `POST /api/admin/triage` — run deterministic filter + LLM triage + PolicyEngine for a node; returns `pending_acc` job or rejection.
 - `POST /api/admin/updates/releases` — publish signed-canary release metadata/artifact (`version`, artifact bytes, `canary_node_ids`).
 - `GET /api/admin/updates/releases`
-- `POST /api/admin/chat/sessions` — `{ domain }` locks scoped session, or `{}` creates a general chat session (no domain scope; Q&A + Laptri only).
+- `POST /api/admin/chat/sessions` — webhost-first: `{ node_id, domain? }` locks on the webhost with optional focus domain (`domain` omitted/null means `webhost-wide`); legacy `{ domain }` automatically resolves to the parent `node_id` with that domain as focus; `{}` creates a general chat session (no node scope; Q&A + Laptri only).
 - `GET /api/admin/chat/sessions/:id`
-- `POST /api/admin/chat/sessions/:id/messages` — orchestrates LLM chat turn (max 8 read-only diagnostic calls per scoped turn; general sessions reject diagnostics/plans; Laptri requests execute Hub-side read-only report tool).
-- `GET /api/admin/itop/assets`
+- `POST /api/admin/chat/sessions/:id/messages` — orchestrates LLM chat turn (max 8 read-only diagnostic calls per turn; webhost-wide sessions permit only host-level `check_persistence`, domain-focus sessions keep strict docroot/vhost containment; general sessions reject diagnostics/plans; Laptri requests execute the Hub-side read-only report tool).
+- `GET /api/admin/itop/assets` — webhost asset list including `domain_count`, host-global `php_runtimes`, hardware/services/profile, and full hosted-site list per webhost.
 - `PATCH /api/admin/itop/assets/:nodeId` — static `AssetProfile` metadata (`asset_name`, `codename`, `organization`, `location`, `environment`, `serial_override`, `notes`).
 - `POST /api/admin/itop/baseline?type=servers|services|domains` — upload old iTop CSV (`text/csv` or JSON `{filename,csv}`, max 5 MB); strict RFC 4180 parser.
 - `GET /api/admin/itop/diff?type=servers|services|domains` — reconciliation summary (`synced`, `drift`, `new`, `orphan`) + per-row diffs.
@@ -55,11 +62,11 @@ Admin routes are served by `admin-server.ts` behind `admin-auth.ts` (constant-ti
 ## 5. Strict Allowlists
 
 ### A. Read-Only Diagnostic Tools (Scheduled Scan & Scoped Chat; max 8 calls/turn)
-- `http_probe(url, user_agent)` — allowlisted HTTP/HTTPS probe.
-- `read_file_snippet(path, start_line, end_line)` — MUST be within scoped domain docroot/vhost config.
-- `list_recent_modified(docroot, hours)`
-- `check_persistence(user)` — crontab, active user processes, systemd units.
-- `tail_error_log(vhost, lines)` — max 100 lines.
+- `http_probe(url, user_agent)` — allowlisted HTTP/HTTPS probe (domain-focus only).
+- `read_file_snippet(path, start_line, end_line)` — MUST be within scoped domain docroot/vhost config (domain-focus only).
+- `list_recent_modified(docroot, hours)` — domain-focus only.
+- `check_persistence(user)` — crontab, active user processes, systemd units; the only host-wide tool permitted in `webhost-wide` chat mode.
+- `tail_error_log(vhost, lines)` — max 100 lines, domain-focus only.
 
 ### B. Execution Actions (Allowed ONLY via Signed ACC Bundle)
 - `quarantine_file(target_path)` — moves file to `/var/lib/agent-vault/<job_id>/` + `metadata.json` (original path, uid/gid, mode).
@@ -87,8 +94,8 @@ Reject LLM-generated plans automatically if:
 ## 8. Telemetry & Collectors
 `telemetry.schema.json` payloads include:
 - `os_info`, `domains` (domain/docroot/web_server/runtime_version/vhost_config_path), `os_packages` dry-run state, `persistence`, `webroot_deltas` (bounded SHA-256 baseline diffs), `collector_warnings`, `service_config_digests`.
-- Optional `hardware_info` (`brand`/`sys_vendor`, `model`/`product_name`, `serial_number`/`product_serial`, `cpu_cores`, `ram_total_mb`, `ip_addresses[]`) and `active_services[]` (`nginx`, `lsws`, `apache2`, `php-fpm`, `mariadb`, `mysql`, `postgresql`).
-- Hardware collector reads `/sys/class/dmi/id/*`, `/proc/meminfo`, `/proc/cpuinfo`, `/proc/net/fib_trie`, `/proc/net/if_inet6`, and service process/unit state without shell/subprocess. Missing DMI/permission errors are fail-soft: null fields + collector warnings.
+- Optional `hardware_info` (`brand`/`sys_vendor`, `model`/`product_name`, `serial_number`/`product_serial`, `cpu_cores`, `ram_total_mb`, `ip_addresses[]`, optional host-global `php_runtimes[]`) and `active_services[]` (`nginx`, `lsws`, `apache2`, `php-fpm`, `mariadb`, `mysql`, `postgresql`).
+- Hardware collector reads `/sys/class/dmi/id/*`, `/proc/meminfo`, `/proc/cpuinfo`, `/proc/net/fib_trie`, `/proc/net/if_inet6`, well-known global PHP directories (`/usr/local/lsws/lsphp*`, `/etc/php/*`, `/opt/remi/php*`, `/run/php/*`), and process comm/cmdline without shell/subprocess. PHP runtimes are normalized, deduplicated, sorted, and fail-soft (`[]` when unavailable). Missing DMI/permission errors are fail-soft: null fields + collector warnings.
 
 ## 9. Persistence (PostgreSQL via Prisma)
 Models: `Node`, `DomainInventory`, `TelemetrySnapshot`, `Finding`, `Job`, `DiagnosticJob`, `ChatSession` (domain/node/docroot/vhost nullable for general sessions), `ChatMessage`, `UpdateRelease`, `AssetProfile` (1:1 Node), `ItopBaselineImport` (`asset_type`, `filename`, `headers_json`, `row_count`, `uploaded_by`, `created_at`), `ItopBaselineRow` (`row_index`, `reconciliation_key`, `serial_number`, `hostname`, `management_ip`, `raw_row_json`), `ReportArtifact` (`chat_session_id`, `chat_message_id`, `report_type`, `title`, `period_start`, `period_end`, `filename`, `mime_type`, `byte_size`, `storage_path`, `summary_json`, `created_at`), `AuditLog`.
@@ -108,13 +115,13 @@ Each item is `SYNCED` (all managed fields equal), `DRIFT` (with `diffs: {field, 
 - `drafter.ts`: sends only aggregate facts to Direct LLM API with `laptri-narrative.schema.json` Structured Output (`executive_summary`, `key_highlights[]`, `anomaly_flags[]`, `recommendations[]`), validates output; deterministic fallback drafter exists for offline/test injection.
 - `xlsx-builder.ts`: dependency-free OOXML ZIP generator producing 3 sheets by exact name:
   1. `Ringkasan Eksekutif` — title/period, KPI table, narrative, highlights, anomaly flags, recommendations.
-  2. `Inventaris Aset` — Node ID, Asset Name, Codename, Brand, Model, SN, CPU, RAM, IP, OS, Services, Domains, iTop Sync Status.
+  2. `Inventaris Aset` — Node ID, Asset Name, Codename, Brand, Model, SN, CPU, RAM, IP, OS, Services, Global PHP, Sites, iTop Sync Status. `Global PHP` reflects host-global PHP runtimes and `Sites` is the website count per webhost.
   3. `Insiden & Patching` — findings, ACC/job statuses, execution status, rollback flag, digests, timestamps.
   Applies Excel formula-injection sanitization to text cells, bold header styles, frozen top row (`ySplit=1`), and computed column widths.
 - `ReportArtifact` stored under configured `HONJO_REPORT_STORAGE_DIR` (default `storage/reports`), downloadable via Admin API. Chat attachment card shows filename monospace, period, sheet list, byte size, and `Download .xlsx`.
 
 ## 12. Operational Console UI
-Dark semantic-token console (`hub/src/web/`): ACC Queue + Detail/Gate ACC (TTL, digest, evidence, confirmation guard/Escape cancel), Scoped Chat + General Chat, Assets (iTop Export) tab with metadata edit form, baseline upload/status/diff/autofill, delta/full merged CSV export, and chat report attachment cards. Chat remains usable in general mode without locking a domain.
+Refined dark + light token console (`hub/src/web/`, `[data-theme="light"]`): standalone login page, 4-tab shell (`Inbox`, `Chat`, `Laptri`, `Assets`), ACC Queue + Detail/Gate ACC (TTL, digest, evidence, confirmation guard/Escape cancel), webhost-first Chat (select webhost + optional focus domain, read-only diagnostics, global PHP/site-count visibility), Laptri workspace (period prompts, chat attachment cards, persisted Generated Reports list), and Assets (iTop Export) with one-row-per-webhost table (`WEBHOST`, `BRAND / MODEL`, `SPECS`, `STACK & PHP`, `SITES`, `ACTIONS`), clickable site-count pill, 3-section slide-over drawer (System & Global PHP, Hosted Sites searchable list, Asset Metadata form), baseline upload/status/diff/autofill, and delta/full merged CSV export.
 
 ## 13. Phased Roadmap (Implemented)
 - **Phase 1 (Foundation):** Monorepo, JSON schemas, PostgreSQL schema, Hub mTLS agent endpoints + inventory auto-discovery, Rust Agent collectors/heartbeat/mTLS.

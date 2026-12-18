@@ -20,7 +20,8 @@ These invariants are **non-negotiable** across all phases and components. Any ch
 - LLM triage and chat outputs MUST use strict JSON Schema Structured Outputs (`llm-triage.schema.json`, chat schema, `laptri-narrative.schema.json` with `additionalProperties: false`) and pass through deterministic Hub validation.
 - LLM-generated remediation plans MUST pass the deterministic `PolicyEngine` before reaching `pending_acc`; rejected plans are audited and never become jobs.
 - Neither the LLM nor Chat can trigger execution. Execution ONLY happens after human ACC approval with explicit confirmation (`{ confirm: true }`) triggers Ed25519 signing of the `ExecutionBundle`.
-- `generate_laptri_xlsx` is Hub-side read-only: it MUST NEVER enqueue Agent diagnostic or execution jobs. General chat sessions (no domain locked) MUST reject diagnostic tools and execution plans.
+- `generate_laptri_xlsx` is Hub-side read-only: it MUST NEVER enqueue Agent diagnostic or execution jobs. General chat sessions (no node scope locked) MUST reject diagnostic tools and execution plans. Webhost-wide chat sessions (node locked, no focus domain) may only enqueue host-level `check_persistence`; file/log/HTTP tools require a focus domain and remain strictly contained to that site's docroot/vhost.
+- Host-global PHP runtime facts and site counts are inventory data from telemetry; LLM responses and plans MUST NOT invent PHP versions, site counts, serial numbers, IPs, or paths outside provided inventory/telemetry. Global-config actions/suggestions MUST state the affected site count for the webhost.
 - Laptri narrative drafting receives only deterministic aggregate facts from `aggregator.ts`; it MUST NOT invent numbers, serial numbers, or IP addresses outside those facts.
 
 ## 4. Job State Machine, Precondition Digest & TTL Lock

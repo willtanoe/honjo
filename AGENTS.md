@@ -24,13 +24,20 @@ Read `docs/ARCHITECTURE_SPEC.md` before writing any code. Every rule below is **
 6. **Signed Self-Update Only:**
    - Agent self-update MUST verify Ed25519 signature (hardcoded public key) and SHA-256 checksum before atomic `rename()`. Must support automatic rollback to `agent.prev` if post-restart health check fails.
 
-## 2. Stack & Boundary Rules
+## 2. Shared-Hosting Architecture Reality (NON-NEGOTIABLE)
+- **Node = Webhost:** One node is one shared-hosting server hosting many websites/domains at once. A node's inventory is 1:N (`webhost -> domains`); never model a node as a single site.
+- **PHP is Host-Global:** PHP runtimes (for example `lsphp83`, `lsphp74`, `php-fpm`, default CLI PHP) are properties of the **webhost**, not of a single domain. Domain-level `runtime_version` is a routing hint only; host-global `hardware_info.php_runtimes` is authoritative.
+- **Blast-Radius Rule:** Any analysis, remediation plan, or recommendation touching global configuration (`php.ini`, `lsphp`/`php-fpm`, `lswsctrl`/`nginx`/`apache2` reload/restart, server-level rules) MUST be treated as affecting **every website on that webhost** and MUST state the affected site count from inventory. Never present a global action as scoped to one tenant.
+- **Webhost-First vs Site-Focus:** Clearly distinguish `webhost-wide` investigations (services, global PHP runtimes, host resources, persistence across `/home/*` or `/var/www/*`) from single-site focus (one docroot/vhost log). Chat locks on `node_id` (webhost) with an optional focus domain.
+- **No Fabrication:** AI MUST NOT invent PHP versions, site counts, serial numbers, IP addresses, or filesystem paths outside telemetry/inventory data.
+
+## 3. Stack & Boundary Rules
 - **Agent (`/agent`):** Pure Rust. Target static Linux binary (`musl`). Minimize dependencies and RAM footprint.
 - **Hub & UI (`/hub`):** TypeScript (Node/Bun + Next.js) + PostgreSQL.
 - **Contracts (`/contracts`):** JSON Schemas are the single source of truth. Never duplicate ad-hoc types that drift from `/contracts`.
 - **Direct LLM API:** Connect directly to LLM provider API via API key. Do NOT wrap external coding agents (like OpenCode) in the core pipeline.
 
-## 3. Coding & Scope Discipline
+## 4. Coding & Scope Discipline
 - **Phased Execution Only:** Work strictly on the currently assigned Phase. Do NOT implement features from future phases prematurely.
 - **No Silent Mock/Bypass:** Never bypass mTLS verification, Ed25519 signature checks, or `PolicyEngine` validation in production code paths. Dev-only bypasses must be gated behind explicit test fixtures.
 - **Verify Before Claiming Done:** Every change MUST pass:
@@ -38,7 +45,7 @@ Read `docs/ARCHITECTURE_SPEC.md` before writing any code. Every rule below is **
   - TypeScript: `tsc --noEmit`, linter, unit tests
 - **Small, Atomic Diffs:** Do not refactor unrelated modules. Keep functions small, explicit, and auditable.
 
-## 4. Git Commit Discipline
+## 5. Git Commit Discipline
 - **Commit per completed unit of work:** When one job/feature is finished and all required verification passes (`tsc --noEmit`, `npm test`, `prisma validate`, and `cargo fmt --check` / `cargo clippy -- -D warnings` / `cargo test` when `agent/` is touched), immediately create a local `git commit` using Conventional Commits (`feat`, `fix`, `refactor`, `docs`, `chore`, `test`).
 - **One commit = one logical unit:** Never combine backend auth, UI redesign, documentation, and tooling scripts into one giant commit. Split by cohesive scope.
 - **Pre-commit hygiene check:** Before committing, always run `git status` and `git diff --cached --stat` to ensure no `.env`, private keys, certificates (`*.key`, `*.crt`, `*.pem`), `*.xlsx`, or build artifacts (`agent/target/`, `hub/node_modules/`, `hub/dist/`) are staged.
