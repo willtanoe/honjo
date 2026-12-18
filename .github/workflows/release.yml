@@ -1,0 +1,274 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Optional release version (for example 0.2.0 or v0.2.0). Defaults to agent/Cargo.toml version."
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate-version:
+    name: Validate release version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check agent/Cargo.toml version matches release
+        id: version
+        env:
+          RAW_VERSION_INPUT: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          set -euo pipefail
+          CARGO_VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' agent/Cargo.toml | head -n1)"
+          if [ -n "${RAW_VERSION_INPUT:-}" ]; then
+            RAW_VERSION="$RAW_VERSION_INPUT"
+          elif [ "${REF_TYPE:-}" = "tag" ]; then
+            RAW_VERSION="$REF_NAME"
+          else
+            RAW_VERSION="$CARGO_VERSION"
+          fi
+          VERSION="${RAW_VERSION#v}"
+          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'; then
+            echo "::error::Invalid release version '$VERSION'. Use a semver tag such as v0.2.0."
+            exit 1
+          fi
+          if [ -z "$CARGO_VERSION" ]; then
+            echo "::error::Could not read version from agent/Cargo.toml."
+            exit 1
+          fi
+          if [ "$VERSION" != "$CARGO_VERSION" ]; then
+            echo "::error::Release version '$VERSION' does not match agent/Cargo.toml version '$CARGO_VERSION'. Bump agent/Cargo.toml before tagging."
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Release version $VERSION matches agent/Cargo.toml"
+
+  hub-check:
+    name: Hub check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: hub/package-lock.json
+
+      - name: Install Hub dependencies
+        working-directory: hub
+        run: npm ci
+
+      - name: Validate Prisma schema and generate client
+        working-directory: hub
+        env:
+          DATABASE_URL: postgresql://honjo:honjo@localhost:5432/honjo?schema=public
+        run: |
+          npx prisma validate
+          npx prisma generate
+
+      - name: Typecheck Hub
+        working-directory: hub
+        run: npm run typecheck
+
+      - name: Run Hub tests
+        working-directory: hub
+        run: npm test
+
+      - name: Check console JavaScript syntax
+        working-directory: hub
+        run: node --check src/web/app.js
+
+  agent-build:
+    name: Build static Agent (x86_64 musl)
+    needs: validate-version
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.validate-version.outputs.version }}
+      TARGET: x86_64-unknown-linux-musl
+      BINARY_NAME: honjo-agent-linux-x86_64-musl
+      TARBALL_NAME: honjo-agent-linux-x86_64-musl.tar.gz
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+          components: rustfmt, clippy
+
+      - name: Install musl build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+
+      - name: Require release verification public keys
+        env:
+          HONJO_JOB_PUBKEY: ${{ secrets.HONJO_JOB_PUBKEY || vars.HONJO_JOB_PUBKEY }}
+          HONJO_RELEASE_PUBKEY: ${{ secrets.HONJO_RELEASE_PUBKEY || vars.HONJO_RELEASE_PUBKEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${HONJO_JOB_PUBKEY:-}" ] || [ -z "${HONJO_RELEASE_PUBKEY:-}" ]; then
+            echo "::error::Missing HONJO_JOB_PUBKEY and/or HONJO_RELEASE_PUBKEY. Set them as repository Secrets or Variables (raw 32-byte Ed25519 public keys, base64)."
+            exit 1
+          fi
+
+      - name: Check Rust formatting and lints
+        working-directory: agent
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+
+      - name: Run Agent tests
+        working-directory: agent
+        run: cargo test
+
+      - name: Build static release binary
+        working-directory: agent
+        env:
+          HONJO_JOB_PUBKEY: ${{ secrets.HONJO_JOB_PUBKEY || vars.HONJO_JOB_PUBKEY }}
+          HONJO_RELEASE_PUBKEY: ${{ secrets.HONJO_RELEASE_PUBKEY || vars.HONJO_RELEASE_PUBKEY }}
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --target "$TARGET"
+          BUILT="target/$TARGET/release/honjo-agent"
+          if [ ! -f "$BUILT" ]; then
+            echo "::error::Expected release binary missing: $BUILT"
+            exit 1
+          fi
+          if ! file "$BUILT" | grep -q "statically linked"; then
+            echo "::error::Release binary is not statically linked:"
+            file "$BUILT"
+            exit 1
+          fi
+
+      - name: Package release artifacts
+        env:
+          HONJO_RELEASE_PUBKEY: ${{ secrets.HONJO_RELEASE_PUBKEY || vars.HONJO_RELEASE_PUBKEY }}
+          HONJO_RELEASE_PRIVATE_KEY_PEM: ${{ secrets.HONJO_RELEASE_PRIVATE_KEY_PEM }}
+        run: |
+          set -euo pipefail
+          rm -rf dist package
+          mkdir -p dist package
+          install -m 0755 "agent/target/$TARGET/release/honjo-agent" "dist/$BINARY_NAME"
+
+          # Systemd unit and agent env template for operators installing from the release tarball.
+          cp deploy/honjo-agent.service "package/honjo-agent.service"
+          cat > "package/agent.env.example" <<'EOF'
+          # Honjo Agent environment template. Copy to /etc/honjo/agent.env (mode 0600).
+          HONJO_HUB_URL=https://hub.example.com:8443
+          HONJO_CA_CERT=/etc/honjo/ca.crt
+          HONJO_CLIENT_CERT=/etc/honjo/webhost-01.crt
+          HONJO_CLIENT_KEY=/etc/honjo/webhost-01.key
+          HONJO_NODE_ID=webhost-01
+          HONJO_FS_ROOT=/
+          HONJO_HEARTBEAT_INTERVAL_SECS=30
+          HONJO_HEALTH_WATCH_INTERVAL_SECS=15
+          HONJO_INVENTORY_INTERVAL_SECS=1800
+          HONJO_POLL_INTERVAL_SECS=5
+          HONJO_MONITORED_SERVICES=lsws,nginx,mariadb
+          HONJO_HEALTH_ALERT_COOLDOWN_SECS=300
+          HONJO_INSTALL_DIR=/usr/local/bin
+          EOF
+          install -m 0755 "dist/$BINARY_NAME" "package/honjo-agent"
+          tar -czf "dist/$TARBALL_NAME" -C package honjo-agent honjo-agent.service agent.env.example
+
+          SHA256="$(sha256sum "dist/$BINARY_NAME" | awk '{print $1}')"
+          node - "$VERSION" "$TARGET" "$BINARY_NAME" "$SHA256" <<'NODE'
+          const fs = require("node:fs");
+          const [version, target, filename, sha256] = process.argv.slice(2);
+          const manifest = { version, target, filename, sha256 };
+          fs.writeFileSync("dist/manifest.json", `${JSON.stringify(manifest, null, 2)}\n`);
+          console.log(`manifest.json: ${filename} sha256=${sha256}`);
+          NODE
+
+          node <<'NODE'
+          const crypto = require("node:crypto");
+          const fs = require("node:fs");
+          const pem = (process.env.HONJO_RELEASE_PRIVATE_KEY_PEM || "").replace(/\\n/g, "\n").trim();
+          if (!pem) {
+            console.log("::notice::HONJO_RELEASE_PRIVATE_KEY_PEM is not configured; manifest.sig was not generated. Sign manifest.json locally with the release Ed25519 key before enabling auto-update.");
+            process.exit(0);
+          }
+          const key = crypto.createPrivateKey(pem);
+          if (key.asymmetricKeyType !== "ed25519") {
+            throw new Error("HONJO_RELEASE_PRIVATE_KEY_PEM must be an Ed25519 PKCS8 PEM private key");
+          }
+          const pub = crypto.createPublicKey(key);
+          const spki = pub.export({ type: "spki", format: "der" });
+          const rawPub = spki.subarray(spki.length - 32).toString("base64");
+          if (rawPub !== process.env.HONJO_RELEASE_PUBKEY) {
+            throw new Error("HONJO_RELEASE_PRIVATE_KEY_PEM does not match HONJO_RELEASE_PUBKEY");
+          }
+          const manifestBytes = fs.readFileSync("dist/manifest.json");
+          const signature = crypto.sign(null, manifestBytes, key).toString("base64");
+          fs.writeFileSync("dist/manifest.sig", `${signature}\n`);
+          console.log("manifest.sig generated with Ed25519 release key");
+          NODE
+
+          (
+            cd dist
+            : > SHA256SUMS
+            for file in "$BINARY_NAME" "$TARBALL_NAME" manifest.json; do
+              sha256sum "$file" >> SHA256SUMS
+            done
+            if [ -f manifest.sig ]; then
+              sha256sum manifest.sig >> SHA256SUMS
+            fi
+          )
+          ls -lh dist
+          cat dist/manifest.json
+          cat dist/SHA256SUMS
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: honjo-agent-release
+          path: dist/*
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs:
+      - validate-version
+      - hub-check
+      - agent-build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: honjo-agent-release
+          path: dist
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ needs.validate-version.outputs.version }}
+          name: Honjo v${{ needs.validate-version.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
+          files: dist/*
+          fail_on_unmatched_files: true
