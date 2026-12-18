@@ -12,6 +12,7 @@ import type {
   ExecutionBundle,
   ExecutionResult,
   HardwareInfo,
+  HealthHeartbeatPayload,
   HeartbeatPayload,
   JobStatus,
   OsInfo,
@@ -243,6 +244,62 @@ export interface AuditLogRecord {
   readonly createdAt: Date;
 }
 
+export type NodeHealthStatus = "online" | "degraded" | "offline";
+
+export interface HealthServiceStateRecord {
+  readonly name: string;
+  readonly state: "active" | "inactive" | "failed" | "unknown";
+  readonly detail?: string;
+}
+
+export interface NodeHealthStateRecord {
+  readonly nodeId: string;
+  readonly status: NodeHealthStatus;
+  readonly lastHeartbeatAt: Date;
+  readonly uptimeSecs: bigint | null;
+  readonly load1m: number | null;
+  readonly load5m: number | null;
+  readonly load15m: number | null;
+  readonly cpuUsagePct: number | null;
+  readonly ramTotalMb: number | null;
+  readonly ramAvailableMb: number | null;
+  readonly ramUsedPct: number | null;
+  readonly swapTotalMb: number | null;
+  readonly swapUsedMb: number | null;
+  readonly diskTotalGb: number | null;
+  readonly diskUsedGb: number | null;
+  readonly diskUsedPct: number | null;
+  readonly inodeTotal: bigint | null;
+  readonly inodeUsed: bigint | null;
+  readonly inodeUsedPct: number | null;
+  readonly serviceStatesJson: readonly HealthServiceStateRecord[];
+  readonly lastTriggersJson: readonly string[];
+  readonly updatedAt: Date;
+}
+
+export type HealthAlertKind =
+  | "service_down"
+  | "disk_high"
+  | "inode_high"
+  | "node_offline"
+  | "reboot_detected";
+
+export type HealthAlertSeverity = "critical" | "warning" | "info";
+
+export interface HealthAlertRecord {
+  readonly id: string;
+  readonly nodeId: string;
+  readonly alertKey: string;
+  readonly kind: HealthAlertKind;
+  readonly severity: HealthAlertSeverity;
+  readonly status: "open" | "resolved";
+  readonly summary: string;
+  readonly detail: string;
+  readonly firstSeenAt: Date;
+  readonly lastSeenAt: Date;
+  readonly resolvedAt: Date | null;
+}
+
 export interface AgentRepository {
   recordHeartbeat(
     identity: VerifiedAgentIdentity,
@@ -295,6 +352,59 @@ export interface AgentRepository {
   ): Promise<Buffer | null>;
 
   getAccJob?(jobId: string): Promise<AccJobRecord | null>;
+  recordHealthHeartbeat(
+    identity: VerifiedAgentIdentity,
+    payload: HealthHeartbeatPayload,
+    now?: Date,
+  ): Promise<NodeHealthStateRecord>;
+  setNodeHealthStatus(
+    nodeId: string,
+    status: NodeHealthStatus,
+    now?: Date,
+  ): Promise<NodeHealthStateRecord | null>;
+  upsertNodeHealthState(
+    nodeId: string,
+    state: {
+      readonly status: NodeHealthStatus;
+      readonly lastHeartbeatAt: Date;
+      readonly uptimeSecs: bigint | null;
+      readonly load1m: number | null;
+      readonly load5m: number | null;
+      readonly load15m: number | null;
+      readonly cpuUsagePct: number | null;
+      readonly ramTotalMb: number | null;
+      readonly ramAvailableMb: number | null;
+      readonly ramUsedPct: number | null;
+      readonly swapTotalMb: number | null;
+      readonly swapUsedMb: number | null;
+      readonly diskTotalGb: number | null;
+      readonly diskUsedGb: number | null;
+      readonly diskUsedPct: number | null;
+      readonly inodeTotal: bigint | null;
+      readonly inodeUsed: bigint | null;
+      readonly inodeUsedPct: number | null;
+      readonly serviceStatesJson: readonly HealthServiceStateRecord[];
+      readonly lastTriggersJson: readonly string[];
+    },
+    now?: Date,
+  ): Promise<NodeHealthStateRecord>;
+  listNodeHealthStates(): Promise<readonly NodeHealthStateRecord[]>;
+  getNodeHealthState(nodeId: string): Promise<NodeHealthStateRecord | null>;
+  upsertHealthAlert(
+    input: {
+      readonly nodeId: string;
+      readonly alertKey: string;
+      readonly kind: HealthAlertKind;
+      readonly severity: HealthAlertSeverity;
+      readonly summary: string;
+      readonly detail: string;
+    },
+    now?: Date,
+  ): Promise<HealthAlertRecord>;
+  resolveHealthAlert(nodeId: string, alertKey: string, now?: Date): Promise<HealthAlertRecord | null>;
+  listHealthAlerts(filter?: {
+    readonly status?: "open" | "resolved" | "all";
+  }): Promise<readonly HealthAlertRecord[]>;
 }
 
 export interface CreateDraftJobInput {
@@ -511,6 +621,8 @@ export interface PrismaTxLike {
   itopBaselineImport: PrismaDelegate;
   itopBaselineRow: PrismaDelegate;
   reportArtifact: PrismaDelegate;
+  nodeHealthState: PrismaDelegate;
+  healthAlert: PrismaDelegate;
   auditLog: PrismaDelegate;
 }
 
@@ -674,6 +786,45 @@ interface PrismaChatSessionRow {
   readonly messages?: readonly PrismaChatMessageRow[];
 }
 
+interface PrismaNodeHealthStateRow {
+  readonly nodeId: string;
+  readonly status: string;
+  readonly lastHeartbeatAt: Date;
+  readonly uptimeSecs: bigint | number | null;
+  readonly load1m: number | null;
+  readonly load5m: number | null;
+  readonly load15m: number | null;
+  readonly cpuUsagePct: number | null;
+  readonly ramTotalMb: number | null;
+  readonly ramAvailableMb: number | null;
+  readonly ramUsedPct: number | null;
+  readonly swapTotalMb: number | null;
+  readonly swapUsedMb: number | null;
+  readonly diskTotalGb: number | null;
+  readonly diskUsedGb: number | null;
+  readonly diskUsedPct: number | null;
+  readonly inodeTotal: bigint | number | null;
+  readonly inodeUsed: bigint | number | null;
+  readonly inodeUsedPct: number | null;
+  readonly serviceStatesJson: unknown;
+  readonly lastTriggersJson: unknown;
+  readonly updatedAt: Date;
+}
+
+interface PrismaHealthAlertRow {
+  readonly id: string;
+  readonly nodeId: string;
+  readonly alertKey: string;
+  readonly kind: string;
+  readonly severity: string;
+  readonly status: string;
+  readonly summary: string;
+  readonly detail: string;
+  readonly firstSeenAt: Date;
+  readonly lastSeenAt: Date;
+  readonly resolvedAt: Date | null;
+}
+
 interface PrismaReportArtifactRow {
   readonly id: string;
   readonly chatSessionId: string | null;
@@ -708,6 +859,66 @@ interface PrismaAuditRow {
   readonly jobId: string | null;
   readonly metadataJson: unknown;
   readonly createdAt: Date;
+}
+
+function mapNodeHealthStateRow(raw: unknown): NodeHealthStateRecord {
+  const row = raw as PrismaNodeHealthStateRow;
+  const status: NodeHealthStatus =
+    row.status === "degraded" || row.status === "offline" ? row.status : "online";
+  return {
+    nodeId: row.nodeId,
+    status,
+    lastHeartbeatAt: row.lastHeartbeatAt,
+    uptimeSecs: toBigIntOrNull(row.uptimeSecs),
+    load1m: row.load1m ?? null,
+    load5m: row.load5m ?? null,
+    load15m: row.load15m ?? null,
+    cpuUsagePct: row.cpuUsagePct ?? null,
+    ramTotalMb: row.ramTotalMb ?? null,
+    ramAvailableMb: row.ramAvailableMb ?? null,
+    ramUsedPct: row.ramUsedPct ?? null,
+    swapTotalMb: row.swapTotalMb ?? null,
+    swapUsedMb: row.swapUsedMb ?? null,
+    diskTotalGb: row.diskTotalGb ?? null,
+    diskUsedGb: row.diskUsedGb ?? null,
+    diskUsedPct: row.diskUsedPct ?? null,
+    inodeTotal: toBigIntOrNull(row.inodeTotal),
+    inodeUsed: toBigIntOrNull(row.inodeUsed),
+    inodeUsedPct: row.inodeUsedPct ?? null,
+    serviceStatesJson: Array.isArray(row.serviceStatesJson)
+      ? (row.serviceStatesJson as HealthServiceStateRecord[])
+      : [],
+    lastTriggersJson: Array.isArray(row.lastTriggersJson)
+      ? (row.lastTriggersJson as string[])
+      : [],
+    updatedAt: row.updatedAt,
+  };
+}
+
+function mapHealthAlertRow(raw: unknown): HealthAlertRecord {
+  const row = raw as PrismaHealthAlertRow;
+  const kind: HealthAlertKind =
+    row.kind === "service_down" ||
+    row.kind === "disk_high" ||
+    row.kind === "inode_high" ||
+    row.kind === "reboot_detected"
+      ? row.kind
+      : "node_offline";
+  const severity: HealthAlertSeverity =
+    row.severity === "critical" || row.severity === "info" ? row.severity : "warning";
+  return {
+    id: row.id,
+    nodeId: row.nodeId,
+    alertKey: row.alertKey,
+    kind,
+    severity,
+    status: row.status === "resolved" ? "resolved" : "open",
+    summary: row.summary,
+    detail: row.detail,
+    firstSeenAt: row.firstSeenAt,
+    lastSeenAt: row.lastSeenAt,
+    resolvedAt: row.resolvedAt ?? null,
+  };
 }
 
 function mapFindingRow(raw: unknown): FindingRecord {
@@ -1267,6 +1478,94 @@ export class PrismaAgentRepository implements HubRepository {
       domainsUpserted: payload.domains.length,
       warningsCount: payload.collector_warnings.length,
     };
+  }
+
+  public async recordHealthHeartbeat(
+    identity: VerifiedAgentIdentity,
+    payload: HealthHeartbeatPayload,
+    now: Date = new Date(),
+  ): Promise<NodeHealthStateRecord> {
+    const nodeId = identity.nodeId;
+    const uptime = payload.uptime_secs !== null ? BigInt(Math.max(0, Math.trunc(payload.uptime_secs))) : null;
+    const toBytes = (mb: number | null) =>
+      mb !== null ? BigInt(Math.max(0, Math.round(mb * 1024 * 1024))) : null;
+    const serviceStates = payload.service_states.map((svc) => ({
+      name: svc.name,
+      state: svc.state,
+      ...(svc.detail !== undefined ? { detail: svc.detail } : {}),
+    }));
+    const row = await this.prisma.$transaction(async (tx) => {
+      await tx.node.upsert({
+        where: { id: nodeId },
+        create: {
+          id: nodeId,
+          hostname: nodeId,
+          agentVersion: payload.agent_version,
+          uptimeSeconds: uptime,
+          loadAvg1m: payload.load_avg.m1,
+          memTotalBytes: toBytes(payload.ram_total_mb),
+          memAvailableBytes: toBytes(payload.ram_available_mb),
+          certFingerprintSha256: identity.certFingerprintSha256,
+          lastSeenAt: now,
+        },
+        update: {
+          agentVersion: payload.agent_version,
+          uptimeSeconds: uptime,
+          loadAvg1m: payload.load_avg.m1,
+          memTotalBytes: toBytes(payload.ram_total_mb),
+          memAvailableBytes: toBytes(payload.ram_available_mb),
+          certFingerprintSha256: identity.certFingerprintSha256,
+          lastSeenAt: now,
+        },
+      });
+      const data = {
+        status: "online",
+        lastHeartbeatAt: now,
+        uptimeSecs: uptime,
+        load1m: payload.load_avg.m1,
+        load5m: payload.load_avg.m5,
+        load15m: payload.load_avg.m15,
+        cpuUsagePct: payload.cpu_usage_pct,
+        ramTotalMb: payload.ram_total_mb,
+        ramAvailableMb: payload.ram_available_mb,
+        ramUsedPct: payload.ram_used_pct,
+        swapTotalMb: payload.swap_total_mb,
+        swapUsedMb: payload.swap_used_mb,
+        diskTotalGb: payload.disk_total_gb,
+        diskUsedGb: payload.disk_used_gb,
+        diskUsedPct: payload.disk_used_pct,
+        inodeTotal: payload.inode_total !== null ? BigInt(Math.max(0, Math.trunc(payload.inode_total))) : null,
+        inodeUsed: payload.inode_used !== null ? BigInt(Math.max(0, Math.trunc(payload.inode_used))) : null,
+        inodeUsedPct: payload.inode_used_pct,
+        serviceStatesJson: serviceStates,
+        lastTriggersJson: payload.triggers ? [...payload.triggers] : [],
+        updatedAt: now,
+      };
+      return tx.nodeHealthState.upsert({
+        where: { nodeId },
+        create: { nodeId, ...data },
+        update: data,
+      });
+    });
+    return mapNodeHealthStateRow(row);
+  }
+
+  public async setNodeHealthStatus(
+    nodeId: string,
+    status: NodeHealthStatus,
+    now: Date = new Date(),
+  ): Promise<NodeHealthStateRecord | null> {
+    const row = await this.prisma.$transaction(async (tx) => {
+      const existing = await tx.nodeHealthState.findUnique({ where: { nodeId } });
+      if (!existing) {
+        return null;
+      }
+      return tx.nodeHealthState.update({
+        where: { nodeId },
+        data: { status, updatedAt: now },
+      });
+    });
+    return row ? mapNodeHealthStateRow(row) : null;
   }
 
   public async findDomainScope(domain: string): Promise<DomainInventoryRecord | null> {
@@ -2115,6 +2414,157 @@ export class PrismaAgentRepository implements HubRepository {
     return mapAuditRow(row);
   }
 
+  public async upsertNodeHealthState(
+    nodeId: string,
+    state: {
+      readonly status: NodeHealthStatus;
+      readonly lastHeartbeatAt: Date;
+      readonly uptimeSecs: bigint | null;
+      readonly load1m: number | null;
+      readonly load5m: number | null;
+      readonly load15m: number | null;
+      readonly cpuUsagePct: number | null;
+      readonly ramTotalMb: number | null;
+      readonly ramAvailableMb: number | null;
+      readonly ramUsedPct: number | null;
+      readonly swapTotalMb: number | null;
+      readonly swapUsedMb: number | null;
+      readonly diskTotalGb: number | null;
+      readonly diskUsedGb: number | null;
+      readonly diskUsedPct: number | null;
+      readonly inodeTotal: bigint | null;
+      readonly inodeUsed: bigint | null;
+      readonly inodeUsedPct: number | null;
+      readonly serviceStatesJson: readonly HealthServiceStateRecord[];
+      readonly lastTriggersJson: readonly string[];
+    },
+    now: Date = new Date(),
+  ): Promise<NodeHealthStateRecord> {
+    const row = await this.prisma.$transaction(async (tx) => {
+      const data = {
+        status: state.status,
+        lastHeartbeatAt: state.lastHeartbeatAt,
+        uptimeSecs: state.uptimeSecs,
+        load1m: state.load1m,
+        load5m: state.load5m,
+        load15m: state.load15m,
+        cpuUsagePct: state.cpuUsagePct,
+        ramTotalMb: state.ramTotalMb,
+        ramAvailableMb: state.ramAvailableMb,
+        ramUsedPct: state.ramUsedPct,
+        swapTotalMb: state.swapTotalMb,
+        swapUsedMb: state.swapUsedMb,
+        diskTotalGb: state.diskTotalGb,
+        diskUsedGb: state.diskUsedGb,
+        diskUsedPct: state.diskUsedPct,
+        inodeTotal: state.inodeTotal,
+        inodeUsed: state.inodeUsed,
+        inodeUsedPct: state.inodeUsedPct,
+        serviceStatesJson: state.serviceStatesJson,
+        lastTriggersJson: state.lastTriggersJson,
+        updatedAt: now,
+      };
+      return tx.nodeHealthState.upsert({
+        where: { nodeId },
+        create: { nodeId, ...data },
+        update: data,
+      });
+    });
+    return mapNodeHealthStateRow(row);
+  }
+
+  public async listNodeHealthStates(): Promise<readonly NodeHealthStateRecord[]> {
+    return this.prisma.$transaction(async (tx) => {
+      const rows = await tx.nodeHealthState.findMany({ orderBy: { nodeId: "asc" } });
+      return rows.map(mapNodeHealthStateRow);
+    });
+  }
+
+  public async getNodeHealthState(nodeId: string): Promise<NodeHealthStateRecord | null> {
+    return this.prisma.$transaction(async (tx) => {
+      const row = await tx.nodeHealthState.findUnique({ where: { nodeId } });
+      return row ? mapNodeHealthStateRow(row) : null;
+    });
+  }
+
+  public async upsertHealthAlert(
+    input: {
+      readonly nodeId: string;
+      readonly alertKey: string;
+      readonly kind: HealthAlertKind;
+      readonly severity: HealthAlertSeverity;
+      readonly summary: string;
+      readonly detail: string;
+    },
+    now: Date = new Date(),
+  ): Promise<HealthAlertRecord> {
+    const row = await this.prisma.$transaction(async (tx) => {
+      const existing = await tx.healthAlert.findFirst({
+        where: { nodeId: input.nodeId, alertKey: input.alertKey, status: "open" },
+      });
+      if (existing) {
+        return tx.healthAlert.update({
+          where: { id: (existing as PrismaHealthAlertRow).id },
+          data: {
+            severity: input.severity,
+            summary: input.summary,
+            detail: input.detail,
+            lastSeenAt: now,
+          },
+        });
+      }
+      return tx.healthAlert.create({
+        data: {
+          nodeId: input.nodeId,
+          alertKey: input.alertKey,
+          kind: input.kind,
+          severity: input.severity,
+          status: "open",
+          summary: input.summary,
+          detail: input.detail,
+          firstSeenAt: now,
+          lastSeenAt: now,
+          resolvedAt: null,
+        },
+      });
+    });
+    return mapHealthAlertRow(row);
+  }
+
+  public async resolveHealthAlert(
+    nodeId: string,
+    alertKey: string,
+    now: Date = new Date(),
+  ): Promise<HealthAlertRecord | null> {
+    const row = await this.prisma.$transaction(async (tx) => {
+      const existing = await tx.healthAlert.findFirst({
+        where: { nodeId, alertKey, status: "open" },
+      });
+      if (!existing) {
+        return null;
+      }
+      return tx.healthAlert.update({
+        where: { id: (existing as PrismaHealthAlertRow).id },
+        data: { status: "resolved", resolvedAt: now, lastSeenAt: now },
+      });
+    });
+    return row ? mapHealthAlertRow(row) : null;
+  }
+
+  public async listHealthAlerts(filter?: {
+    readonly status?: "open" | "resolved" | "all";
+  }): Promise<readonly HealthAlertRecord[]> {
+    const status = filter?.status ?? "open";
+    return this.prisma.$transaction(async (tx) => {
+      const where = status === "all" ? undefined : { status };
+      const rows = await tx.healthAlert.findMany({
+        ...(where ? { where } : {}),
+        orderBy: { lastSeenAt: "desc" },
+      });
+      return rows.map(mapHealthAlertRow);
+    });
+  }
+
   public async listAssetNodes(): Promise<readonly AssetNodeRecord[]> {
     return this.prisma.$transaction(async (tx) => {
       const nodeRows = await tx.node.findMany({ orderBy: { id: "asc" } });
@@ -2366,6 +2816,8 @@ export class InMemoryAgentRepository implements HubRepository {
   public readonly assetProfiles = new Map<string, AssetProfileRecord>();
   public readonly itopBaselines: ItopBaselineSnapshot[] = [];
   public readonly reportArtifacts = new Map<string, ReportArtifactRecord>();
+  public readonly nodeHealthStates = new Map<string, NodeHealthStateRecord>();
+  public readonly healthAlerts = new Map<string, HealthAlertRecord>();
 
   public async recordHeartbeat(
     identity: VerifiedAgentIdentity,
@@ -2407,6 +2859,84 @@ export class InMemoryAgentRepository implements HubRepository {
     );
 
     return { recordedAt: now.toISOString() };
+  }
+
+  public async recordHealthHeartbeat(
+    identity: VerifiedAgentIdentity,
+    payload: HealthHeartbeatPayload,
+    now: Date = new Date(),
+  ): Promise<NodeHealthStateRecord> {
+    const nodeId = identity.nodeId;
+    const existing = this.nodes.get(nodeId);
+    this.nodes.set(nodeId, {
+      id: nodeId,
+      hostname: existing?.hostname ?? nodeId,
+      agentVersion: payload.agent_version,
+      osDistro: existing?.osDistro ?? null,
+      osVersion: existing?.osVersion ?? null,
+      kernelVersion: existing?.kernelVersion ?? null,
+      arch: existing?.arch ?? null,
+      uptimeSeconds:
+        payload.uptime_secs !== null ? BigInt(Math.max(0, Math.trunc(payload.uptime_secs))) : null,
+      loadAvg1m: payload.load_avg.m1,
+      memTotalBytes:
+        payload.ram_total_mb !== null
+          ? BigInt(Math.max(0, Math.round(payload.ram_total_mb * 1024 * 1024)))
+          : null,
+      memAvailableBytes:
+        payload.ram_available_mb !== null
+          ? BigInt(Math.max(0, Math.round(payload.ram_available_mb * 1024 * 1024)))
+          : null,
+      certFingerprintSha256: identity.certFingerprintSha256,
+      lastSeenAt: now,
+    });
+    const state: NodeHealthStateRecord = {
+      nodeId,
+      status: "online",
+      lastHeartbeatAt: now,
+      uptimeSecs:
+        payload.uptime_secs !== null ? BigInt(Math.max(0, Math.trunc(payload.uptime_secs))) : null,
+      load1m: payload.load_avg.m1,
+      load5m: payload.load_avg.m5,
+      load15m: payload.load_avg.m15,
+      cpuUsagePct: payload.cpu_usage_pct,
+      ramTotalMb: payload.ram_total_mb,
+      ramAvailableMb: payload.ram_available_mb,
+      ramUsedPct: payload.ram_used_pct,
+      swapTotalMb: payload.swap_total_mb,
+      swapUsedMb: payload.swap_used_mb,
+      diskTotalGb: payload.disk_total_gb,
+      diskUsedGb: payload.disk_used_gb,
+      diskUsedPct: payload.disk_used_pct,
+      inodeTotal:
+        payload.inode_total !== null ? BigInt(Math.max(0, Math.trunc(payload.inode_total))) : null,
+      inodeUsed:
+        payload.inode_used !== null ? BigInt(Math.max(0, Math.trunc(payload.inode_used))) : null,
+      inodeUsedPct: payload.inode_used_pct,
+      serviceStatesJson: payload.service_states.map((svc) => ({
+        name: svc.name,
+        state: svc.state,
+        ...(svc.detail !== undefined ? { detail: svc.detail } : {}),
+      })),
+      lastTriggersJson: payload.triggers ? [...payload.triggers] : [],
+      updatedAt: now,
+    };
+    this.nodeHealthStates.set(nodeId, state);
+    return state;
+  }
+
+  public async setNodeHealthStatus(
+    nodeId: string,
+    status: NodeHealthStatus,
+    now: Date = new Date(),
+  ): Promise<NodeHealthStateRecord | null> {
+    const existing = this.nodeHealthStates.get(nodeId);
+    if (!existing) {
+      return null;
+    }
+    const updated: NodeHealthStateRecord = { ...existing, status, updatedAt: now };
+    this.nodeHealthStates.set(nodeId, updated);
+    return updated;
   }
 
   public async recordTelemetry(
@@ -3188,6 +3718,131 @@ export class InMemoryAgentRepository implements HubRepository {
     };
     this.auditLogs.push(entry);
     return entry;
+  }
+
+  public async upsertNodeHealthState(
+    nodeId: string,
+    state: {
+      readonly status: NodeHealthStatus;
+      readonly lastHeartbeatAt: Date;
+      readonly uptimeSecs: bigint | null;
+      readonly load1m: number | null;
+      readonly load5m: number | null;
+      readonly load15m: number | null;
+      readonly cpuUsagePct: number | null;
+      readonly ramTotalMb: number | null;
+      readonly ramAvailableMb: number | null;
+      readonly ramUsedPct: number | null;
+      readonly swapTotalMb: number | null;
+      readonly swapUsedMb: number | null;
+      readonly diskTotalGb: number | null;
+      readonly diskUsedGb: number | null;
+      readonly diskUsedPct: number | null;
+      readonly inodeTotal: bigint | null;
+      readonly inodeUsed: bigint | null;
+      readonly inodeUsedPct: number | null;
+      readonly serviceStatesJson: readonly HealthServiceStateRecord[];
+      readonly lastTriggersJson: readonly string[];
+    },
+    now: Date = new Date(),
+  ): Promise<NodeHealthStateRecord> {
+    const record: NodeHealthStateRecord = {
+      nodeId,
+      ...state,
+      serviceStatesJson: [...state.serviceStatesJson],
+      lastTriggersJson: [...state.lastTriggersJson],
+      updatedAt: now,
+    };
+    this.nodeHealthStates.set(nodeId, record);
+    return record;
+  }
+
+  public async listNodeHealthStates(): Promise<readonly NodeHealthStateRecord[]> {
+    return [...this.nodeHealthStates.values()].sort((a, b) =>
+      a.nodeId.localeCompare(b.nodeId),
+    );
+  }
+
+  public async getNodeHealthState(nodeId: string): Promise<NodeHealthStateRecord | null> {
+    return this.nodeHealthStates.get(nodeId) ?? null;
+  }
+
+  public async upsertHealthAlert(
+    input: {
+      readonly nodeId: string;
+      readonly alertKey: string;
+      readonly kind: HealthAlertKind;
+      readonly severity: HealthAlertSeverity;
+      readonly summary: string;
+      readonly detail: string;
+    },
+    now: Date = new Date(),
+  ): Promise<HealthAlertRecord> {
+    for (const existing of this.healthAlerts.values()) {
+      if (
+        existing.nodeId === input.nodeId &&
+        existing.alertKey === input.alertKey &&
+        existing.status === "open"
+      ) {
+        const updated: HealthAlertRecord = {
+          ...existing,
+          severity: input.severity,
+          summary: input.summary,
+          detail: input.detail,
+          lastSeenAt: now,
+        };
+        this.healthAlerts.set(updated.id, updated);
+        return updated;
+      }
+    }
+    const alert: HealthAlertRecord = {
+      id: randomUUID(),
+      nodeId: input.nodeId,
+      alertKey: input.alertKey,
+      kind: input.kind,
+      severity: input.severity,
+      status: "open",
+      summary: input.summary,
+      detail: input.detail,
+      firstSeenAt: now,
+      lastSeenAt: now,
+      resolvedAt: null,
+    };
+    this.healthAlerts.set(alert.id, alert);
+    return alert;
+  }
+
+  public async resolveHealthAlert(
+    nodeId: string,
+    alertKey: string,
+    now: Date = new Date(),
+  ): Promise<HealthAlertRecord | null> {
+    for (const existing of this.healthAlerts.values()) {
+      if (
+        existing.nodeId === nodeId &&
+        existing.alertKey === alertKey &&
+        existing.status === "open"
+      ) {
+        const updated: HealthAlertRecord = {
+          ...existing,
+          status: "resolved",
+          resolvedAt: now,
+          lastSeenAt: now,
+        };
+        this.healthAlerts.set(updated.id, updated);
+        return updated;
+      }
+    }
+    return null;
+  }
+
+  public async listHealthAlerts(filter?: {
+    readonly status?: "open" | "resolved" | "all";
+  }): Promise<readonly HealthAlertRecord[]> {
+    const status = filter?.status ?? "open";
+    return [...this.healthAlerts.values()]
+      .filter((alert) => status === "all" || alert.status === status)
+      .sort((a, b) => b.lastSeenAt.getTime() - a.lastSeenAt.getTime());
   }
 
   public async listAssetNodes(): Promise<readonly AssetNodeRecord[]> {

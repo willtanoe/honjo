@@ -75,6 +75,8 @@ model Node {
   chatSessions          ChatSession[]
   auditLogs             AuditLog[]
   assetProfile          AssetProfile?
+  healthState           NodeHealthState?
+  healthAlerts          HealthAlert[]
 
   @@map("nodes")
 }
@@ -256,6 +258,55 @@ model UpdateRelease {
 }
 
 // Static operator-maintained metadata for iTop CMDB export (filled once per node).
+// Tier-1 health state: one row per webhost, overwritten/upserted on each heartbeat.
+model NodeHealthState {
+  nodeId            String   @id @map("node_id")
+  node              Node     @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+  status            String   @map("status") // online | degraded | offline
+  lastHeartbeatAt   DateTime @map("last_heartbeat_at")
+  uptimeSecs        BigInt?  @map("uptime_secs")
+  load1m            Float?   @map("load_1m")
+  load5m            Float?   @map("load_5m")
+  load15m           Float?   @map("load_15m")
+  cpuUsagePct       Float?   @map("cpu_usage_pct")
+  ramTotalMb        Float?   @map("ram_total_mb")
+  ramAvailableMb    Float?   @map("ram_available_mb")
+  ramUsedPct        Float?   @map("ram_used_pct")
+  swapTotalMb       Float?   @map("swap_total_mb")
+  swapUsedMb        Float?   @map("swap_used_mb")
+  diskTotalGb       Float?   @map("disk_total_gb")
+  diskUsedGb        Float?   @map("disk_used_gb")
+  diskUsedPct       Float?   @map("disk_used_pct")
+  inodeTotal        BigInt?  @map("inode_total")
+  inodeUsed         BigInt?  @map("inode_used")
+  inodeUsedPct      Float?   @map("inode_used_pct")
+  serviceStatesJson Json     @default("[]") @map("service_states_json")
+  lastTriggersJson  Json     @default("[]") @map("last_triggers_json")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  @@map("node_health_states")
+}
+
+// Operational health alerts are separate from Finding/Job and never enter ACC & Sign.
+model HealthAlert {
+  id          String    @id @default(uuid()) @map("id")
+  nodeId      String    @map("node_id")
+  node        Node      @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+  alertKey    String    @map("alert_key")
+  kind        String    @map("kind") // service_down | disk_high | inode_high | node_offline | reboot_detected
+  severity    String    @map("severity") // critical | warning | info
+  status      String    @default("open") @map("status") // open | resolved
+  summary     String    @map("summary")
+  detail      String    @map("detail")
+  firstSeenAt DateTime  @default(now()) @map("first_seen_at")
+  lastSeenAt  DateTime  @default(now()) @map("last_seen_at")
+  resolvedAt  DateTime? @map("resolved_at")
+
+  @@index([nodeId, status])
+  @@index([nodeId, alertKey, status])
+  @@map("health_alerts")
+}
+
 model AssetProfile {
   nodeId         String   @id @map("node_id")
   node           Node     @relation(fields: [nodeId], references: [id], onDelete: Cascade)

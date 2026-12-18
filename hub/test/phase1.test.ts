@@ -504,6 +504,8 @@ describe("Phase 1 Foundation: Contracts & Hub mTLS Agent Endpoints", () => {
           itopBaselineImport: unused("itopBaselineImport"),
           itopBaselineRow: unused("itopBaselineRow"),
           reportArtifact: unused("reportArtifact"),
+          nodeHealthState: unused("nodeHealthState"),
+          healthAlert: unused("healthAlert"),
           auditLog: {
             ...unused("auditLog"),
             async create(args) {

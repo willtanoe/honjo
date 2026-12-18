@@ -181,6 +181,8 @@ function fakePrisma(): { readonly client: PrismaClientLike; readonly state: Fake
     itopBaselineImport: [],
     itopBaselineRow: [],
     reportArtifact: [],
+    nodeHealthState: [],
+    healthAlert: [],
     auditLog: [],
   };
   const tx: PrismaTxLike = {
@@ -197,6 +199,8 @@ function fakePrisma(): { readonly client: PrismaClientLike; readonly state: Fake
     itopBaselineImport: makeDelegate(tables, "itopBaselineImport"),
     itopBaselineRow: makeDelegate(tables, "itopBaselineRow"),
     reportArtifact: makeDelegate(tables, "reportArtifact"),
+    nodeHealthState: makeDelegate(tables, "nodeHealthState"),
+    healthAlert: makeDelegate(tables, "healthAlert"),
     auditLog: makeDelegate(tables, "auditLog"),
   };
   return {

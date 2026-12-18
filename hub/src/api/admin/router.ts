@@ -21,6 +21,7 @@ import {
   handlePatchItopAsset,
   handleUploadItopBaseline,
 } from "./itop.ts";
+import { handleGetHealth, handleListHealthAlerts } from "./health.ts";
 import { handleDownloadReport, handleListReports } from "./reports.ts";
 import { handleAdminRunTriage } from "./triage.ts";
 import {
@@ -50,6 +51,14 @@ export async function routeAdminApiRequest(
   deps: AdminRouterDeps,
 ): Promise<AdminHttpResponse> {
   const pathname = url.pathname;
+
+  if (pathname === "/api/admin/health" && method === "GET") {
+    return handleGetHealth(deps.repository);
+  }
+
+  if (pathname === "/api/admin/health/alerts" && method === "GET") {
+    return handleListHealthAlerts(deps.repository, url.searchParams.get("status"));
+  }
 
   if (pathname === "/api/admin/acc/jobs" && method === "GET") {
     const statusParam = url.searchParams.get("status") ?? undefined;

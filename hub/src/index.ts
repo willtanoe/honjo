@@ -9,6 +9,7 @@ export {
   validateDiagnosticTask,
   validateExecutionBundle,
   validateExecutionResult,
+  validateHeartbeat,
   validateHeartbeatPayload,
   validateLaptriNarrative,
   validateLlmTriageOutput,
@@ -19,6 +20,12 @@ export {
   type AccJobRecord,
   type AgentRepository,
   type AssetNodeRecord,
+  type HealthAlertKind,
+  type HealthAlertRecord,
+  type HealthAlertSeverity,
+  type HealthServiceStateRecord,
+  type NodeHealthStateRecord,
+  type NodeHealthStatus,
   type ReportArtifactRecord,
   type AssetProfilePatch,
   type AssetProfileRecord,
@@ -58,6 +65,24 @@ export {
   handleListReports,
   serializeReportArtifact,
 } from "./api/admin/reports.ts";
+export {
+  handleGetHealth,
+  handleListHealthAlerts,
+  serializeHealthAlert,
+} from "./api/admin/health.ts";
+export {
+  applyHealthHeartbeatAlerts,
+  evaluateNodeHealthStatus,
+  HEALTH_DISK_CRIT_PCT,
+  HEALTH_DISK_RECOVER_PCT,
+  HEALTH_DISK_WARN_PCT,
+  HEALTH_INODE_CRIT_PCT,
+  HEALTH_INODE_RECOVER_PCT,
+  HEALTH_INODE_WARN_PCT,
+  resolveHealthThresholds,
+  syncStaleNodeOfflineAlerts,
+  type HealthThresholds,
+} from "./engine/health/evaluator.ts";
 export {
   CsvParseError,
   MAX_ITOP_BASELINE_BYTES,
