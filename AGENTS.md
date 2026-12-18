@@ -37,3 +37,9 @@ Read `docs/ARCHITECTURE_SPEC.md` before writing any code. Every rule below is **
   - Rust: `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`
   - TypeScript: `tsc --noEmit`, linter, unit tests
 - **Small, Atomic Diffs:** Do not refactor unrelated modules. Keep functions small, explicit, and auditable.
+
+## 4. Git Commit Discipline
+- **Commit per completed unit of work:** When one job/feature is finished and all required verification passes (`tsc --noEmit`, `npm test`, `prisma validate`, and `cargo fmt --check` / `cargo clippy -- -D warnings` / `cargo test` when `agent/` is touched), immediately create a local `git commit` using Conventional Commits (`feat`, `fix`, `refactor`, `docs`, `chore`, `test`).
+- **One commit = one logical unit:** Never combine backend auth, UI redesign, documentation, and tooling scripts into one giant commit. Split by cohesive scope.
+- **Pre-commit hygiene check:** Before committing, always run `git status` and `git diff --cached --stat` to ensure no `.env`, private keys, certificates (`*.key`, `*.crt`, `*.pem`), `*.xlsx`, or build artifacts (`agent/target/`, `hub/node_modules/`, `hub/dist/`) are staged.
+- **Local commits only:** Do NOT run `git push` or modify remotes unless the user explicitly requests it.
