@@ -79,6 +79,9 @@ export interface HardwareInfo {
   readonly cpu_cores: number | null;
   readonly ram_total_mb: number | null;
   readonly ip_addresses: readonly string[];
+  readonly php_runtimes?: readonly string[] | null;
+  readonly disk_total_gb?: number | null;
+  readonly disk_used_gb?: number | null;
 }
 
 export interface TelemetryPayload {

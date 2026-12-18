@@ -126,6 +126,24 @@
             "minLength": 1,
             "maxLength": 64
           }
+        },
+        "php_runtimes": {
+          "type": ["array", "null"],
+          "description": "Host-global PHP runtimes installed or active on this webhost node (not per-domain).",
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        },
+        "disk_total_gb": {
+          "type": ["number", "null"],
+          "minimum": 0
+        },
+        "disk_used_gb": {
+          "type": ["number", "null"],
+          "minimum": 0
         }
       }
     },

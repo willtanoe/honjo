@@ -108,7 +108,7 @@ pub struct ServiceConfigDigest {
     pub digest: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct HardwareInfo {
     pub brand: Option<String>,
     pub model: Option<String>,
@@ -116,9 +116,15 @@ pub struct HardwareInfo {
     pub cpu_cores: Option<u32>,
     pub ram_total_mb: Option<u64>,
     pub ip_addresses: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub php_runtimes: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_total_gb: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_used_gb: Option<f64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TelemetryPayload {
     pub schema_version: String,
     pub collected_at: String,
