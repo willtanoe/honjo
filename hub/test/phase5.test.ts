@@ -401,7 +401,7 @@ describe("Phase 5: Admin iTop API", () => {
     );
   });
 
-  it("renders the Assets (iTop Export) console view", async () => {
+  it("renders the Assets console view", async () => {
     const { publicKeyPem, privateKeyPem } = generateEd25519KeyPairPem();
     const server = createAdminServer({
       adminToken: ADMIN_TOKEN,
@@ -411,7 +411,7 @@ describe("Phase 5: Admin iTop API", () => {
     });
     const html = await callAdmin(server, "GET", "/");
     assert.equal(html.statusCode, 200);
-    assert.match(html.text, /Assets \(iTop Export\)/);
+    assert.match(html.text, /id="heading-assets"[^>]*>Assets</);
     assert.match(html.text, /id="btn-export-menu"/);
     assert.match(html.text, /id="export-dropdown"/);
     assert.match(html.text, />Servers</);

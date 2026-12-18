@@ -52,7 +52,7 @@
 ```
 
 ## 3. Color Tokens — Light Mode
-Applied through `[data-theme="light"]` on `<html>`. Preference key: `honjo-theme` (`dark` | `light`) in `localStorage`; never store tokens or passwords in `localStorage` or `sessionStorage`.
+Applied through `[data-theme="light"]` on `<html>`. `:root` sets `color-scheme: dark` and `[data-theme="light"]` sets `color-scheme: light` so native selects, options, and scrollbars match the active theme. Preference key: `honjo-theme` (`dark` | `light`) in `localStorage`; never store tokens or passwords in `localStorage` or `sessionStorage`.
 ```css
 [data-theme="light"] {
   --bg-canvas: #fafafa;
@@ -75,16 +75,16 @@ Applied through `[data-theme="light"]` on `<html>`. Preference key: `honjo-theme
   --btn-primary-text: #fafafa;
   --btn-primary-hover: #27272a;
 
-  --status-critical: #b91c1c;
+  --status-critical: #991b1b;
   --status-critical-bg: rgba(185, 28, 28, 0.08);
   --status-critical-border: rgba(185, 28, 28, 0.22);
   --status-high: #c2410c;
   --status-high-bg: rgba(194, 65, 12, 0.08);
   --status-high-border: rgba(194, 65, 12, 0.22);
-  --status-warning: #854d0e;
+  --status-warning: #713f12;
   --status-warning-bg: rgba(133, 77, 14, 0.10);
   --status-warning-border: rgba(133, 77, 14, 0.22);
-  --status-success: #15803d;
+  --status-success: #166534;
   --status-success-bg: rgba(21, 128, 61, 0.10);
   --status-success-border: rgba(21, 128, 61, 0.22);
   --status-info: #1d4ed8;

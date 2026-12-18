@@ -20,6 +20,7 @@
   };
 
   const el = (id) => document.getElementById(id);
+  const DASH = "\u2014";
 
   const ICONS = {
     inbox: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16v12H4z"/><path d="M4 8l8 5 8-5"/></svg>',
@@ -168,6 +169,56 @@
     return resp;
   }
 
+  function formatPeriodRange(startValue, endValue) {
+    const start = String(startValue || "").slice(0, 10);
+    const end = String(endValue || "").slice(0, 10);
+    const startDate = start ? new Date(`${start}T00:00:00Z`) : null;
+    const endDate = end ? new Date(`${end}T00:00:00Z`) : null;
+    if (!startDate || !endDate || Number.isNaN(startDate.getTime()) || Number.isNaN(endDate.getTime())) {
+      return `${start} to ${end}`;
+    }
+    const fmt = new Intl.DateTimeFormat("en-GB", {
+      day: "numeric",
+      month: "short",
+      timeZone: "UTC",
+    });
+    const fmtYear = new Intl.DateTimeFormat("en-GB", {
+      day: "numeric",
+      month: "short",
+      year: "numeric",
+      timeZone: "UTC",
+    });
+    const sameYear = startDate.getUTCFullYear() === endDate.getUTCFullYear();
+    const left = sameYear ? fmt.format(startDate) : fmtYear.format(startDate);
+    return `${left} \u2013 ${fmtYear.format(endDate)}`;
+  }
+
+  function formatJobStatus(job) {
+    if (!job) {
+      return "";
+    }
+    const status = String(job.status || "");
+    const decision = String(job.acc_decision || "");
+    if (!decision || decision === status || (status === "pending_acc" && decision === "pending")) {
+      return status;
+    }
+    return `${status} / ${decision}`;
+  }
+
+  function formatSpecs(hw) {
+    const cpuRam = [
+      hw.cpu_cores ? `${hw.cpu_cores} vCPU` : DASH,
+      hw.ram_total_mb ? `${Math.round(hw.ram_total_mb / 1024)} GB RAM` : DASH,
+    ].join(" \u00b7 ");
+    let diskLine = `${DASH} Disk`;
+    if (hw.disk_total_gb) {
+      const used = hw.disk_used_gb != null ? hw.disk_used_gb : null;
+      const pct = used != null ? Math.round((used / hw.disk_total_gb) * 100) : null;
+      diskLine = `${used != null ? used : DASH} / ${hw.disk_total_gb} GB Disk${pct != null ? ` (${pct}%)` : ""}`;
+    }
+    return { cpuRam, diskLine };
+  }
+
   function formatLocalTimestamp(value) {
     if (!value) {
       return "unknown";
@@ -261,6 +312,9 @@
       renderLaptri();
       void loadReports();
     }
+    if (tabName === "chat") {
+      renderChat();
+    }
   }
 
   function assetPhpRuntimes(asset) {
@@ -298,10 +352,11 @@
     const domains = asset && Array.isArray(asset.domains)
       ? asset.domains
       : state.domains.filter((entry) => entry && entry.node_id === nodeId);
+    select.disabled = !nodeId;
     select.textContent = "";
     const placeholder = document.createElement("option");
     placeholder.value = "";
-    placeholder.textContent = "All sites (webhost-wide)";
+    placeholder.textContent = nodeId ? "All sites (webhost-wide)" : "Select a webhost first";
     select.appendChild(placeholder);
     for (const entry of domains) {
       if (!entry || !entry.domain) {
@@ -361,7 +416,7 @@
     meta.className = "report-attachment-meta";
     const bytes = Number(artifact.byte_size || 0);
     const sizeLabel = bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${bytes} B`;
-    meta.textContent = `${String(artifact.period_start || "").slice(0, 10)} to ${String(artifact.period_end || "").slice(0, 10)} | ${sizeLabel}`;
+    meta.textContent = `${formatPeriodRange(artifact.period_start, artifact.period_end)} | ${sizeLabel}`;
     info.append(title, meta);
     head.append(icon, info);
     box.appendChild(head);
@@ -453,6 +508,7 @@
     msgInput.disabled = !locked;
     sendBtn.disabled = !locked;
     stream.textContent = "";
+    banner.hidden = !locked;
     if (pill) {
       pill.hidden = !locked;
       pill.textContent = locked
@@ -461,7 +517,7 @@
     }
 
     if (!locked) {
-      banner.textContent = "Select a webhost from inventory above, optionally focus one site, then lock the read-only scope.";
+      banner.textContent = "";
       const empty = document.createElement("div");
       empty.className = "empty-state";
       const icon = document.createElement("span");
@@ -612,9 +668,7 @@
       meta.className = "report-item-meta";
       const bytes = Number(report.byte_size || 0);
       const sizeLabel = bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${bytes} B`;
-      const start = String(report.period_start || "").slice(0, 10);
-      const end = String(report.period_end || "").slice(0, 10);
-      meta.textContent = `${start} to ${end} | ${formatLocalTimestamp(report.created_at)} | ${sizeLabel}`;
+      meta.textContent = `${formatPeriodRange(report.period_start, report.period_end)} | ${formatLocalTimestamp(report.created_at)} | ${sizeLabel}`;
       li.appendChild(meta);
 
       const actions = document.createElement("div");
@@ -794,12 +848,21 @@
       top.className = "queue-item-top";
 
       const leftInfo = document.createElement("span");
-      leftInfo.className = "queue-item-meta mono";
+      leftInfo.className = "queue-item-meta mono queue-item-scope";
       const dot = document.createElement("span");
       dot.className = `sev-dot sev-${job.severity || "info"}`;
       dot.setAttribute("aria-hidden", "true");
       leftInfo.appendChild(dot);
-      leftInfo.append(`${job.domain || "host-scope"} / ${job.node_id}`);
+      const scopeLines = document.createElement("span");
+      scopeLines.className = "queue-item-scope-lines";
+      const domainLine = document.createElement("span");
+      domainLine.className = "queue-item-domain";
+      domainLine.textContent = job.domain || "host-scope";
+      const nodeLine = document.createElement("span");
+      nodeLine.className = "queue-item-node";
+      nodeLine.textContent = job.node_id;
+      scopeLines.append(domainLine, nodeLine);
+      leftInfo.appendChild(scopeLines);
 
       const ttl = formatRemainingTtl(job.expires_at);
       const ttlSpan = document.createElement("span");
@@ -820,7 +883,7 @@
       sev.textContent = (job.severity || "info").toUpperCase();
       const status = document.createElement("span");
       status.className = "muted";
-      status.textContent = `${job.status} / ${job.acc_decision}`;
+      status.textContent = formatJobStatus(job);
       bottom.append(sev, status);
 
       btn.append(top, summary, bottom);
@@ -873,7 +936,7 @@
     el("detail-title").textContent = job.summary;
     el("detail-node").textContent = job.node_id;
     el("detail-domain").textContent = job.domain || "node-level";
-    el("detail-status").textContent = `${job.status} (${job.acc_decision})`;
+    el("detail-status").textContent = formatJobStatus(job);
 
     const ttl = formatRemainingTtl(job.expires_at);
     const ttlBadge = el("detail-ttl");
@@ -900,7 +963,7 @@
     el("plan-action").textContent = job.action_type;
     el("plan-target").textContent = formatTargetSummary(job);
     el("plan-digest").textContent = job.precondition_digest;
-    el("plan-expires").textContent = job.expires_at;
+    el("plan-expires").textContent = formatLocalTimestamp(job.expires_at);
     el("plan-signature").textContent = job.signature || "Unsigned (awaiting human ACC)";
 
     const execResult = job.execution_result;
@@ -936,7 +999,7 @@
       el("confirm-action-target").textContent = `${job.action_type} -> ${formatTargetSummary(job)}`;
       el("confirm-node").textContent = job.node_id;
       el("confirm-digest-short").textContent = job.precondition_digest.slice(0, 16);
-      el("confirm-expires").textContent = job.expires_at;
+      el("confirm-expires").textContent = formatLocalTimestamp(job.expires_at);
     }
   }
 
@@ -1060,7 +1123,10 @@
       span.textContent = `${key.toUpperCase()} ${counts[key] || 0}`;
       summary.appendChild(span);
     }
-    const items = data.items || [];
+    const priority = { DRIFT: 0, NEW: 1, ORPHAN: 2, SYNCED: 3 };
+    const items = [...(data.items || [])].sort(
+      (a, b) => (priority[a.status] ?? 9) - (priority[b.status] ?? 9),
+    );
     wrap.hidden = items.length === 0;
     for (const item of items) {
       const tr = document.createElement("tr");
@@ -1088,9 +1154,10 @@
 
       const diffTd = document.createElement("td");
       diffTd.className = "mono diff-lines";
-      diffTd.textContent = (item.diffs || [])
+      const diffLines = (item.diffs || [])
         .map((d) => `${d.field}: ${d.baseline_value} -> ${d.live_value}`)
         .join("\n");
+      diffTd.textContent = diffLines.length > 0 ? diffLines : DASH;
       tr.appendChild(diffTd);
 
       body.appendChild(tr);
@@ -1275,17 +1342,13 @@
       const specsTd = document.createElement("td");
       const specs = document.createElement("div");
       specs.className = "specs-cell mono";
-      const cpuRam = [hw.cpu_cores ? `${hw.cpu_cores} CPU` : "", hw.ram_total_mb ? `${hw.ram_total_mb} MB` : ""]
-        .filter(Boolean)
-        .join(" · ");
+      const formattedSpecs = formatSpecs(hw);
       const cpuLine = document.createElement("div");
-      cpuLine.textContent = cpuRam || "n/a";
+      cpuLine.textContent = formattedSpecs.cpuRam;
       specs.appendChild(cpuLine);
       const diskLine = document.createElement("div");
       diskLine.className = "cell-sub";
-      diskLine.textContent = hw.disk_total_gb
-        ? `Disk ${hw.disk_used_gb ?? "?"} / ${hw.disk_total_gb} GB`
-        : "Disk n/a";
+      diskLine.textContent = formattedSpecs.diskLine;
       specs.appendChild(diskLine);
       specsTd.appendChild(specs);
       tr.appendChild(specsTd);
@@ -1318,12 +1381,10 @@
       }
       stack.appendChild(badges);
       const dbServices = services.filter((svc) => !["lsws", "nginx", "apache2", "php-fpm"].includes(svc));
-      if (dbServices.length > 0) {
-        const dbLine = document.createElement("div");
-        dbLine.className = "cell-sub mono";
-        dbLine.textContent = dbServices.join(", ");
-        stack.appendChild(dbLine);
-      }
+      const dbLine = document.createElement("div");
+      dbLine.className = "cell-sub mono";
+      dbLine.textContent = dbServices.length > 0 ? dbServices.join(", ") : DASH;
+      stack.appendChild(dbLine);
       stackTd.appendChild(stack);
       tr.appendChild(stackTd);
 
@@ -1416,7 +1477,7 @@
     el("drawer-serial").textContent = profile.serial_override || hw.serial_number || "n/a";
     el("drawer-disk").textContent = hw.disk_total_gb
       ? `${hw.disk_used_gb ?? "?"} / ${hw.disk_total_gb} GB`
-      : "n/a";
+      : DASH;
     el("drawer-ip").textContent = (hw.ip_addresses || []).join(", ") || "n/a";
     el("drawer-services").textContent = (asset.active_services || []).join(", ") || "n/a";
     const phpBox = el("drawer-php");

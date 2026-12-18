@@ -271,8 +271,8 @@ export function renderOperationalConsoleHtml(): string {
           <button type="submit" class="btn btn-primary btn-sm">Lock Webhost</button>
         </form>
 
-        <div id="chat-scope-pill" class="scope-pill mono" aria-live="polite" hidden></div>
-        <div id="chat-scope-banner" class="scope-banner mono" aria-live="polite"></div>
+          <div id="chat-scope-pill" class="scope-pill mono" aria-live="polite" hidden></div>
+          <div id="chat-scope-banner" class="scope-banner" aria-live="polite" hidden></div>
         <div id="chat-stream" class="chat-stream" aria-live="polite"></div>
 
         <form id="chat-form" class="chat-composer">
@@ -300,7 +300,7 @@ export function renderOperationalConsoleHtml(): string {
             <button type="button" class="pill prompt-chip" data-prompt="buatkan laptri last 30 days">Last 30 days</button>
           </div>
 
-          <div id="laptri-scope-banner" class="scope-banner mono" aria-live="polite">Quarterly report session ready. Ask for a period or pick a quick prompt.</div>
+          <div id="laptri-scope-banner" class="scope-banner" aria-live="polite">Quarterly report session ready. Ask for a period or pick a quick prompt.</div>
           <div id="laptri-stream" class="chat-stream" aria-live="polite"></div>
 
           <form id="laptri-form" class="chat-composer">
@@ -334,7 +334,7 @@ export function renderOperationalConsoleHtml(): string {
       <div class="assets-shell">
         <div class="assets-head">
           <div>
-            <h2 id="heading-assets" class="view-title">Assets (iTop Export)</h2>
+            <h2 id="heading-assets" class="view-title">Assets</h2>
             <p class="view-sub">CMDB inventory, baseline reconciliation, and CSV handoff</p>
           </div>
           <div class="assets-toolbar">
@@ -425,6 +425,8 @@ export function renderOperationalConsoleHtml(): string {
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></svg>
             </button>
           </div>
+          <form id="asset-edit-form" class="asset-edit-form drawer-form">
+          <div class="drawer-body">
           <section class="drawer-section" aria-labelledby="drawer-system-heading">
             <h4 id="drawer-system-heading" class="section-label">System &amp; Global PHP</h4>
             <dl class="kv drawer-kv">
@@ -446,7 +448,6 @@ export function renderOperationalConsoleHtml(): string {
           </section>
           <section class="drawer-section" aria-labelledby="drawer-metadata-heading">
             <h4 id="drawer-metadata-heading" class="section-label">Asset Metadata</h4>
-            <form id="asset-edit-form" class="asset-edit-form">
             <div class="form-field">
               <label class="field-label" for="asset-field-name">Asset Name</label>
               <input id="asset-field-name" class="input-control mono" type="text" maxlength="256">
@@ -469,18 +470,19 @@ export function renderOperationalConsoleHtml(): string {
             </div>
             <div class="form-field">
               <label class="field-label" for="asset-field-serial">Serial Override</label>
-              <input id="asset-field-serial" class="input-control mono" type="text" maxlength="256">
+              <input id="asset-field-serial" class="input-control mono" type="text" maxlength="256" placeholder="Leave empty to use detected serial">
             </div>
             <div class="form-field">
               <label class="field-label" for="asset-field-notes">Notes</label>
               <textarea id="asset-field-notes" class="textarea-control" maxlength="256"></textarea>
             </div>
-            <div class="drawer-actions">
-              <button id="btn-asset-cancel" type="button" class="btn btn-ghost">Cancel</button>
-              <button id="btn-asset-save" type="submit" class="btn btn-primary">Save Metadata</button>
-            </div>
-            </form>
           </section>
+          </div>
+          <div class="drawer-footer">
+            <button id="btn-asset-cancel" type="button" class="btn btn-ghost">Cancel</button>
+            <button id="btn-asset-save" type="submit" class="btn btn-primary">Save Changes</button>
+          </div>
+          </form>
         </aside>
       </div>
 
