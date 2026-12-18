@@ -1,0 +1,55 @@
+# Honjo: Security Invariants
+
+These invariants are **non-negotiable** across all phases and components. Any change violating them MUST be rejected.
+
+## 1. Zero Arbitrary Command Execution
+- The Agent MUST NOT embed or invoke `/bin/sh`, `bash`, `sh -c`, `cmd`, or any arbitrary command runner.
+- Every diagnostic read and remediation action MUST map to a strict hardcoded allowlist (`ReadOnlyTool` or `ExecutionAction` in `docs/ARCHITECTURE_SPEC.md`) with strict parameter validation and path canonicalization.
+- Hardware/service collectors MUST read files/proc/sys read-only without subprocesses and remain fail-soft on missing DMI or permission errors.
+
+## 2. One-Way Command Authority (`Hub -> Agent`)
+- The Agent opens **zero** inbound listening sockets.
+- All connections are outbound `Agent -> Hub` over verified mTLS (TLS 1.3).
+- On `/api/agent/*`, `node_id` MUST be derived exclusively from the verified mTLS client certificate `CN`/`SAN`. Request body `node_id` fields MUST NEVER be trusted; body spoofing/unexpected properties are rejected (`additionalProperties: false`).
+- `/api/agent/*` MUST enforce strict request body size limits (`413 Payload Too Large`, streaming/chunked safe) to prevent OOM from compromised nodes.
+- `/api/agent/*` MUST NEVER access Admin operations (approving jobs, signing bundles, chat, reports, modifying policy, or reading other nodes' data).
+- The Admin server (`/api/admin/*`, bearer auth) MUST reject `/api/agent/*` routes; the Agent mTLS server MUST reject `/api/admin/*` routes.
+
+## 3. Untrusted Telemetry & Indirect Prompt Injection Defense
+- All node telemetry (file paths, log lines, filenames, package descriptions, vhost configs, asset strings) is **UNTRUSTED** input.
+- LLM triage and chat outputs MUST use strict JSON Schema Structured Outputs (`llm-triage.schema.json`, chat schema, `laptri-narrative.schema.json` with `additionalProperties: false`) and pass through deterministic Hub validation.
+- LLM-generated remediation plans MUST pass the deterministic `PolicyEngine` before reaching `pending_acc`; rejected plans are audited and never become jobs.
+- Neither the LLM nor Chat can trigger execution. Execution ONLY happens after human ACC approval with explicit confirmation (`{ confirm: true }`) triggers Ed25519 signing of the `ExecutionBundle`.
+- `generate_laptri_xlsx` is Hub-side read-only: it MUST NEVER enqueue Agent diagnostic or execution jobs. General chat sessions (no domain locked) MUST reject diagnostic tools and execution plans.
+- Laptri narrative drafting receives only deterministic aggregate facts from `aggregator.ts`; it MUST NOT invent numbers, serial numbers, or IP addresses outside those facts.
+
+## 4. Job State Machine, Precondition Digest & TTL Lock
+- Every remediation job MUST follow the state machine defined in `docs/ARCHITECTURE_SPEC.md`:
+  `discovered` -> `simulated` -> `pending_acc` -> `approved` -> `running` -> (`verified` | `rolled_back` | `aborted_drift` | `failed`).
+  Human rejection is terminal (`pending_acc` -> `rejected`). Expired `approved` jobs become `aborted_drift` instead of dispatching.
+- Every approved `ExecutionBundle` MUST carry `expires_at` (TTL), `precondition_digest` (deterministic SHA-256 of target state), node_id, and an Ed25519 `signature` over canonical JSON.
+- The Agent MUST verify bundle signature, `node_id`, TTL, and `precondition_digest` immediately before execution; any mismatch MUST abort with `aborted_drift`.
+- Post-execution verification (`reload_svc`/`patch_pkg`) failure MUST trigger rollback and report `rolled_back`; an HTTP probe error MUST NOT be treated as success.
+
+## 5. Reversible Quarantine Only
+- Tenant files MUST NEVER be deleted (`rm -rf`).
+- `quarantine_file` MUST move files into `/var/lib/agent-vault/<job_id>/` and persist `metadata.json` containing original path, `uid`, `gid`, and permissions.
+- `restore_vault` MUST revalidate the scope docroot and archive metadata before writing; refuse overwrites/drift.
+
+## 6. Signed Self-Update & Rollback
+- Agent self-update MUST verify Ed25519 signature and SHA-256 checksum before atomic `rename()`, retaining `agent.prev` for automatic rollback if post-restart `--health-check` fails.
+- Signing public keys are compiled into the binary via `option_env!("HONJO_JOB_PUBKEY")` and `option_env!("HONJO_RELEASE_PUBKEY")`; release builds without both keys MUST fail compilation (`compile_error!`), preventing dev keys from silently reaching production binaries.
+- Release manifests are Ed25519-signed (`self-update.schema.json`) and rolled out only to explicitly listed canary node IDs.
+- Self-update marker (`.update-pending.json`) is written before binary swap so a crash immediately after rename still reconciles/rolls back on restart.
+
+## 7. Admin Auth, Exports & Data Handling
+- All `/api/admin/*` routes require bearer token auth (constant-time compare, minimum 16 chars); general/scoped chat, iTop, reports, ACC, triage, and updates all sit behind it.
+- Report artifacts are stored under configured `HONJO_REPORT_STORAGE_DIR` with path containment checks before read; downloads set `Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` + attachment disposition and are audit-logged.
+- CSV/XLSX exports MUST apply RFC 4180 quoting/escaping and anti-formula-injection (`'` prefix for text cells starting `=`, `+`, `-`, `@`), and MUST NOT emit Excel formula tags.
+- iTop baseline uploads are bounded at 5 MB and parsed with a strict RFC 4180 parser (BOM, quoted commas/newlines, malformed/oversized rejection).
+- Smart merged exports MUST preserve all extra/non-technical baseline columns; auto-fill MUST only populate empty `AssetProfile` metadata fields and never overwrite manual operator values.
+
+## 8. No Silent Bypasses
+- mTLS verification, Ed25519 signature checks, and `PolicyEngine` validation MUST NEVER be disabled or bypassed in production code paths.
+- Dev-only fixtures (dev keys, stub LLMs, `.dev-certs`) MUST be explicitly gated behind test harnesses/local development; production release builds enforce injected public keys.
+- Audit logs must record baseline uploads, auto-fill, ACC approval/rejection, triage findings, report generation, and report downloads.

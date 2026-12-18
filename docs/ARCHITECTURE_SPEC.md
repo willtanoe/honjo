@@ -1,0 +1,126 @@
+# ARCHITECTURE_SPEC.md
+
+This document is the implementation reference for Honjo (Phases 1–7). Any endpoint, schema, allowlist, or state transition below is normative.
+
+## 1. Components
+- **Agent (`/agent`):** Pure Rust static `musl` target. Outbound-only mTLS client; opens zero listening sockets. Collects telemetry, runs allowlisted read-only diagnostics, executes Ed25519-signed bundles, and performs signed self-update with rollback.
+- **Hub (`/hub`):** TypeScript (Node + Prisma/PostgreSQL). Serves mTLS `/api/agent/*` on one server and bearer-auth `/api/admin/*` + Operational Console on a separate plain-HTTP server. Uses Direct LLM API with strict JSON Schema Structured Outputs.
+- **Contracts (`/contracts/json-schema`):** JSON Schemas are the source of truth: `telemetry.schema.json`, `job-bundle.schema.json`, `llm-triage.schema.json`, `self-update.schema.json`, `laptri-narrative.schema.json`.
+
+## 2. Job State Machine
+Every remediation job MUST follow this exact transition:
+`discovered` -> `simulated` -> `pending_acc` -> `approved` -> `running` -> (`verified` | `rolled_back` | `aborted_drift` | `failed`)
+
+Additional transitions:
+- `pending_acc` -> `rejected` (human rejection; never signed/dispatched).
+- `approved` job whose TTL (`expires_at`) passes before dispatch is marked `aborted_drift`.
+- `running` job returns `verified`, `rolled_back`, `aborted_drift`, or `failed` from Agent execution result.
+
+## 3. Agent-Facing API (`/api/agent/*`, mTLS Required)
+All routes require a verified client certificate (TLS 1.3); `node_id` is extracted only from the certificate `CN`/`SAN`. Request bodies are bounded (`2 MB` default, hard ceiling enforced), stream-safe, and reject spoofed `node_id` fields.
+
+1. `POST /api/agent/heartbeat`
+   - Upserts node health metrics (`hostname`, `agent_version`, `uptime_seconds`, `load_avg_1m`, memory), updates `last_seen_at`, and returns `null` or a signed `SelfUpdateManifest` when the node is in a canary rollout with a newer version.
+2. `POST /api/agent/telemetry`
+   - Strict `telemetry.schema.json` payload. Persists telemetry snapshot and domain inventory; updates hardware/software/active-service facts, webroot deltas, persistence snapshots, service config digests, and hardware info.
+3. `GET /api/agent/jobs/next`
+   - Atomically claims either the next queued read-only `DiagnosticTask` (domain-scoped) or an approved `ExecutionBundle` for this node (signs and dispatches on claim; expired approved jobs become `aborted_drift`).
+4. `POST /api/agent/jobs/:id/result`
+   - Submits `DiagnosticResult` for diagnostic jobs, or `ExecutionResult` (with post-check and rollback flag) for execution jobs. Results are validated against `job-bundle.schema.json` `$defs`.
+5. `GET /api/agent/updates/next`
+   - Returns a signed `SelfUpdateManifest` for canary-eligible nodes with a newer agent version, or `null`.
+6. `GET /api/agent/updates/:version/download`
+   - Downloads the signed release artifact only for an eligible canary node.
+
+## 4. Admin API (`/api/admin/*`, Bearer Auth, Isolated Server)
+Admin routes are served by `admin-server.ts` behind `admin-auth.ts` (constant-time bearer token, minimum 16 chars). The Admin server returns `404` for `/api/agent/*`; the Agent mTLS server returns `404` for `/api/admin/*`.
+
+- `GET /api/admin/acc/jobs?status=&severity=`
+- `POST /api/admin/acc/jobs/:id/approve` — requires `{ confirm: true, ttl_seconds? }`; signs `ExecutionBundle` with Ed25519 and persists signature/TTL.
+- `POST /api/admin/acc/jobs/:id/reject`
+- `POST /api/admin/triage` — run deterministic filter + LLM triage + PolicyEngine for a node; returns `pending_acc` job or rejection.
+- `POST /api/admin/updates/releases` — publish signed-canary release metadata/artifact (`version`, artifact bytes, `canary_node_ids`).
+- `GET /api/admin/updates/releases`
+- `POST /api/admin/chat/sessions` — `{ domain }` locks scoped session, or `{}` creates a general chat session (no domain scope; Q&A + Laptri only).
+- `GET /api/admin/chat/sessions/:id`
+- `POST /api/admin/chat/sessions/:id/messages` — orchestrates LLM chat turn (max 8 read-only diagnostic calls per scoped turn; general sessions reject diagnostics/plans; Laptri requests execute Hub-side read-only report tool).
+- `GET /api/admin/itop/assets`
+- `PATCH /api/admin/itop/assets/:nodeId` — static `AssetProfile` metadata (`asset_name`, `codename`, `organization`, `location`, `environment`, `serial_override`, `notes`).
+- `POST /api/admin/itop/baseline?type=servers|services|domains` — upload old iTop CSV (`text/csv` or JSON `{filename,csv}`, max 5 MB); strict RFC 4180 parser.
+- `GET /api/admin/itop/diff?type=servers|services|domains` — reconciliation summary (`synced`, `drift`, `new`, `orphan`) + per-row diffs.
+- `POST /api/admin/itop/baseline/autofill` — copy metadata into empty `AssetProfile` fields from matching baseline rows without overwriting manual values.
+- `GET /api/admin/itop/export?type=servers|services|domains&mode=full|delta` — smart merged CSV when baseline exists (preserve extra baseline columns, update technical columns, delta=NEW+DRIFT), falling back to standard Phase 5 export when no baseline exists.
+- `GET /api/admin/reports/:id/download` — download generated `.xlsx` with `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`, `Content-Disposition: attachment`, audit log.
+
+## 5. Strict Allowlists
+
+### A. Read-Only Diagnostic Tools (Scheduled Scan & Scoped Chat; max 8 calls/turn)
+- `http_probe(url, user_agent)` — allowlisted HTTP/HTTPS probe.
+- `read_file_snippet(path, start_line, end_line)` — MUST be within scoped domain docroot/vhost config.
+- `list_recent_modified(docroot, hours)`
+- `check_persistence(user)` — crontab, active user processes, systemd units.
+- `tail_error_log(vhost, lines)` — max 100 lines.
+
+### B. Execution Actions (Allowed ONLY via Signed ACC Bundle)
+- `quarantine_file(target_path)` — moves file to `/var/lib/agent-vault/<job_id>/` + `metadata.json` (original path, uid/gid, mode).
+- `patch_pkg(package_names[])` — runs only packages pre-validated in OS package dry-run.
+- `reload_svc(service_name)` — allowlisted services only: `nginx`, `lsws`, `apache2`, `php-fpm`.
+- `restore_vault(job_id)` — restores quarantined file and metadata after docroot scope revalidation.
+
+### C. Hub-Side Read-Only Report Tool
+- `generate_laptri_xlsx(period_start, period_end, title?)` — runs Hub aggregator → narrative drafter (strict `laptri-narrative.schema.json`) → 3-sheet `.xlsx` builder → `ReportArtifact`. It NEVER enqueues Agent diagnostics/execution jobs. Chat general mode allows only this tool; scoped sessions allow it as well.
+
+## 6. PolicyEngine Rules (Hub Side)
+Reject LLM-generated plans automatically if:
+- `action_type` is not in Execution Actions allowlist.
+- `target_path` touches forbidden prefixes (`/etc/shadow`, `/boot`, `/usr/bin`, `/var/lib/agent-vault`, `/etc/hosting-agent`).
+- `target_path` is outside the docroot of the investigated domain.
+- A `patch_pkg` package is not in validated dry-run package set.
+- A diagnostic call targets outside the locked domain scope or uses a non-allowlisted tool.
+
+## 7. Precondition Digest, TTL & Execution
+- Precondition digests are deterministic SHA-256 values computed from telemetry/current state per action (`quarantine_file` file hash, `reload_svc` service config digest, `patch_pkg` package state, `restore_vault` vault metadata).
+- Human ACC approval signs an `ExecutionBundle` containing `expires_at` and `precondition_digest` with Ed25519 (canonical JSON).
+- Agent re-verifies signature, bundle `node_id`, TTL, and `precondition_digest` immediately before execution; any mismatch returns `aborted_drift`.
+- Agent performs post-check for `reload_svc`/`patch_pkg` (HTTP probe failure counts as failed, not success) and rolls back on failure.
+
+## 8. Telemetry & Collectors
+`telemetry.schema.json` payloads include:
+- `os_info`, `domains` (domain/docroot/web_server/runtime_version/vhost_config_path), `os_packages` dry-run state, `persistence`, `webroot_deltas` (bounded SHA-256 baseline diffs), `collector_warnings`, `service_config_digests`.
+- Optional `hardware_info` (`brand`/`sys_vendor`, `model`/`product_name`, `serial_number`/`product_serial`, `cpu_cores`, `ram_total_mb`, `ip_addresses[]`) and `active_services[]` (`nginx`, `lsws`, `apache2`, `php-fpm`, `mariadb`, `mysql`, `postgresql`).
+- Hardware collector reads `/sys/class/dmi/id/*`, `/proc/meminfo`, `/proc/cpuinfo`, `/proc/net/fib_trie`, `/proc/net/if_inet6`, and service process/unit state without shell/subprocess. Missing DMI/permission errors are fail-soft: null fields + collector warnings.
+
+## 9. Persistence (PostgreSQL via Prisma)
+Models: `Node`, `DomainInventory`, `TelemetrySnapshot`, `Finding`, `Job`, `DiagnosticJob`, `ChatSession` (domain/node/docroot/vhost nullable for general sessions), `ChatMessage`, `UpdateRelease`, `AssetProfile` (1:1 Node), `ItopBaselineImport` (`asset_type`, `filename`, `headers_json`, `row_count`, `uploaded_by`, `created_at`), `ItopBaselineRow` (`row_index`, `reconciliation_key`, `serial_number`, `hostname`, `management_ip`, `raw_row_json`), `ReportArtifact` (`chat_session_id`, `chat_message_id`, `report_type`, `title`, `period_start`, `period_end`, `filename`, `mime_type`, `byte_size`, `storage_path`, `summary_json`, `created_at`), `AuditLog`.
+
+`PrismaAgentRepository` and `InMemoryAgentRepository` implement the same `HubRepository` contract. Servers default to Prisma when `DATABASE_URL` is set.
+
+## 10. iTop Reconciliation Statuses
+Reconcile live assets (telemetry + `AssetProfile`) against the latest baseline import, matching in order:
+1. Serial number (`serial_override` || hardware serial; generic OEM placeholders ignored).
+2. `asset_name` / hostname (case-insensitive).
+3. Management IP / `ip_addresses`.
+
+Each item is `SYNCED` (all managed fields equal), `DRIFT` (with `diffs: {field, baseline_value, live_value}`), `NEW` (live only), or `ORPHAN` (baseline only). CSV/XLSX exports always apply RFC 4180 quoting (CSV) and anti-formula-injection (`'` prefix for text starting `=`, `+`, `-`, `@`).
+
+## 11. Laptri `.xlsx` Report Engine
+- `aggregator.ts`: 100% deterministic period aggregation (`nodes`, `domains_inventory`, `asset_profiles`, iTop diff counts if baseline exists, findings/jobs/audit logs within `period_start..period_end`, incident rows). All figures come from repository facts.
+- `drafter.ts`: sends only aggregate facts to Direct LLM API with `laptri-narrative.schema.json` Structured Output (`executive_summary`, `key_highlights[]`, `anomaly_flags[]`, `recommendations[]`), validates output; deterministic fallback drafter exists for offline/test injection.
+- `xlsx-builder.ts`: dependency-free OOXML ZIP generator producing 3 sheets by exact name:
+  1. `Ringkasan Eksekutif` — title/period, KPI table, narrative, highlights, anomaly flags, recommendations.
+  2. `Inventaris Aset` — Node ID, Asset Name, Codename, Brand, Model, SN, CPU, RAM, IP, OS, Services, Domains, iTop Sync Status.
+  3. `Insiden & Patching` — findings, ACC/job statuses, execution status, rollback flag, digests, timestamps.
+  Applies Excel formula-injection sanitization to text cells, bold header styles, frozen top row (`ySplit=1`), and computed column widths.
+- `ReportArtifact` stored under configured `HONJO_REPORT_STORAGE_DIR` (default `storage/reports`), downloadable via Admin API. Chat attachment card shows filename monospace, period, sheet list, byte size, and `Download .xlsx`.
+
+## 12. Operational Console UI
+Dark semantic-token console (`hub/src/web/`): ACC Queue + Detail/Gate ACC (TTL, digest, evidence, confirmation guard/Escape cancel), Scoped Chat + General Chat, Assets (iTop Export) tab with metadata edit form, baseline upload/status/diff/autofill, delta/full merged CSV export, and chat report attachment cards. Chat remains usable in general mode without locking a domain.
+
+## 13. Phased Roadmap (Implemented)
+- **Phase 1 (Foundation):** Monorepo, JSON schemas, PostgreSQL schema, Hub mTLS agent endpoints + inventory auto-discovery, Rust Agent collectors/heartbeat/mTLS.
+- **Phase 2 (Triage, Chat & Gate ACC):** Deterministic noise filter, Direct LLM triage Structured Output, PolicyEngine, Ad-Hoc Scoped Chat read-only tools, Web UI ACC Queue + Ed25519 signing.
+- **Phase 3 (Execution, Verification & Self-Update):** Runner (quarantine vault, patch_pkg, reload_svc, restore_vault), post-check + auto-rollback, signed self-updater + canary rollout.
+- **Phase 4 (Production Readiness & Persistence):** full Prisma repository, build-time public key injection + release compile gate, systemd hardening, musl build script, env template.
+- **Phase 5 (iTop Inventory & CSV Export):** hardware/service collectors, `AssetProfile`, Admin iTop assets API, iTop CSV export with formula guard, Assets UI.
+- **Phase 6 (iTop Baseline, Diff & Smart Merged Export):** strict CSV parser, baseline imports, reconciliation SN→hostname→IP, auto-fill, smart merged delta/full exporter, diff UI.
+- **Phase 7 (Laptri via Chat & XLSX):** strict narrative schema, deterministic aggregator, LLM drafter, 3-sheet XLSX builder with sanitization, read-only `generate_laptri_xlsx` chat tool, report download endpoint + audit, chat attachment card.
