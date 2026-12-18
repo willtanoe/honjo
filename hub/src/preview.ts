@@ -19,6 +19,7 @@ import {
   type ScopedChatTurnInput,
 } from "./engine/llm/client.ts";
 import { computePreconditionDigestForPlan } from "./engine/precondition.ts";
+import { generateLaptriXlsx } from "./engine/reports/service.ts";
 import {
   Ed25519BundleSigner,
   generateEd25519KeyPairPem,
@@ -35,6 +36,47 @@ const PREVIEW_PASSWORD = (
 // short local demo token to an internal token before the admin auth handler runs.
 const ADMIN_TOKEN =
   RAW_ADMIN_TOKEN.length >= 16 ? RAW_ADMIN_TOKEN : `${RAW_ADMIN_TOKEN}-preview-internal`;
+
+function resolvePreviewReportPeriod(
+  message: string,
+  now: Date,
+): { start: string; end: string; title: string } {
+  const lower = message.toLowerCase();
+  const quarterMatch = /q([1-4])\s+(\d{4})|(\d{4})\s+q([1-4])/.exec(lower);
+  if (quarterMatch) {
+    const quarter = Number(quarterMatch[1] ?? quarterMatch[4]);
+    const year = Number(quarterMatch[2] ?? quarterMatch[3]);
+    const startMonth = (quarter - 1) * 3;
+    const start = new Date(Date.UTC(year, startMonth, 1)).toISOString().slice(0, 10);
+    const end = new Date(Date.UTC(year, startMonth + 3, 0)).toISOString().slice(0, 10);
+    return { start, end, title: `Laptri Q${quarter} ${year}` };
+  }
+  const isoDate = (date: Date) => date.toISOString().slice(0, 10);
+  if (
+    lower.includes("last 30 days") ||
+    lower.includes("30 hari terakhir") ||
+    lower.includes("30 days")
+  ) {
+    const endDate = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+    const startDate = new Date(endDate.getTime() - 29 * 86_400_000);
+    return { start: isoDate(startDate), end: isoDate(endDate), title: "Laptri Last 30 Days" };
+  }
+  if (lower.includes("triwulan terakhir") || lower.includes("last quarter")) {
+    const currentQuarter = Math.floor(now.getUTCMonth() / 3);
+    const previousQuarter = (currentQuarter + 3) % 4;
+    const year = currentQuarter === 0 ? now.getUTCFullYear() - 1 : now.getUTCFullYear();
+    const startMonth = previousQuarter * 3;
+    const start = new Date(Date.UTC(year, startMonth, 1)).toISOString().slice(0, 10);
+    const end = new Date(Date.UTC(year, startMonth + 3, 0)).toISOString().slice(0, 10);
+    return { start, end, title: `Laptri Q${previousQuarter + 1} ${year}` };
+  }
+  const year = now.getUTCFullYear();
+  const quarter = Math.floor(now.getUTCMonth() / 3);
+  const qStartMonth = quarter * 3;
+  const start = new Date(Date.UTC(year, qStartMonth, 1)).toISOString().slice(0, 10);
+  const end = new Date(Date.UTC(year, qStartMonth + 3, 0)).toISOString().slice(0, 10);
+  return { start, end, title: `Laptri Q${quarter + 1} ${year}` };
+}
 
 interface PreviewNode {
   readonly nodeId: string;
@@ -323,20 +365,16 @@ function buildDeterministicChatLlm(): LlmProviderClient {
         text.includes("report") ||
         text.includes("triwulan");
       if (asksReport) {
-        const year = new Date().getFullYear();
-        const quarter = Math.floor(new Date().getMonth() / 3);
-        const qStartMonth = quarter * 3;
-        const start = new Date(Date.UTC(year, qStartMonth, 1)).toISOString().slice(0, 10);
-        const end = new Date(Date.UTC(year, qStartMonth + 3, 0)).toISOString().slice(0, 10);
+        const period = resolvePreviewReportPeriod(input.userMessage, new Date());
         return {
-          reply: `Membuat Laptri untuk periode ${start} s/d ${end}. File Excel tersedia di kartu lampiran di bawah.`,
+          reply: `Laptri for ${period.start} to ${period.end} is ready. Download the Excel workbook from the attachment card below.`,
           diagnostic_calls: [],
           proposed_plan: null,
           report_calls: [
             {
-              period_start: start,
-              period_end: end,
-              title: `Laptri Q${quarter + 1} ${year}`,
+              period_start: period.start,
+              period_end: period.end,
+              title: period.title,
             },
           ],
         };
@@ -660,6 +698,13 @@ async function main(): Promise<void> {
   const { publicKeyPem, privateKeyPem } = generateEd25519KeyPairPem();
   const signer = new Ed25519BundleSigner(privateKeyPem, publicKeyPem);
   await seedPreview(repository, signer);
+  const samplePeriod = resolvePreviewReportPeriod("laptri Q4 2026", new Date());
+  await generateLaptriXlsx(repository, {
+    periodStart: samplePeriod.start,
+    periodEnd: samplePeriod.end,
+    title: `${samplePeriod.title} Preview`,
+    actor: PREVIEW_USER,
+  });
 
   const apiKey = process.env["HONJO_LLM_API_KEY"]?.trim() ?? "";
   const llmClient: LlmProviderClient = apiKey

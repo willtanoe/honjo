@@ -343,9 +343,11 @@ describe("Phase 5: Admin iTop API", () => {
     const html = await callAdmin(server, "GET", "/");
     assert.equal(html.statusCode, 200);
     assert.match(html.text, /Assets \(iTop Export\)/);
-    assert.match(html.text, /Export CSV: Servers/);
-    assert.match(html.text, /Export CSV: Services/);
-    assert.match(html.text, /Export CSV: Domains/);
+    assert.match(html.text, /id="btn-export-menu"/);
+    assert.match(html.text, /id="export-dropdown"/);
+    assert.match(html.text, />Servers</);
+    assert.match(html.text, />Services</);
+    assert.match(html.text, />Domains</);
     assert.match(html.text, /id="asset-edit-form"/);
 
     const js = await callAdmin(server, "GET", "/app.js");

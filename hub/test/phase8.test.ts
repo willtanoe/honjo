@@ -263,13 +263,22 @@ describe("Phase 8: standalone admin session auth", () => {
     assert.match(js.text, /\/api\/admin\/auth\/login/);
     assert.match(js.text, /\/api\/admin\/auth\/logout/);
     assert.match(js.text, /Session expired\. Please sign in again\./);
-    assert.equal(js.text.includes("localStorage"), false);
+    assert.match(js.text, /honjo-theme/);
     assert.equal(js.text.includes("sessionStorage"), false);
+    assert.equal(/localStorage\.setItem\([^)]*(token|password)/i.test(js.text), false);
+
+    assert.match(html.text, /id="tab-inbox"/);
+    assert.match(html.text, /id="tab-chat"/);
+    assert.match(html.text, /id="tab-laptri"/);
+    assert.match(html.text, /id="tab-assets"/);
+    assert.match(html.text, /id="btn-theme-toggle"/);
+    assert.match(html.text, /id="btn-theme-login"/);
 
     const css = await callAdmin(server, "GET", "/styles.css");
     assert.match(css.text, /\.login-page/);
     assert.match(css.text, /\.login-card/);
     assert.match(css.text, /max-width: 380px/);
+    assert.match(css.text, /\[data-theme="light"\]/);
 
     server.close();
   });

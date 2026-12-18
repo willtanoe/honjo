@@ -22,6 +22,14 @@ export function renderOperationalConsoleHtml(): string {
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Honjo Operational Console</title>
   <link rel="stylesheet" href="/styles.css">
+  <script>
+    try {
+      var honjoTheme = localStorage.getItem("honjo-theme");
+      if (honjoTheme === "light" || honjoTheme === "dark") {
+        document.documentElement.setAttribute("data-theme", honjoTheme);
+      }
+    } catch (e) {}
+  </script>
 </head>
 <body>
   <section id="login-page" class="login-page" aria-labelledby="login-title">
@@ -36,6 +44,9 @@ export function renderOperationalConsoleHtml(): string {
           <p class="login-subtitle">Zero-Trust Operations Console</p>
         </div>
       </div>
+      <button id="btn-theme-login" type="button" class="icon-btn theme-toggle-login" aria-label="Toggle theme" title="Toggle light/dark theme">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="M4.9 4.9l1.4 1.4"/><path d="M17.7 17.7l1.4 1.4"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="M4.9 19.1l1.4-1.4"/><path d="M17.7 6.3l1.4-1.4"/></svg>
+      </button>
       <form id="login-form" class="login-form" novalidate>
         <div class="form-field">
           <label class="field-label" for="login-username">Username</label>
@@ -70,22 +81,29 @@ export function renderOperationalConsoleHtml(): string {
     <nav class="nav-tabs" aria-label="Primary views">
       <button id="tab-inbox" type="button" role="tab" aria-selected="true" class="nav-tab">
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16v12H4z"/><path d="M4 8l8 5 8-5"/></svg>
-        <span>Inbox (ACC)</span>
+        <span>Inbox</span>
         <span id="tab-inbox-count" class="nav-count mono">0</span>
       </button>
       <button id="tab-chat" type="button" role="tab" aria-selected="false" class="nav-tab">
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-8 8H6l-3 2V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8z"/></svg>
-        <span>Chat &amp; Laptri</span>
+        <span>Chat</span>
+      </button>
+      <button id="tab-laptri" type="button" role="tab" aria-selected="false" class="nav-tab">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M9 13h6"/><path d="M9 17h4"/></svg>
+        <span>Laptri</span>
       </button>
       <button id="tab-assets" type="button" role="tab" aria-selected="false" class="nav-tab">
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7l8-4 8 4-8 4-8-4z"/><path d="M4 12l8 4 8-4"/><path d="M4 17l8 4 8-4"/></svg>
-        <span>Assets (iTop)</span>
+        <span>Assets</span>
       </button>
     </nav>
 
     <div class="topbar-right">
       <span id="nodes-online-badge" class="status-pill mono"><span class="status-dot status-dot-online" aria-hidden="true"></span><span id="nodes-online-text">0 Online</span></span>
       <span id="pending-acc-badge" class="status-pill status-pill-warn mono">0 Pending ACC</span>
+      <button id="btn-theme-toggle" type="button" class="icon-btn" aria-label="Toggle theme" title="Toggle light/dark theme">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="M4.9 4.9l1.4 1.4"/><path d="M17.7 17.7l1.4 1.4"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="M4.9 19.1l1.4-1.4"/><path d="M17.7 6.3l1.4-1.4"/></svg>
+      </button>
       <span id="account-chip" class="status-pill mono">
         <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5 20c1.5-3.5 4-5 7-5s5.5 1.5 7 5"/></svg>
         <span id="account-username">admin</span>
@@ -117,11 +135,11 @@ export function renderOperationalConsoleHtml(): string {
     <section id="view-inbox" class="view view-inbox" aria-labelledby="heading-inbox">
       <aside class="queue-rail" aria-label="ACC Queue">
         <div class="rail-head">
-          <h2 id="heading-inbox" class="view-title">Inbox (ACC)</h2>
+          <h2 id="heading-inbox" class="view-title">Inbox</h2>
           <p class="view-sub">Human approval gate for remediation bundles</p>
           <div class="filter-row">
             <select id="filter-status" class="select-control" aria-label="Filter by status">
-              <option value="pending_acc">pending_acc</option>
+              <option value="pending_acc" selected>pending_acc</option>
               <option value="approved">approved</option>
               <option value="verified">verified</option>
               <option value="all">all</option>
@@ -139,8 +157,8 @@ export function renderOperationalConsoleHtml(): string {
           <span class="empty-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16v12H4z"/><path d="M4 8l8 5 8-5"/></svg>
           </span>
-          <div class="empty-title">No pending ACC jobs</div>
-          <div class="empty-sub">All nodes nominal. Lock a domain in Chat or run triage to create a finding.</div>
+          <div id="queue-empty-title" class="empty-title">No pending ACC jobs</div>
+          <div id="queue-empty-sub" class="empty-sub">All nodes nominal. Lock a domain in Chat or run triage to create a finding.</div>
         </div>
         <ul id="queue-list" class="queue-list"></ul>
       </aside>
@@ -238,29 +256,73 @@ export function renderOperationalConsoleHtml(): string {
       <div class="chat-shell">
         <div class="chat-head">
           <div>
-            <h2 id="heading-chat" class="view-title">Chat &amp; Laptri</h2>
-            <p class="view-sub">Read-only investigation and quarterly report generation</p>
-          </div>
-          <div class="segmented" role="group" aria-label="Chat mode">
-            <button id="btn-general-chat" type="button" class="seg-btn" aria-pressed="true">General Chat (Laptri)</button>
-            <button id="btn-scoped-mode" type="button" class="seg-btn" aria-pressed="false">Domain Scope</button>
+            <h2 id="heading-chat" class="view-title">Chat</h2>
+            <p class="view-sub">Read-only domain diagnostics on a locked server scope</p>
           </div>
         </div>
 
         <form id="scope-form" class="scope-form">
-          <input id="chat-domain-input" class="input-control mono" type="text" placeholder="tenant-a.example.com" aria-label="Domain to lock">
-          <button type="submit" class="btn btn-ghost">Lock Scope</button>
+          <select id="chat-domain-input" class="select-control mono" aria-label="Domain to lock">
+            <option value="">Select a domain from inventory</option>
+          </select>
+          <button type="submit" class="btn btn-primary btn-sm">Lock Domain</button>
         </form>
 
         <div id="chat-scope-banner" class="scope-banner mono" aria-live="polite"></div>
         <div id="chat-stream" class="chat-stream" aria-live="polite"></div>
 
         <form id="chat-form" class="chat-composer">
-          <textarea id="chat-message-input" class="composer-input" placeholder="Ask for a Laptri or inspect a scoped domain..." aria-label="Chat message" disabled></textarea>
+          <textarea id="chat-message-input" class="composer-input" placeholder="Inspect recent PHP changes, error logs, or vhost config..." aria-label="Chat message" disabled></textarea>
           <button id="btn-chat-send" type="submit" class="send-btn" aria-label="Send message" disabled>
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12l16-8-6 16-2.5-6.5L4 12z"/></svg>
           </button>
         </form>
+      </div>
+    </section>
+
+    <section id="view-laptri" class="view view-chat" hidden aria-labelledby="heading-laptri">
+      <div class="laptri-layout">
+        <div class="chat-shell laptri-chat">
+          <div class="chat-head">
+            <div>
+              <h2 id="heading-laptri" class="view-title">Laptri</h2>
+              <p class="view-sub">Quarterly reports generated as downloadable Excel workbooks</p>
+            </div>
+          </div>
+
+          <div class="prompt-chips" aria-label="Quick report prompts">
+            <button type="button" class="pill prompt-chip" data-prompt="buatkan laptri Q4 2026">Q4 2026</button>
+            <button type="button" class="pill prompt-chip" data-prompt="buatkan laptri Q3 2026">Q3 2026</button>
+            <button type="button" class="pill prompt-chip" data-prompt="buatkan laptri last 30 days">Last 30 days</button>
+          </div>
+
+          <div id="laptri-scope-banner" class="scope-banner mono" aria-live="polite">Quarterly report session ready. Ask for a period or pick a quick prompt.</div>
+          <div id="laptri-stream" class="chat-stream" aria-live="polite"></div>
+
+          <form id="laptri-form" class="chat-composer">
+            <textarea id="laptri-message-input" class="composer-input" placeholder='Ask for a report, e.g. "buatkan laptri Q4 2026"' aria-label="Report request" disabled></textarea>
+            <button id="btn-laptri-send" type="submit" class="send-btn" aria-label="Generate report" disabled>
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12l16-8-6 16-2.5-6.5L4 12z"/></svg>
+            </button>
+          </form>
+        </div>
+
+        <aside class="generated-reports" aria-labelledby="heading-generated-reports">
+          <div class="generated-head">
+            <h3 id="heading-generated-reports" class="section-label">Generated Reports</h3>
+            <button id="btn-refresh-reports" type="button" class="icon-btn icon-btn-sm" aria-label="Refresh reports" title="Refresh reports">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>
+            </button>
+          </div>
+          <div id="reports-empty" class="empty-state empty-state-sm">
+            <span class="empty-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>
+            </span>
+            <div class="empty-title">No reports yet</div>
+            <div class="empty-sub">Generated Laptri files will appear here.</div>
+          </div>
+          <ul id="reports-list" class="reports-list"></ul>
+        </aside>
       </div>
     </section>
 
@@ -272,17 +334,23 @@ export function renderOperationalConsoleHtml(): string {
             <p class="view-sub">CMDB inventory, baseline reconciliation, and CSV handoff</p>
           </div>
           <div class="assets-toolbar">
-            <div class="export-group" role="group" aria-label="Export CSV">
-              <button id="btn-export-servers" type="button" class="btn btn-ghost btn-sm">Export CSV: Servers</button>
-              <button id="btn-export-services" type="button" class="btn btn-ghost btn-sm">Export CSV: Services</button>
-              <button id="btn-export-domains" type="button" class="btn btn-ghost btn-sm">Export CSV: Domains</button>
-              <button id="btn-export-delta" type="button" class="btn btn-ghost btn-sm">Export Delta CSV (New + Drift)</button>
-              <button id="btn-export-full" type="button" class="btn btn-ghost btn-sm">Export Full Merged CSV</button>
+            <button id="btn-baseline-autofill" type="button" class="btn btn-ghost btn-sm">Auto-Fill Metadata</button>
+            <div class="export-menu">
+              <button id="btn-export-menu" type="button" class="btn btn-ghost btn-sm" aria-haspopup="menu" aria-expanded="false">
+                Export CSV
+                <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+              </button>
+              <div id="export-dropdown" class="dropdown-menu" role="menu" hidden>
+                <button id="btn-export-servers" type="button" class="dropdown-item" role="menuitem">Servers</button>
+                <button id="btn-export-services" type="button" class="dropdown-item" role="menuitem">Services</button>
+                <button id="btn-export-domains" type="button" class="dropdown-item" role="menuitem">Domains</button>
+                <button id="btn-export-delta" type="button" class="dropdown-item" role="menuitem">Delta (New + Drift)</button>
+                <button id="btn-export-full" type="button" class="dropdown-item" role="menuitem">Full Merged</button>
+              </div>
             </div>
-            <button id="btn-baseline-autofill" type="button" class="btn btn-ghost btn-sm">Auto-Fill Metadata from Baseline</button>
             <button id="btn-baseline-upload" type="button" class="btn btn-primary btn-sm">
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4"/><path d="M7 9l5-5 5 5"/><path d="M4 20h16"/></svg>
-              Upload Baseline CSV
+              Upload Baseline
             </button>
           </div>
         </div>

@@ -7,7 +7,9 @@
     confirmingJobId: null,
     activeTab: "inbox",
     chatSession: null,
-    chatMode: "general",
+    laptriSession: null,
+    reports: [],
+    domains: [],
     lastTurnCallsCount: 0,
     loading: false,
     error: null,
@@ -28,6 +30,8 @@
     emptyShield: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 4v5c0 4.2-2.8 7.5-7 9-4.2-1.5-7-4.8-7-9V7l7-4z"/><path d="M12 8v5"/><path d="M12 16h.01"/></svg>',
     emptyChat: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-8 8H6l-3 2V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8z"/></svg>',
     emptyAssets: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7l8-4 8 4-8 4-8-4z"/><path d="M4 12l8 4 8-4"/><path d="M4 17l8 4 8-4"/></svg>',
+    sun: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="M4.9 4.9l1.4 1.4"/><path d="M17.7 17.7l1.4 1.4"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="M4.9 19.1l1.4-1.4"/><path d="M17.7 6.3l1.4-1.4"/></svg>',
+    moon: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></svg>',
   };
 
   function setLoading(isLoading, label) {
@@ -97,6 +101,9 @@
     state.selectedJobId = null;
     state.confirmingJobId = null;
     state.chatSession = null;
+    state.laptriSession = null;
+    state.reports = [];
+    state.domains = [];
     state.lastTurnCallsCount = 0;
     state.assets = [];
     state.diffData = null;
@@ -161,6 +168,66 @@
     return resp;
   }
 
+  function formatLocalTimestamp(value) {
+    if (!value) {
+      return "unknown";
+    }
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) {
+      return String(value);
+    }
+    return new Intl.DateTimeFormat("en-GB", {
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).format(date);
+  }
+
+  function getTheme() {
+    try {
+      return localStorage.getItem("honjo-theme") === "light" ? "light" : "dark";
+    } catch {
+      return "dark";
+    }
+  }
+
+  function applyTheme(theme) {
+    const next = theme === "light" ? "light" : "dark";
+    document.documentElement.setAttribute("data-theme", next);
+    try {
+      localStorage.setItem("honjo-theme", next);
+    } catch {
+      // Theme preference is best-effort; never store credentials.
+    }
+    updateThemeButtons(next);
+  }
+
+  function updateThemeButtons(theme) {
+    const label = theme === "light" ? "Switch to dark theme" : "Switch to light theme";
+    for (const id of ["btn-theme-toggle", "btn-theme-login"]) {
+      const button = el(id);
+      if (!button) {
+        continue;
+      }
+      button.innerHTML = theme === "light" ? ICONS.moon : ICONS.sun;
+      button.setAttribute("aria-label", label);
+      button.setAttribute("title", label);
+    }
+  }
+
+  function initTheme() {
+    const theme = getTheme();
+    document.documentElement.setAttribute("data-theme", theme);
+    updateThemeButtons(theme);
+  }
+
+  function toggleTheme() {
+    applyTheme(document.documentElement.getAttribute("data-theme") === "light" ? "dark" : "light");
+  }
+
   function formatRemainingTtl(expiresIso) {
     const diffMs = Date.parse(expiresIso) - Date.now();
     if (Number.isNaN(diffMs) || diffMs <= 0) {
@@ -174,112 +241,105 @@
 
   function switchTab(tabName) {
     state.activeTab = tabName;
-    const tabs = ["inbox", "chat", "assets"];
-    for (const name of tabs) {
+    for (const name of ["inbox", "chat", "laptri", "assets"]) {
       const btn = el(`tab-${name}`);
       if (btn) {
         btn.setAttribute("aria-selected", String(name === tabName));
       }
     }
-    const viewInbox = el("view-inbox");
-    const viewChat = el("view-chat");
-    const viewAssets = el("view-assets");
-    if (viewInbox) {
-      viewInbox.hidden = tabName !== "inbox";
-    }
-    if (viewChat) {
-      viewChat.hidden = tabName !== "chat";
-    }
-    if (viewAssets) {
-      viewAssets.hidden = tabName !== "assets";
+    for (const name of ["inbox", "chat", "laptri", "assets"]) {
+      const view = el(`view-${name}`);
+      if (view) {
+        view.hidden = name !== tabName;
+      }
     }
     if (tabName === "assets" && state.authenticated) {
       void loadAssets();
       void loadDiff();
     }
-  }
-
-  function setChatMode(mode) {
-    state.chatMode = mode;
-    const generalBtn = el("btn-general-chat");
-    const scopedBtn = el("btn-scoped-mode");
-    const scopeForm = el("scope-form");
-    if (generalBtn) {
-      generalBtn.setAttribute("aria-pressed", String(mode === "general"));
-    }
-    if (scopedBtn) {
-      scopedBtn.setAttribute("aria-pressed", String(mode === "scoped"));
-    }
-    if (scopeForm) {
-      scopeForm.hidden = mode !== "scoped";
+    if (tabName === "laptri" && state.authenticated) {
+      renderLaptri();
+      void loadReports();
     }
   }
 
   // ---------- Chat ----------
-  function renderChat() {
-    const banner = el("chat-scope-banner");
-    const stream = el("chat-stream");
-    const msgInput = el("chat-message-input");
-    const sendBtn = el("btn-chat-send");
-    if (!banner || !stream || !msgInput || !sendBtn) {
+  function populateDomainOptions() {
+    const select = el("chat-domain-input");
+    if (!select) {
       return;
     }
+    const current = select.value;
+    select.textContent = "";
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = "Select a domain from inventory";
+    select.appendChild(placeholder);
+    for (const entry of state.domains) {
+      if (!entry || !entry.domain) {
+        continue;
+      }
+      const option = document.createElement("option");
+      option.value = entry.domain;
+      option.textContent = `${entry.domain} (${entry.node_id})`;
+      select.appendChild(option);
+    }
+    if (current && Array.from(select.options).some((option) => option.value === current)) {
+      select.value = current;
+    }
+  }
 
-    msgInput.disabled = false;
-    sendBtn.disabled = false;
+  function appendReportAttachment(card, artifact) {
+    const box = document.createElement("div");
+    box.className = "report-attachment";
 
-    if (!state.chatSession) {
-      banner.textContent =
-        state.chatMode === "general"
-          ? "General / Laptri mode: ask for a quarterly report or general question. Server diagnostics are disabled."
-          : "Lock a domain scope above to run read-only server diagnostics.";
-      stream.textContent = "";
-      const empty = document.createElement("div");
-      empty.className = "empty-state";
-      const icon = document.createElement("span");
-      icon.className = "empty-icon";
-      icon.innerHTML = ICONS.emptyChat;
-      const title = document.createElement("div");
-      title.className = "empty-title";
-      title.textContent = state.chatMode === "general" ? "Start a conversation" : "No domain locked";
-      const sub = document.createElement("div");
-      sub.className = "empty-sub";
-      sub.textContent =
-        state.chatMode === "general"
-          ? 'Send a message to begin general chat. Try "buatkan laptri Q4 2026" to generate an Excel report.'
-          : "Enter a domain from inventory above and click Lock Scope to begin read-only diagnostics.";
-      empty.append(icon, title, sub);
-      stream.appendChild(empty);
-      return;
+    const head = document.createElement("div");
+    head.className = "report-attachment-head";
+    const icon = document.createElement("span");
+    icon.className = "report-attachment-icon";
+    icon.innerHTML = ICONS.file;
+    const info = document.createElement("div");
+    const title = document.createElement("div");
+    title.className = "report-attachment-title";
+    title.textContent = artifact.filename;
+    const meta = document.createElement("div");
+    meta.className = "report-attachment-meta";
+    const bytes = Number(artifact.byte_size || 0);
+    const sizeLabel = bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${bytes} B`;
+    meta.textContent = `${String(artifact.period_start || "").slice(0, 10)} to ${String(artifact.period_end || "").slice(0, 10)} | ${sizeLabel}`;
+    info.append(title, meta);
+    head.append(icon, info);
+    box.appendChild(head);
+
+    const sheetList = Array.isArray(artifact.sheets) ? artifact.sheets : [];
+    if (sheetList.length > 0) {
+      const sheets = document.createElement("div");
+      sheets.className = "report-sheets";
+      for (const sheet of sheetList) {
+        const tag = document.createElement("span");
+        tag.className = "pill mono";
+        tag.textContent = sheet;
+        sheets.appendChild(tag);
+      }
+      box.appendChild(sheets);
     }
 
-    const s = state.chatSession;
-    const isGeneral = s.mode === "general" || !s.domain;
-    banner.textContent = isGeneral
-      ? "General session active. Laptri generation is enabled; read-only diagnostics require a locked domain."
-      : `Scope: ${s.domain} on ${s.node_id} (${s.scoped_docroot}) | Read-only tools active | ${state.lastTurnCallsCount}/${s.max_calls_per_turn} calls`;
+    const actions = document.createElement("div");
+    actions.className = "report-attachment-actions";
+    const downloadBtn = document.createElement("button");
+    downloadBtn.type = "button";
+    downloadBtn.className = "btn btn-primary btn-sm";
+    downloadBtn.textContent = "Download .xlsx";
+    downloadBtn.addEventListener("click", () => {
+      void downloadReportArtifact(artifact.id, artifact.filename);
+    });
+    actions.appendChild(downloadBtn);
+    box.appendChild(actions);
+    card.appendChild(box);
+  }
 
-    stream.textContent = "";
-    if (!s.messages || s.messages.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "empty-state";
-      const icon = document.createElement("span");
-      icon.className = "empty-icon";
-      icon.innerHTML = ICONS.emptyChat;
-      const title = document.createElement("div");
-      title.className = "empty-title";
-      title.textContent = isGeneral ? "General chat ready" : `Scope locked to ${s.domain}`;
-      const sub = document.createElement("div");
-      sub.className = "empty-sub";
-      sub.textContent = isGeneral
-        ? 'Ask "buatkan laptri Q4 2026" to generate a downloadable Excel report.'
-        : "Ask to inspect snippets, recent modified files, or vhost error logs.";
-      empty.append(icon, title, sub);
-      stream.appendChild(empty);
-      return;
-    }
-
-    for (const msg of s.messages) {
+  function renderMessageCards(container, messages) {
+    for (const msg of messages) {
       const card = document.createElement("div");
       const roleClass =
         msg.role === "user"
@@ -316,56 +376,66 @@
 
       const artifact = msg.report_artifact;
       if (artifact) {
-        const box = document.createElement("div");
-        box.className = "report-attachment";
-
-        const head = document.createElement("div");
-        head.className = "report-attachment-head";
-        const icon = document.createElement("span");
-        icon.className = "report-attachment-icon";
-        icon.innerHTML = ICONS.file;
-        const info = document.createElement("div");
-        const title = document.createElement("div");
-        title.className = "report-attachment-title";
-        title.textContent = artifact.filename;
-        const meta = document.createElement("div");
-        meta.className = "report-attachment-meta";
-        const bytes = Number(artifact.byte_size || 0);
-        const sizeLabel = bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${bytes} B`;
-        meta.textContent = `Periode ${String(artifact.period_start || "").slice(0, 10)} s/d ${String(artifact.period_end || "").slice(0, 10)} | ${sizeLabel}`;
-        info.append(title, meta);
-        head.append(icon, info);
-        box.appendChild(head);
-
-        const sheetList = Array.isArray(artifact.sheets) ? artifact.sheets : [];
-        if (sheetList.length > 0) {
-          const sheets = document.createElement("div");
-          sheets.className = "report-sheets";
-          for (const sheet of sheetList) {
-            const tag = document.createElement("span");
-            tag.className = "pill mono";
-            tag.textContent = sheet;
-            sheets.appendChild(tag);
-          }
-          box.appendChild(sheets);
-        }
-
-        const actions = document.createElement("div");
-        actions.className = "report-attachment-actions";
-        const downloadBtn = document.createElement("button");
-        downloadBtn.type = "button";
-        downloadBtn.className = "btn btn-primary btn-sm";
-        downloadBtn.textContent = "Download .xlsx";
-        downloadBtn.addEventListener("click", () => {
-          void downloadReportArtifact(artifact.id, artifact.filename);
-        });
-        actions.appendChild(downloadBtn);
-        box.appendChild(actions);
-        card.appendChild(box);
+        appendReportAttachment(card, artifact);
       }
 
-      stream.appendChild(card);
+      container.appendChild(card);
     }
+  }
+
+  function renderChat() {
+    const banner = el("chat-scope-banner");
+    const stream = el("chat-stream");
+    const msgInput = el("chat-message-input");
+    const sendBtn = el("btn-chat-send");
+    if (!banner || !stream || !msgInput || !sendBtn) {
+      return;
+    }
+
+    const s = state.chatSession;
+    const locked = Boolean(s && s.domain);
+    msgInput.disabled = !locked;
+    sendBtn.disabled = !locked;
+    stream.textContent = "";
+
+    if (!locked) {
+      banner.textContent = "Select a domain from inventory above to lock a read-only diagnostic scope.";
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      const icon = document.createElement("span");
+      icon.className = "empty-icon";
+      icon.innerHTML = ICONS.emptyChat;
+      const title = document.createElement("div");
+      title.className = "empty-title";
+      title.textContent = "No domain locked";
+      const sub = document.createElement("div");
+      sub.className = "empty-sub";
+      sub.textContent = "Lock a domain from inventory to inspect modified PHP files, error logs, or vhost configuration.";
+      empty.append(icon, title, sub);
+      stream.appendChild(empty);
+      return;
+    }
+
+    banner.textContent = `Scope: ${s.domain} on ${s.node_id} (${s.scoped_docroot}) | Read-only tools active | ${state.lastTurnCallsCount}/${s.max_calls_per_turn} calls`;
+
+    if (!s.messages || s.messages.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      const icon = document.createElement("span");
+      icon.className = "empty-icon";
+      icon.innerHTML = ICONS.emptyChat;
+      const title = document.createElement("div");
+      title.className = "empty-title";
+      title.textContent = `Scope locked to ${s.domain}`;
+      const sub = document.createElement("div");
+      sub.className = "empty-sub";
+      sub.textContent = "Ask about modified PHP files, error logs, or vhost configuration.";
+      empty.append(icon, title, sub);
+      stream.appendChild(empty);
+      return;
+    }
+
+    renderMessageCards(stream, s.messages);
     stream.scrollTop = stream.scrollHeight;
   }
 
@@ -373,7 +443,7 @@
     ev.preventDefault();
     const domain = el("chat-domain-input").value.trim();
     if (!domain) {
-      setError("Enter a domain name from inventory to lock investigation scope.");
+      setError("Select a domain from inventory to lock investigation scope.");
       return;
     }
     setError(null);
@@ -393,23 +463,16 @@
     }
   }
 
-  async function startGeneralChat() {
-    setError(null);
-    setLoading(true, "Starting general chat session...");
-    try {
-      const data = await apiCall("/api/admin/chat/sessions", {
-        method: "POST",
-        body: JSON.stringify({}),
-      });
-      state.chatSession = data.session;
-      state.lastTurnCallsCount = 0;
-      setChatMode("general");
-      renderChat();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to start general chat");
-    } finally {
-      setLoading(false);
+  async function ensureLaptriSession() {
+    if (state.laptriSession) {
+      return state.laptriSession;
     }
+    const data = await apiCall("/api/admin/chat/sessions", {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+    state.laptriSession = data.session;
+    return state.laptriSession;
   }
 
   async function downloadReportArtifact(reportId, filename) {
@@ -435,6 +498,133 @@
     }
   }
 
+  async function loadReports() {
+    if (!state.authenticated) {
+      return;
+    }
+    try {
+      const data = await apiCall("/api/admin/reports");
+      state.reports = data.reports || [];
+      renderReports();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load reports");
+    }
+  }
+
+  function renderReports() {
+    const list = el("reports-list");
+    const empty = el("reports-empty");
+    if (!list || !empty) {
+      return;
+    }
+    list.textContent = "";
+    if (state.reports.length === 0) {
+      empty.hidden = false;
+      list.hidden = true;
+      return;
+    }
+    empty.hidden = true;
+    list.hidden = false;
+    for (const report of state.reports) {
+      const li = document.createElement("li");
+      li.className = "report-item";
+
+      const title = document.createElement("div");
+      title.className = "report-item-title";
+      title.textContent = report.title || report.filename;
+      li.appendChild(title);
+
+      const meta = document.createElement("div");
+      meta.className = "report-item-meta";
+      const bytes = Number(report.byte_size || 0);
+      const sizeLabel = bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${bytes} B`;
+      const start = String(report.period_start || "").slice(0, 10);
+      const end = String(report.period_end || "").slice(0, 10);
+      meta.textContent = `${start} to ${end} | ${formatLocalTimestamp(report.created_at)} | ${sizeLabel}`;
+      li.appendChild(meta);
+
+      const actions = document.createElement("div");
+      actions.className = "report-item-actions";
+      const downloadBtn = document.createElement("button");
+      downloadBtn.type = "button";
+      downloadBtn.className = "btn btn-ghost btn-sm";
+      downloadBtn.textContent = "Download .xlsx";
+      downloadBtn.addEventListener("click", () => {
+        void downloadReportArtifact(report.id, report.filename);
+      });
+      actions.appendChild(downloadBtn);
+      li.appendChild(actions);
+      list.appendChild(li);
+    }
+  }
+
+  function renderLaptri() {
+    const banner = el("laptri-scope-banner");
+    const stream = el("laptri-stream");
+    const msgInput = el("laptri-message-input");
+    const sendBtn = el("btn-laptri-send");
+    if (!banner || !stream || !msgInput || !sendBtn) {
+      return;
+    }
+    msgInput.disabled = false;
+    sendBtn.disabled = false;
+    stream.textContent = "";
+    const s = state.laptriSession;
+    banner.textContent = s
+      ? "Laptri session active. Reports are generated on the Hub; no Agent jobs are queued."
+      : "Quarterly report session ready. Ask for a period or pick a quick prompt.";
+
+    if (!s || !s.messages || s.messages.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      const icon = document.createElement("span");
+      icon.className = "empty-icon";
+      icon.innerHTML = ICONS.file;
+      const title = document.createElement("div");
+      title.className = "empty-title";
+      title.textContent = "Generate a quarterly report";
+      const sub = document.createElement("div");
+      sub.className = "empty-sub";
+      sub.textContent = 'Ask "buatkan laptri Q4 2026" or pick a period above. Reports include executive summary, asset inventory, and incidents.';
+      empty.append(icon, title, sub);
+      stream.appendChild(empty);
+      return;
+    }
+
+    renderMessageCards(stream, s.messages);
+    stream.scrollTop = stream.scrollHeight;
+  }
+
+  async function sendLaptriMessage(textOverride) {
+    const input = el("laptri-message-input");
+    const text = (textOverride || (input ? input.value : "")).trim();
+    if (!text) {
+      return;
+    }
+    setError(null);
+    setLoading(true, "Generating quarterly report...");
+    try {
+      const session = await ensureLaptriSession();
+      const data = await apiCall(
+        `/api/admin/chat/sessions/${encodeURIComponent(session.id)}/messages`,
+        {
+          method: "POST",
+          body: JSON.stringify({ message: text }),
+        },
+      );
+      if (input) {
+        input.value = "";
+      }
+      state.laptriSession = data.session;
+      renderLaptri();
+      await loadReports();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Laptri generation failed");
+    } finally {
+      setLoading(false);
+    }
+  }
+
   async function sendChatMessage(ev) {
     if (ev) {
       ev.preventDefault();
@@ -444,14 +634,12 @@
     if (!text) {
       return;
     }
-    if (!state.chatSession) {
-      await startGeneralChat();
-      if (!state.chatSession) {
-        return;
-      }
+    if (!state.chatSession || !state.chatSession.domain) {
+      setError("Lock a domain scope before sending a diagnostic request.");
+      return;
     }
     setError(null);
-    setLoading(true, "Running chat turn...");
+    setLoading(true, "Running read-only diagnostic turn...");
     try {
       const data = await apiCall(
         `/api/admin/chat/sessions/${encodeURIComponent(state.chatSession.id)}/messages`,
@@ -484,6 +672,38 @@
     list.textContent = "";
 
     if (state.jobs.length === 0) {
+      const statusVal = el("filter-status") ? el("filter-status").value : "pending_acc";
+      const sevVal = el("filter-severity") ? el("filter-severity").value : "all";
+      const copy = {
+        pending_acc: {
+          title: "No pending ACC jobs",
+          sub: "All nodes nominal. Lock a domain in Chat or run triage to create a finding.",
+        },
+        approved: {
+          title: "No approved jobs",
+          sub: "Approved bundles appear here while waiting for Agent execution.",
+        },
+        verified: {
+          title: "No verified jobs",
+          sub: "Executed jobs with verified post-checks appear here.",
+        },
+        all: {
+          title: "No jobs found",
+          sub: "No findings or remediation jobs match the current filters.",
+        },
+      };
+      const selected = copy[statusVal] || copy.all;
+      const titleEl = el("queue-empty-title");
+      const subEl = el("queue-empty-sub");
+      if (titleEl) {
+        titleEl.textContent = sevVal !== "all" && statusVal === "all" ? "No matching jobs" : selected.title;
+      }
+      if (subEl) {
+        subEl.textContent =
+          sevVal !== "all" && statusVal === "all"
+            ? "No jobs match the selected severity. Try another filter."
+            : selected.sub;
+      }
       empty.hidden = false;
       return;
     }
@@ -665,6 +885,8 @@
         countBadge.textContent = String(data.fleet.pending_acc_count);
       }
 
+      state.domains = Array.isArray(data.domains) ? data.domains : [];
+      populateDomainOptions();
       state.jobs = data.jobs || [];
       if (
         state.jobs.length > 0 &&
@@ -756,7 +978,7 @@
       return;
     }
     const baseline = data.baseline;
-    info.textContent = `Active baseline: ${baseline.filename} / uploaded ${baseline.created_at} by ${baseline.uploaded_by} / ${baseline.row_count} rows`;
+    info.textContent = `Active baseline: ${baseline.filename} / uploaded ${formatLocalTimestamp(baseline.created_at)} by ${baseline.uploaded_by} / ${baseline.row_count} rows`;
     const counts = data.summary || { synced: 0, drift: 0, new: 0, orphan: 0 };
     for (const key of ["synced", "drift", "new", "orphan"]) {
       const span = document.createElement("span");
@@ -1072,6 +1294,10 @@
       await loadAssets();
       await loadDiff();
     }
+    if (state.activeTab === "laptri") {
+      renderLaptri();
+      await loadReports();
+    }
   }
 
   async function submitLogin(ev) {
@@ -1121,6 +1347,16 @@
     showLoginPage("");
   }
 
+  function setExportMenuOpen(open) {
+    const menu = el("export-dropdown");
+    const button = el("btn-export-menu");
+    if (!menu || !button) {
+      return;
+    }
+    menu.hidden = !open;
+    button.setAttribute("aria-expanded", String(open));
+  }
+
   function togglePasswordVisibility() {
     const input = el("login-password");
     const button = el("btn-toggle-password");
@@ -1139,6 +1375,12 @@
     });
     el("btn-toggle-password").addEventListener("click", togglePasswordVisibility);
     el("btn-signout").addEventListener("click", () => void signOut());
+    for (const id of ["btn-theme-toggle", "btn-theme-login"]) {
+      const button = el(id);
+      if (button) {
+        button.addEventListener("click", toggleTheme);
+      }
+    }
     el("btn-retry").addEventListener("click", () => {
       void loadJobs().catch(() => {});
     });
@@ -1186,12 +1428,6 @@
       void lockDomainScope(ev);
     });
 
-    el("btn-scoped-mode").addEventListener("click", () => setChatMode("scoped"));
-    el("btn-general-chat").addEventListener("click", () => {
-      setChatMode("general");
-      void startGeneralChat();
-    });
-
     el("chat-form").addEventListener("submit", (ev) => {
       void sendChatMessage(ev);
     });
@@ -1203,17 +1439,62 @@
       }
     });
 
-    for (const tab of ["inbox", "chat", "assets"]) {
+    el("laptri-form").addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      void sendLaptriMessage();
+    });
+    el("laptri-message-input").addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" && !ev.shiftKey) {
+        ev.preventDefault();
+        void sendLaptriMessage();
+      }
+    });
+    for (const chip of document.querySelectorAll(".prompt-chip[data-prompt]")) {
+      chip.addEventListener("click", () => {
+        void sendLaptriMessage(chip.getAttribute("data-prompt") || "");
+      });
+    }
+    el("btn-refresh-reports").addEventListener("click", () => void loadReports());
+
+    for (const tab of ["inbox", "chat", "laptri", "assets"]) {
       el(`tab-${tab}`).addEventListener("click", () => switchTab(tab));
     }
 
-    el("btn-export-servers").addEventListener("click", () => void exportCsv("servers"));
-    el("btn-export-services").addEventListener("click", () => void exportCsv("services"));
-    el("btn-export-domains").addEventListener("click", () => void exportCsv("domains"));
+    el("btn-export-menu").addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const menu = el("export-dropdown");
+      setExportMenuOpen(Boolean(menu && menu.hidden));
+    });
+    document.addEventListener("click", (ev) => {
+      const menu = el("export-dropdown");
+      const button = el("btn-export-menu");
+      if (!menu || menu.hidden) {
+        return;
+      }
+      if (ev.target === button || (button && button.contains(ev.target))) {
+        return;
+      }
+      setExportMenuOpen(false);
+    });
+
+    el("btn-export-servers").addEventListener("click", () => {
+      setExportMenuOpen(false);
+      void exportCsv("servers");
+    });
+    el("btn-export-services").addEventListener("click", () => {
+      setExportMenuOpen(false);
+      void exportCsv("services");
+    });
+    el("btn-export-domains").addEventListener("click", () => {
+      setExportMenuOpen(false);
+      void exportCsv("domains");
+    });
     el("btn-export-delta").addEventListener("click", () => {
+      setExportMenuOpen(false);
       void exportCsv(el("baseline-type").value || "servers", "delta");
     });
     el("btn-export-full").addEventListener("click", () => {
+      setExportMenuOpen(false);
       void exportCsv(el("baseline-type").value || "servers", "full");
     });
 
@@ -1254,6 +1535,11 @@
       if (ev.key !== "Escape") {
         return;
       }
+      const exportMenu = el("export-dropdown");
+      if (exportMenu && !exportMenu.hidden) {
+        setExportMenuOpen(false);
+        return;
+      }
       if (state.confirmingJobId !== null) {
         state.confirmingJobId = null;
         renderDetail();
@@ -1271,8 +1557,9 @@
       }
     });
 
-    setChatMode("general");
+    initTheme();
     renderChat();
+    renderLaptri();
     void checkSession();
   });
 })();

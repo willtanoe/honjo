@@ -626,7 +626,7 @@ describe("Phase 6: admin baseline API", () => {
     const html = await callAdmin(server, "GET", "/");
     assert.match(html.text, /iTop Baseline &amp; Sync Status/);
     assert.match(html.text, /id="baseline-file"/);
-    assert.match(html.text, /Export Delta CSV \(New \+ Drift\)/);
+    assert.match(html.text, /Delta \(New \+ Drift\)/);
     const js = await callAdmin(server, "GET", "/app.js");
     assert.match(js.text, /\/api\/admin\/itop\/diff\?type=/);
     assert.match(js.text, /mode=/);
