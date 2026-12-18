@@ -1,0 +1,175 @@
+import type { HubRepository } from "../../db/repository.ts";
+import type { LlmProviderClient } from "../../engine/llm/client.ts";
+import type { Ed25519BundleSigner } from "../../engine/signer/ed25519.ts";
+import type { VerifiedAdminIdentity } from "../../security/admin-auth.ts";
+import {
+  type AdminHttpResponse,
+  handleApproveAccJob,
+  handleListAccJobs,
+  handleRejectAccJob,
+} from "./acc.ts";
+import {
+  handleCreateChatSession,
+  handleGetChatSession,
+  handlePostChatMessage,
+} from "./chat.ts";
+import {
+  handleItopAutofill,
+  handleItopDiff,
+  handleItopExport,
+  handleListItopAssets,
+  handlePatchItopAsset,
+  handleUploadItopBaseline,
+} from "./itop.ts";
+import { handleDownloadReport } from "./reports.ts";
+import { handleAdminRunTriage } from "./triage.ts";
+import {
+  handleListUpdateReleases,
+  handlePublishUpdateRelease,
+} from "./updates.ts";
+
+const APPROVE_JOB_REGEX = /^\/api\/admin\/acc\/jobs\/([^/]+)\/approve$/;
+const REJECT_JOB_REGEX = /^\/api\/admin\/acc\/jobs\/([^/]+)\/reject$/;
+const CHAT_SESSION_REGEX = /^\/api\/admin\/chat\/sessions\/([^/]+)$/;
+const CHAT_MESSAGES_REGEX =
+  /^\/api\/admin\/chat\/sessions\/([^/]+)\/messages$/;
+const ITOP_ASSET_NODE_REGEX = /^\/api\/admin\/itop\/assets\/([^/]+)$/;
+const REPORT_DOWNLOAD_REGEX = /^\/api\/admin\/reports\/([^/]+)\/download$/;
+
+export interface AdminRouterDeps {
+  readonly repository: HubRepository;
+  readonly signer: Ed25519BundleSigner;
+  readonly llmClient: LlmProviderClient;
+}
+
+export async function routeAdminApiRequest(
+  method: string | undefined,
+  url: URL,
+  admin: VerifiedAdminIdentity,
+  parsedBody: unknown,
+  deps: AdminRouterDeps,
+): Promise<AdminHttpResponse> {
+  const pathname = url.pathname;
+
+  if (pathname === "/api/admin/acc/jobs" && method === "GET") {
+    const statusParam = url.searchParams.get("status") ?? undefined;
+    const severityParam = url.searchParams.get("severity") ?? undefined;
+    return handleListAccJobs(deps.repository, {
+      ...(statusParam !== undefined ? { status: statusParam } : {}),
+      ...(severityParam !== undefined ? { severity: severityParam } : {}),
+    });
+  }
+
+  const approveMatch = APPROVE_JOB_REGEX.exec(pathname);
+  if (approveMatch?.[1] && method === "POST") {
+    return handleApproveAccJob(
+      admin,
+      approveMatch[1],
+      parsedBody,
+      deps.repository,
+      deps.signer,
+    );
+  }
+
+  const rejectMatch = REJECT_JOB_REGEX.exec(pathname);
+  if (rejectMatch?.[1] && method === "POST") {
+    return handleRejectAccJob(
+      admin,
+      rejectMatch[1],
+      parsedBody,
+      deps.repository,
+    );
+  }
+
+  if (pathname === "/api/admin/triage" && method === "POST") {
+    return handleAdminRunTriage(parsedBody, deps.repository, deps.llmClient);
+  }
+
+  if (pathname === "/api/admin/updates/releases" && method === "POST") {
+    return handlePublishUpdateRelease(parsedBody, deps.repository);
+  }
+
+  if (pathname === "/api/admin/updates/releases" && method === "GET") {
+    return handleListUpdateReleases(deps.repository);
+  }
+
+  if (pathname === "/api/admin/itop/assets" && method === "GET") {
+    return handleListItopAssets(deps.repository);
+  }
+
+  const itopAssetMatch = ITOP_ASSET_NODE_REGEX.exec(pathname);
+  if (itopAssetMatch?.[1] && method === "PATCH") {
+    return handlePatchItopAsset(
+      admin,
+      decodeURIComponent(itopAssetMatch[1]),
+      parsedBody,
+      deps.repository,
+    );
+  }
+
+  if (pathname === "/api/admin/itop/export" && method === "GET") {
+    return handleItopExport(
+      admin,
+      url.searchParams.get("type"),
+      url.searchParams.get("mode"),
+      deps.repository,
+    );
+  }
+
+  if (pathname === "/api/admin/itop/baseline" && method === "POST") {
+    return handleUploadItopBaseline(
+      admin,
+      url.searchParams.get("type"),
+      url.searchParams.get("filename"),
+      parsedBody,
+      deps.repository,
+    );
+  }
+
+  if (pathname === "/api/admin/itop/diff" && method === "GET") {
+    return handleItopDiff(url.searchParams.get("type"), deps.repository);
+  }
+
+  if (pathname === "/api/admin/itop/baseline/autofill" && method === "POST") {
+    return handleItopAutofill(
+      admin,
+      url.searchParams.get("type"),
+      parsedBody,
+      deps.repository,
+    );
+  }
+
+  const reportDownloadMatch = REPORT_DOWNLOAD_REGEX.exec(pathname);
+  if (reportDownloadMatch?.[1] && method === "GET") {
+    return handleDownloadReport(
+      admin,
+      decodeURIComponent(reportDownloadMatch[1]),
+      deps.repository,
+    );
+  }
+
+  if (pathname === "/api/admin/chat/sessions" && method === "POST") {
+    return handleCreateChatSession(admin, parsedBody, deps.repository);
+  }
+
+  const getSessionMatch = CHAT_SESSION_REGEX.exec(pathname);
+  if (getSessionMatch?.[1] && method === "GET") {
+    return handleGetChatSession(getSessionMatch[1], deps.repository);
+  }
+
+  const postMsgMatch = CHAT_MESSAGES_REGEX.exec(pathname);
+  if (postMsgMatch?.[1] && method === "POST") {
+    return handlePostChatMessage(
+      admin,
+      postMsgMatch[1],
+      parsedBody,
+      deps.repository,
+      deps.llmClient,
+    );
+  }
+
+  return {
+    statusCode: 404,
+    body: { error: "admin_route_not_found" },
+  };
+}
