@@ -1,0 +1,322 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// State transitions follow docs/ARCHITECTURE_SPEC.md: discovered -> simulated -> pending_acc -> approved -> running -> terminal.
+enum JobStatus {
+  discovered
+  simulated
+  pending_acc
+  approved
+  running
+  verified
+  rolled_back
+  aborted_drift
+  failed
+}
+
+// Allowlisted remediation actions from docs/ARCHITECTURE_SPEC.md.
+enum ExecutionAction {
+  quarantine_file
+  patch_pkg
+  reload_svc
+  restore_vault
+}
+
+enum ReadOnlyTool {
+  http_probe
+  read_file_snippet
+  list_recent_modified
+  check_persistence
+  tail_error_log
+}
+
+enum Severity {
+  info
+  low
+  medium
+  high
+  critical
+}
+
+enum DiagnosticJobStatus {
+  queued
+  dispatched
+  completed
+  failed
+}
+
+model Node {
+  id                    String              @id @map("id") // Derived from verified mTLS client cert CN/SAN
+  hostname              String              @map("hostname")
+  agentVersion          String              @map("agent_version")
+  osDistro              String?             @map("os_distro")
+  osVersion             String?             @map("os_version")
+  kernelVersion         String?             @map("kernel_version")
+  arch                  String?             @map("arch")
+  uptimeSeconds         BigInt?             @map("uptime_seconds")
+  loadAvg1m             Float?              @map("load_avg_1m")
+  memTotalBytes         BigInt?             @map("mem_total_bytes")
+  memAvailableBytes     BigInt?             @map("mem_available_bytes")
+  certFingerprintSha256 String              @map("cert_fingerprint_sha256")
+  lastSeenAt            DateTime            @map("last_seen_at")
+  createdAt             DateTime            @default(now()) @map("created_at")
+  updatedAt             DateTime            @updatedAt @map("updated_at")
+  domains               DomainInventory[]
+  telemetrySnapshots    TelemetrySnapshot[]
+  findings              Finding[]
+  jobs                  Job[]
+  diagnosticJobs        DiagnosticJob[]
+  chatSessions          ChatSession[]
+  auditLogs             AuditLog[]
+  assetProfile          AssetProfile?
+
+  @@map("nodes")
+}
+
+model DomainInventory {
+  id              String   @id @default(uuid()) @map("id")
+  nodeId          String   @map("node_id")
+  node            Node     @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+  domain          String   @map("domain")
+  docroot         String   @map("docroot")
+  webServer       String   @map("web_server")
+  runtimeVersion  String?  @map("runtime_version")
+  vhostConfigPath String   @map("vhost_config_path")
+  discoveredAt    DateTime @default(now()) @map("discovered_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  @@unique([nodeId, domain])
+  @@index([domain])
+  @@index([nodeId])
+  @@map("domains_inventory")
+}
+
+model TelemetrySnapshot {
+  id                       String   @id @default(uuid()) @map("id")
+  nodeId                   String   @map("node_id")
+  node                     Node     @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+  agentVersion             String   @map("agent_version")
+  collectedAt              DateTime @map("collected_at")
+  osInfoJson               Json     @map("os_info_json")
+  osPackagesJson           Json     @map("os_packages_json")
+  webrootDeltasJson        Json     @map("webroot_deltas_json")
+  persistenceJson          Json     @map("persistence_json")
+  collectorWarningsJson    Json     @default("[]") @map("collector_warnings_json")
+  serviceConfigDigestsJson Json     @default("[]") @map("service_config_digests_json")
+  hardwareInfoJson         Json     @default("{}") @map("hardware_info_json")
+  activeServicesJson       Json     @default("[]") @map("active_services_json")
+  receivedAt               DateTime @default(now()) @map("received_at")
+
+  @@index([nodeId, collectedAt])
+  @@map("telemetry_snapshots")
+}
+
+model Finding {
+  id                   String   @id @default(uuid()) @map("id")
+  nodeId               String   @map("node_id")
+  node                 Node     @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+  domain               String?  @map("domain")
+  source               String   @map("source") // deterministic | llm_triage
+  severity             Severity @map("severity")
+  confidence           Float    @map("confidence")
+  summary              String   @map("summary")
+  compatibilityVerdict String   @map("compatibility_verdict")
+  compatibilityNotes   String   @map("compatibility_notes")
+  evidenceJson         Json     @map("evidence_json")
+  createdAt            DateTime @default(now()) @map("created_at")
+  jobs                 Job[]
+
+  @@index([nodeId, severity])
+  @@map("findings")
+}
+
+model Job {
+  id                   String          @id @default(uuid()) @map("id")
+  nodeId               String          @map("node_id")
+  node                 Node            @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+  findingId            String?         @map("finding_id")
+  finding              Finding?        @relation(fields: [findingId], references: [id], onDelete: SetNull)
+  domain               String?         @map("domain")
+  summary              String?         @map("summary")
+  severity             Severity?       @map("severity")
+  compatibilityVerdict String?         @map("compatibility_verdict")
+  compatibilityNotes   String?         @map("compatibility_notes")
+  evidenceJson         Json?           @map("evidence_json")
+  status               JobStatus       @default(discovered) @map("status")
+  accDecision          String          @default("pending") @map("acc_decision") // pending | approved | rejected
+  actionType           ExecutionAction @map("action_type")
+  actionParamsJson     Json            @map("action_params_json")
+  preconditionDigest   String?         @map("precondition_digest")
+  issuedAt             DateTime?       @map("issued_at")
+  expiresAt            DateTime?       @map("expires_at")
+  approvedBy           String?         @map("approved_by")
+  rejectedBy           String?         @map("rejected_by")
+  rejectedReason       String?         @map("rejected_reason")
+  signature            String?         @map("signature")
+  resultJson           Json?           @map("result_json")
+  executionResultJson  Json?           @map("execution_result_json")
+  createdAt            DateTime        @default(now()) @map("created_at")
+  updatedAt            DateTime        @updatedAt @map("updated_at")
+  auditLogs            AuditLog[]
+
+  @@index([nodeId, status])
+  @@map("jobs")
+}
+
+model DiagnosticJob {
+  id              String              @id @default(uuid()) @map("id")
+  nodeId          String              @map("node_id")
+  node            Node                @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+  chatSessionId   String?             @map("chat_session_id")
+  chatSession     ChatSession?        @relation(fields: [chatSessionId], references: [id], onDelete: SetNull)
+  domain          String              @map("domain")
+  scopedDocroot   String              @map("scoped_docroot")
+  vhostConfigPath String              @map("vhost_config_path")
+  tool            ReadOnlyTool        @map("tool")
+  argsJson        Json                @map("args_json")
+  status          DiagnosticJobStatus @default(queued) @map("status")
+  resultJson      Json?               @map("result_json")
+  issuedAt        DateTime            @default(now()) @map("issued_at")
+  expiresAt       DateTime            @map("expires_at")
+  completedAt     DateTime?           @map("completed_at")
+
+  @@index([nodeId, status])
+  @@map("diagnostic_jobs")
+}
+
+model ChatSession {
+  id              String          @id @default(uuid()) @map("id")
+  domain          String?         @map("domain")
+  nodeId          String?         @map("node_id")
+  node            Node?           @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+  scopedDocroot   String?         @map("scoped_docroot")
+  vhostConfigPath String?         @map("vhost_config_path")
+  createdBy       String          @map("created_by")
+  createdAt       DateTime        @default(now()) @map("created_at")
+  messages        ChatMessage[]
+  diagnosticJobs  DiagnosticJob[]
+  reportArtifacts ReportArtifact[]
+
+  @@index([domain])
+  @@map("chat_sessions")
+}
+
+model ChatMessage {
+  id              String          @id @default(uuid()) @map("id")
+  sessionId       String          @map("session_id")
+  session         ChatSession     @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  role            String          @map("role") // user | assistant | tool_result
+  content         String          @map("content")
+  toolCallsJson   Json?           @map("tool_calls_json")
+  createdAt       DateTime        @default(now()) @map("created_at")
+  reportArtifacts ReportArtifact[]
+
+  @@index([sessionId, createdAt])
+  @@map("chat_messages")
+}
+
+model ReportArtifact {
+  id            String        @id @default(uuid()) @map("id")
+  chatSessionId String?       @map("chat_session_id")
+  chatSession   ChatSession?  @relation(fields: [chatSessionId], references: [id], onDelete: SetNull)
+  chatMessageId String?       @map("chat_message_id")
+  chatMessage   ChatMessage?  @relation(fields: [chatMessageId], references: [id], onDelete: SetNull)
+  reportType    String        @map("report_type")
+  title         String        @map("title")
+  periodStart   DateTime      @map("period_start")
+  periodEnd     DateTime      @map("period_end")
+  filename      String        @map("filename")
+  mimeType      String        @map("mime_type")
+  byteSize      Int           @map("byte_size")
+  storagePath   String        @map("storage_path")
+  summaryJson   Json          @map("summary_json")
+  createdAt     DateTime      @default(now()) @map("created_at")
+
+  @@index([chatSessionId])
+  @@index([chatMessageId])
+  @@index([createdAt])
+  @@map("report_artifacts")
+}
+
+model UpdateRelease {
+  version       String   @id @map("version")
+  sha256        String   @map("sha256")
+  artifact      Bytes    @map("artifact")
+  sizeBytes     Int      @map("size_bytes")
+  canaryNodeIds Json     @map("canary_node_ids")
+  publishedAt   DateTime @default(now()) @map("published_at")
+
+  @@map("update_releases")
+}
+
+// Static operator-maintained metadata for iTop CMDB export (filled once per node).
+model AssetProfile {
+  nodeId         String   @id @map("node_id")
+  node           Node     @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+  assetName      String?  @map("asset_name")
+  codename       String?  @map("codename")
+  organization   String?  @map("organization")
+  location       String?  @map("location")
+  environment    String?  @map("environment")
+  serialOverride String?  @map("serial_override")
+  notes          String?  @map("notes")
+  lastExportedAt DateTime? @map("last_exported_at")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  @@map("asset_profiles")
+}
+
+// Uploaded iTop CMDB baseline snapshots used for reconciliation and merged export.
+model ItopBaselineImport {
+  id          String           @id @default(uuid()) @map("id")
+  assetType   String           @map("asset_type") // servers | services | domains
+  filename    String           @map("filename")
+  headersJson Json             @map("headers_json")
+  rowCount    Int              @map("row_count")
+  uploadedBy  String           @map("uploaded_by")
+  createdAt   DateTime         @default(now()) @map("created_at")
+  rows        ItopBaselineRow[]
+
+  @@index([assetType, createdAt])
+  @@map("itop_baseline_imports")
+}
+
+model ItopBaselineRow {
+  id                String             @id @default(uuid()) @map("id")
+  importId          String             @map("import_id")
+  import            ItopBaselineImport @relation(fields: [importId], references: [id], onDelete: Cascade)
+  rowIndex          Int                @map("row_index")
+  reconciliationKey String             @map("reconciliation_key")
+  serialNumber      String?            @map("serial_number")
+  hostname          String?            @map("hostname")
+  managementIp      String?            @map("management_ip")
+  rawRowJson        Json               @map("raw_row_json")
+
+  @@index([importId, rowIndex])
+  @@index([reconciliationKey])
+  @@map("itop_baseline_rows")
+}
+
+model AuditLog {
+  id           String   @id @default(uuid()) @map("id")
+  actorType    String   @map("actor_type") // agent | admin | system
+  actorId      String   @map("actor_id")
+  action       String   @map("action")
+  nodeId       String?  @map("node_id")
+  node         Node?    @relation(fields: [nodeId], references: [id], onDelete: SetNull)
+  jobId        String?  @map("job_id")
+  job          Job?     @relation(fields: [jobId], references: [id], onDelete: SetNull)
+  metadataJson Json     @map("metadata_json")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  @@index([nodeId, createdAt])
+  @@index([action, createdAt])
+  @@map("audit_logs")
+}
