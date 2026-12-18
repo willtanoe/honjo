@@ -267,6 +267,8 @@ describe("Phase 8: standalone admin session auth", () => {
     assert.equal(js.text.includes("sessionStorage"), false);
     assert.equal(/localStorage\.setItem\([^)]*(token|password)/i.test(js.text), false);
 
+    assert.match(html.text, /id="tab-health"/);
+    assert.match(html.text, /id="view-health"/);
     assert.match(html.text, /id="tab-inbox"/);
     assert.match(html.text, /id="tab-chat"/);
     assert.match(html.text, /id="tab-laptri"/);

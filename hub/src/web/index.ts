@@ -79,7 +79,11 @@ export function renderOperationalConsoleHtml(): string {
     </div>
 
     <nav class="nav-tabs" aria-label="Primary views">
-      <button id="tab-inbox" type="button" role="tab" aria-selected="true" class="nav-tab">
+      <button id="tab-health" type="button" role="tab" aria-selected="true" class="nav-tab">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l2.5-6 4 12 2.5-6h5"/></svg>
+        <span>Health</span>
+      </button>
+      <button id="tab-inbox" type="button" role="tab" aria-selected="false" class="nav-tab">
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16v12H4z"/><path d="M4 8l8 5 8-5"/></svg>
         <span>Inbox</span>
         <span id="tab-inbox-count" class="nav-count mono">0</span>
@@ -100,6 +104,8 @@ export function renderOperationalConsoleHtml(): string {
 
     <div class="topbar-right">
       <span id="nodes-online-badge" class="status-pill mono"><span class="status-dot status-dot-online" aria-hidden="true"></span><span id="nodes-online-text">0 Online</span></span>
+      <span id="nodes-degraded-badge" class="status-pill status-pill-warn mono" hidden><span id="nodes-degraded-text">0 Degraded</span></span>
+      <span id="nodes-offline-badge" class="status-pill status-pill-danger mono" hidden><span id="nodes-offline-text">0 Offline</span></span>
       <span id="pending-acc-badge" class="status-pill status-pill-warn mono">0 Pending ACC</span>
       <button id="btn-theme-toggle" type="button" class="icon-btn" aria-label="Toggle theme" title="Toggle light/dark theme">
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="M4.9 4.9l1.4 1.4"/><path d="M17.7 17.7l1.4 1.4"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="M4.9 19.1l1.4-1.4"/><path d="M17.7 6.3l1.4-1.4"/></svg>
@@ -132,7 +138,58 @@ export function renderOperationalConsoleHtml(): string {
   </div>
 
   <main id="main-workspace" class="main-shell">
-    <section id="view-inbox" class="view view-inbox" aria-labelledby="heading-inbox">
+    <section id="view-health" class="view view-health" aria-labelledby="heading-health">
+      <div class="health-shell">
+        <div class="health-head">
+          <div>
+            <h2 id="heading-health" class="view-title">Health</h2>
+            <p class="view-sub">Operational health, 3-tier heartbeats, and live alerting per webhost</p>
+          </div>
+          <div class="health-head-actions">
+            <span id="health-live-pill" class="pill mono"><span class="status-dot status-dot-online" aria-hidden="true"></span>Live · 30s</span>
+            <button id="btn-health-refresh" type="button" class="icon-btn" aria-label="Refresh health" title="Refresh health">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="health-summary-row">
+          <span class="pill badge-safe mono"><span id="health-summary-online">0</span> Online</span>
+          <span class="pill badge-drift mono"><span id="health-summary-degraded">0</span> Degraded</span>
+          <span class="pill badge-critical mono"><span id="health-summary-offline">0</span> Offline</span>
+          <span class="pill badge-orphan mono"><span id="health-summary-alerts">0</span> Open Alerts</span>
+        </div>
+        <div id="health-alerts-strip" class="health-alerts-strip" hidden>
+          <div class="section-label">Open Alerts</div>
+          <ul id="health-alerts-list" class="health-alerts-list"></ul>
+        </div>
+        <div id="health-empty" class="empty-state" hidden>
+          <span class="empty-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2.5-6 4 12 2.5-6h5"/></svg>
+          </span>
+          <div class="empty-title">No webhost health data yet</div>
+          <div class="empty-sub">Heartbeats from enrolled Agents will populate this view.</div>
+        </div>
+        <div id="health-table-wrap" class="table-scroll">
+          <table class="data-table health-table" aria-describedby="heading-health">
+            <thead>
+              <tr>
+                <th scope="col">WEBHOST</th>
+                <th scope="col">LOAD</th>
+                <th scope="col">MEMORY</th>
+                <th scope="col">DISK</th>
+                <th scope="col">INODE</th>
+                <th scope="col">SERVICES</th>
+                <th scope="col">LAST SEEN</th>
+                <th scope="col">ACTIONS</th>
+              </tr>
+            </thead>
+            <tbody id="health-table-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="view-inbox" class="view view-inbox" aria-labelledby="heading-inbox" hidden>
       <aside class="queue-rail" aria-label="ACC Queue">
         <div class="rail-head">
           <h2 id="heading-inbox" class="view-title">Inbox</h2>

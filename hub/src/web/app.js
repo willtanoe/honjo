@@ -5,7 +5,7 @@
     jobs: [],
     selectedJobId: null,
     confirmingJobId: null,
-    activeTab: "inbox",
+    activeTab: "health",
     chatSession: null,
     laptriSession: null,
     reports: [],
@@ -17,6 +17,8 @@
     editingNodeId: null,
     diffData: null,
     baselineFile: null,
+    healthData: null,
+    healthPollTimer: null,
   };
 
   const el = (id) => document.getElementById(id);
@@ -110,6 +112,8 @@
     state.diffData = null;
     state.editingNodeId = null;
     state.baselineFile = null;
+    state.healthData = null;
+    stopHealthPolling();
   }
 
   function showAppShell(username) {
@@ -292,17 +296,20 @@
 
   function switchTab(tabName) {
     state.activeTab = tabName;
-    for (const name of ["inbox", "chat", "laptri", "assets"]) {
+    for (const name of ["health", "inbox", "chat", "laptri", "assets"]) {
       const btn = el(`tab-${name}`);
       if (btn) {
         btn.setAttribute("aria-selected", String(name === tabName));
       }
     }
-    for (const name of ["inbox", "chat", "laptri", "assets"]) {
+    for (const name of ["health", "inbox", "chat", "laptri", "assets"]) {
       const view = el(`view-${name}`);
       if (view) {
         view.hidden = name !== tabName;
       }
+    }
+    if (tabName === "health" && state.authenticated) {
+      void loadHealth();
     }
     if (tabName === "assets" && state.authenticated) {
       void loadAssets();
@@ -1555,6 +1562,330 @@
     }
   }
 
+  // ---------- Health (Phase 8) ----------
+  function formatRelativeTime(value) {
+    if (!value) {
+      return "never";
+    }
+    const ts = Date.parse(value);
+    if (Number.isNaN(ts)) {
+      return String(value);
+    }
+    const diffSecs = Math.max(0, Math.round((Date.now() - ts) / 1000));
+    if (diffSecs < 60) {
+      return `${diffSecs}s ago`;
+    }
+    const mins = Math.floor(diffSecs / 60);
+    if (mins < 60) {
+      return `${mins}m ago`;
+    }
+    const hours = Math.floor(mins / 60);
+    if (hours < 48) {
+      return `${hours}h ago`;
+    }
+    return `${Math.floor(hours / 24)}d ago`;
+  }
+
+  function formatUptime(secs) {
+    if (secs === null || secs === undefined) {
+      return "uptime unknown";
+    }
+    const total = Math.max(0, Math.floor(Number(secs)));
+    const days = Math.floor(total / 86400);
+    const hours = Math.floor((total % 86400) / 3600);
+    const mins = Math.floor((total % 3600) / 60);
+    if (days > 0) {
+      return `up ${days}d ${hours}h`;
+    }
+    if (hours > 0) {
+      return `up ${hours}h ${mins}m`;
+    }
+    return `up ${mins}m`;
+  }
+
+  function formatMetric(value, digits = 1) {
+    if (value === null || value === undefined || Number.isNaN(Number(value))) {
+      return DASH;
+    }
+    return Number(value).toFixed(digits);
+  }
+
+  function healthProgressBar(pct, kind) {
+    const bar = document.createElement("div");
+    bar.className = "metric-bar";
+    const fill = document.createElement("span");
+    fill.className = "metric-bar-fill";
+    const value = pct === null || pct === undefined ? 0 : Math.max(0, Math.min(100, Number(pct)));
+    fill.style.width = `${value}%`;
+    if (value >= 95) {
+      fill.classList.add("metric-crit");
+    } else if (value >= 85) {
+      fill.classList.add("metric-warn");
+    }
+    if (kind === "inode") {
+      fill.dataset.kind = "inode";
+    }
+    bar.appendChild(fill);
+    return bar;
+  }
+
+  function statusDotElement(status) {
+    const dot = document.createElement("span");
+    dot.className = `status-dot health-status-dot status-dot-${status === "degraded" ? "degraded" : status === "offline" ? "offline" : "online"}`;
+    dot.setAttribute("aria-hidden", "true");
+    return dot;
+  }
+
+  async function investigateWebhost(nodeId) {
+    setError(null);
+    if (!state.assets || state.assets.length === 0) {
+      await loadAssets();
+    }
+    switchTab("chat");
+    const select = el("chat-node-select");
+    if (select) {
+      select.value = nodeId;
+      populateChatDomainOptions();
+      select.focus();
+    }
+  }
+
+  function renderHealth() {
+    const data = state.healthData;
+    if (!data) {
+      return;
+    }
+    const summary = data.summary || { online: 0, degraded: 0, offline: 0, open_alerts: 0 };
+    if (el("health-summary-online")) el("health-summary-online").textContent = String(summary.online ?? 0);
+    if (el("health-summary-degraded")) el("health-summary-degraded").textContent = String(summary.degraded ?? 0);
+    if (el("health-summary-offline")) el("health-summary-offline").textContent = String(summary.offline ?? 0);
+    if (el("health-summary-alerts")) el("health-summary-alerts").textContent = String(summary.open_alerts ?? 0);
+
+    const total = (summary.online ?? 0) + (summary.degraded ?? 0) + (summary.offline ?? 0);
+    if (el("nodes-online-text")) {
+      el("nodes-online-text").textContent = `${summary.online ?? 0}/${total} Online`;
+    }
+    const degradedBadge = el("nodes-degraded-badge");
+    const offlineBadge = el("nodes-offline-badge");
+    if (degradedBadge) {
+      degradedBadge.hidden = !(summary.degraded > 0);
+      if (el("nodes-degraded-text")) el("nodes-degraded-text").textContent = `${summary.degraded} Degraded`;
+    }
+    if (offlineBadge) {
+      offlineBadge.hidden = !(summary.offline > 0);
+      if (el("nodes-offline-text")) el("nodes-offline-text").textContent = `${summary.offline} Offline`;
+    }
+
+    const alerts = Array.isArray(data.alerts) ? data.alerts : [];
+    const strip = el("health-alerts-strip");
+    const alertList = el("health-alerts-list");
+    if (strip && alertList) {
+      alertList.textContent = "";
+      if (alerts.length === 0) {
+        strip.hidden = true;
+      } else {
+        strip.hidden = false;
+        for (const alert of alerts) {
+          const li = document.createElement("li");
+          li.className = "health-alert-item";
+          const dot = document.createElement("span");
+          dot.className = `sev-dot sev-${alert.severity === "critical" ? "critical" : alert.severity === "warning" ? "high" : "info"}`;
+          dot.setAttribute("aria-hidden", "true");
+          const body = document.createElement("div");
+          body.className = "health-alert-body";
+          const title = document.createElement("div");
+          title.className = "health-alert-title";
+          const nodeSpan = document.createElement("span");
+          nodeSpan.className = "mono";
+          nodeSpan.textContent = alert.node_id;
+          title.append(nodeSpan, document.createTextNode(" · "), document.createTextNode(alert.summary || alert.alert_key));
+          const meta = document.createElement("div");
+          meta.className = "health-alert-meta mono";
+          meta.textContent = `${alert.kind} · ${formatRelativeTime(alert.first_seen_at)}`;
+          body.append(title, meta);
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "btn btn-ghost btn-sm";
+          btn.textContent = "Investigate";
+          btn.addEventListener("click", () => void investigateWebhost(alert.node_id));
+          li.append(dot, body, btn);
+          alertList.appendChild(li);
+        }
+      }
+    }
+
+    const tbody = el("health-table-body");
+    const empty = el("health-empty");
+    const tableWrap = el("health-table-wrap");
+    if (!tbody || !empty || !tableWrap) {
+      return;
+    }
+    tbody.textContent = "";
+    const webhosts = Array.isArray(data.webhosts) ? data.webhosts : [];
+    if (webhosts.length === 0) {
+      empty.hidden = false;
+      tableWrap.hidden = true;
+      return;
+    }
+    empty.hidden = true;
+    tableWrap.hidden = false;
+    for (const host of webhosts) {
+      const tr = document.createElement("tr");
+      const health = host.health || {};
+
+      const webhostTd = document.createElement("td");
+      const webhostWrap = document.createElement("div");
+      webhostWrap.className = "health-webhost-cell";
+      webhostWrap.appendChild(statusDotElement(host.status));
+      const webhostText = document.createElement("div");
+      const name = document.createElement("div");
+      name.className = "mono";
+      name.textContent = host.node_id;
+      const sub = document.createElement("div");
+      sub.className = "cell-sub";
+      sub.textContent = `${formatUptime(health.uptime_secs)} · ${host.site_count} sites`;
+      webhostText.append(name, sub);
+      webhostWrap.appendChild(webhostText);
+      webhostTd.appendChild(webhostWrap);
+      tr.appendChild(webhostTd);
+
+      const loadTd = document.createElement("td");
+      loadTd.className = "mono";
+      const load = health.load_avg || {};
+      loadTd.textContent = `${formatMetric(load.m1, 2)} / ${formatMetric(load.m5, 2)} / ${formatMetric(load.m15, 2)}`;
+      tr.appendChild(loadTd);
+
+      const memTd = document.createElement("td");
+      const memWrap = document.createElement("div");
+      memWrap.className = "metric-cell";
+      const memPct = health.ram_used_pct;
+      memWrap.appendChild(healthProgressBar(memPct));
+      const memLabel = document.createElement("div");
+      memLabel.className = "metric-label mono";
+      memLabel.textContent = `${formatMetric(memPct, 1)}%${health.ram_total_mb != null ? ` · ${Math.round(health.ram_total_mb / 1024)} GB` : ""}`;
+      memWrap.appendChild(memLabel);
+      if (health.swap_used_mb > 0) {
+        const swap = document.createElement("div");
+        swap.className = "cell-sub mono";
+        swap.textContent = `swap ${formatMetric(health.swap_used_mb, 0)} / ${formatMetric(health.swap_total_mb, 0)} MB`;
+        memWrap.appendChild(swap);
+      }
+      memTd.appendChild(memWrap);
+      tr.appendChild(memTd);
+
+      const diskTd = document.createElement("td");
+      const diskWrap = document.createElement("div");
+      diskWrap.className = "metric-cell";
+      const diskPct = health.disk_used_pct;
+      diskWrap.appendChild(healthProgressBar(diskPct));
+      const diskLabel = document.createElement("div");
+      diskLabel.className = "metric-label mono";
+      diskLabel.textContent = `${formatMetric(diskPct, 1)}%`;
+      const diskSub = document.createElement("div");
+      diskSub.className = "cell-sub mono";
+      diskSub.textContent = health.disk_total_gb != null
+        ? `${formatMetric(health.disk_used_gb, 0)} / ${formatMetric(health.disk_total_gb, 0)} GB`
+        : DASH;
+      diskWrap.append(diskLabel, diskSub);
+      diskTd.appendChild(diskWrap);
+      tr.appendChild(diskTd);
+
+      const inodeTd = document.createElement("td");
+      const inodeWrap = document.createElement("div");
+      inodeWrap.className = "metric-cell";
+      const inodePct = health.inode_used_pct;
+      inodeWrap.appendChild(healthProgressBar(inodePct, "inode"));
+      const inodeLabel = document.createElement("div");
+      inodeLabel.className = "metric-label mono";
+      inodeLabel.textContent = `${formatMetric(inodePct, 1)}%`;
+      inodeWrap.appendChild(inodeLabel);
+      inodeTd.appendChild(inodeWrap);
+      tr.appendChild(inodeTd);
+
+      const servicesTd = document.createElement("td");
+      const servicesWrap = document.createElement("div");
+      servicesWrap.className = "health-services";
+      const states = Array.isArray(health.service_states) ? health.service_states : [];
+      if (states.length === 0) {
+        const none = document.createElement("span");
+        none.className = "pill mono";
+        none.textContent = "no services";
+        servicesWrap.appendChild(none);
+      } else {
+        for (const svc of states) {
+          const chip = document.createElement("span");
+          const stateClass = svc.state === "active"
+            ? "svc-active"
+            : svc.state === "inactive" || svc.state === "failed"
+              ? "svc-down"
+              : "svc-unknown";
+          chip.className = `pill mono ${stateClass}`;
+          chip.textContent = svc.name;
+          chip.title = `${svc.name}: ${svc.state}${svc.detail ? ` (${svc.detail})` : ""}`;
+          servicesWrap.appendChild(chip);
+        }
+      }
+      servicesTd.appendChild(servicesWrap);
+      tr.appendChild(servicesTd);
+
+      const seenTd = document.createElement("td");
+      seenTd.className = "mono";
+      const seenAt = health.last_heartbeat_at || null;
+      seenTd.textContent = formatRelativeTime(seenAt);
+      if (seenAt) {
+        seenTd.title = formatLocalTimestamp(seenAt);
+      }
+      tr.appendChild(seenTd);
+
+      const actionTd = document.createElement("td");
+      const inspectBtn = document.createElement("button");
+      inspectBtn.type = "button";
+      inspectBtn.className = "btn btn-ghost btn-sm";
+      inspectBtn.textContent = "Inspect";
+      inspectBtn.addEventListener("click", () => void investigateWebhost(host.node_id));
+      actionTd.appendChild(inspectBtn);
+      tr.appendChild(actionTd);
+
+      tbody.appendChild(tr);
+    }
+  }
+
+  async function loadHealth() {
+    if (!state.authenticated) {
+      return;
+    }
+    try {
+      const data = await apiCall("/api/admin/health");
+      state.healthData = data;
+      renderHealth();
+    } catch (err) {
+      if (err instanceof Error && err.message === "unauthorized_admin") {
+        throw err;
+      }
+      setError(err instanceof Error ? err.message : "Failed to load health");
+    }
+  }
+
+  function stopHealthPolling() {
+    if (state.healthPollTimer !== null) {
+      clearInterval(state.healthPollTimer);
+      state.healthPollTimer = null;
+    }
+  }
+
+  function startHealthPolling() {
+    stopHealthPolling();
+    if (!state.authenticated) {
+      return;
+    }
+    state.healthPollTimer = setInterval(() => {
+      if (!state.authenticated || document.hidden) {
+        return;
+      }
+      void loadHealth();
+    }, 30000);
+  }
+
   // ---------- Auth / session ----------
   function setLoginBusy(busy) {
     const button = el("btn-login-submit");
@@ -1594,6 +1925,8 @@
   async function enterApp() {
     await loadJobs();
     await loadAssets();
+    await loadHealth();
+    startHealthPolling();
     if (state.activeTab === "assets") {
       await loadAssets();
       await loadDiff();
@@ -1765,9 +2098,17 @@
     }
     el("btn-refresh-reports").addEventListener("click", () => void loadReports());
 
-    for (const tab of ["inbox", "chat", "laptri", "assets"]) {
+    for (const tab of ["health", "inbox", "chat", "laptri", "assets"]) {
       el(`tab-${tab}`).addEventListener("click", () => switchTab(tab));
     }
+    if (el("btn-health-refresh")) {
+      el("btn-health-refresh").addEventListener("click", () => void loadHealth());
+    }
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden && state.authenticated) {
+        void loadHealth();
+      }
+    });
 
     el("btn-export-menu").addEventListener("click", (ev) => {
       ev.stopPropagation();

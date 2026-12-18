@@ -477,6 +477,188 @@ async function seedPreview(repository: InMemoryAgentRepository, signer: Ed25519B
     await repository.upsertAssetProfile(node.nodeId, node.profile, now);
   }
 
+  // Phase 8 preview health state: webhost-01 ONLINE, webhost-02 DEGRADED, webhost-03 OFFLINE.
+  const healthSeed: {
+    nodeId: string;
+    status: "online" | "degraded" | "offline";
+    lastHeartbeatAt: Date;
+    uptimeSecs: number;
+    load1m: number;
+    load5m: number;
+    load15m: number;
+    cpuUsagePct: number | null;
+    ramTotalMb: number;
+    ramAvailableMb: number;
+    ramUsedPct: number;
+    swapTotalMb: number;
+    swapUsedMb: number;
+    diskTotalGb: number;
+    diskUsedGb: number;
+    diskUsedPct: number;
+    inodeTotal: number;
+    inodeUsed: number;
+    inodeUsedPct: number;
+    services: { name: string; state: "active" | "inactive" | "failed" | "unknown"; detail?: string }[];
+  }[] = [
+    {
+      nodeId: "webhost-01",
+      status: "online",
+      lastHeartbeatAt: new Date(now.getTime() - 12_000),
+      uptimeSecs: 864_000,
+      load1m: 0.42,
+      load5m: 0.38,
+      load15m: 0.35,
+      cpuUsagePct: 18.4,
+      ramTotalMb: 16384,
+      ramAvailableMb: 9216,
+      ramUsedPct: 43.8,
+      swapTotalMb: 4096,
+      swapUsedMb: 128,
+      diskTotalGb: 960,
+      diskUsedGb: 412,
+      diskUsedPct: 42.9,
+      inodeTotal: 1_280_000,
+      inodeUsed: 310_400,
+      inodeUsedPct: 24.3,
+      services: [
+        { name: "lsws", state: "active" },
+        { name: "lsphp83", state: "active" },
+        { name: "lsphp74", state: "active" },
+        { name: "mariadb", state: "active" },
+      ],
+    },
+    {
+      nodeId: "webhost-02",
+      status: "degraded",
+      lastHeartbeatAt: new Date(now.getTime() - 15_000),
+      uptimeSecs: 432_000,
+      load1m: 2.74,
+      load5m: 2.18,
+      load15m: 1.92,
+      cpuUsagePct: 61.2,
+      ramTotalMb: 32768,
+      ramAvailableMb: 12288,
+      ramUsedPct: 62.5,
+      swapTotalMb: 8192,
+      swapUsedMb: 512,
+      diskTotalGb: 1920,
+      diskUsedGb: 1126,
+      diskUsedPct: 58.6,
+      inodeTotal: 2_400_000,
+      inodeUsed: 2_184_000,
+      inodeUsedPct: 91.0,
+      services: [
+        { name: "nginx", state: "active" },
+        { name: "php-fpm 8.2", state: "active" },
+        { name: "mysql", state: "inactive", detail: "Installed; no running process observed in /proc" },
+      ],
+    },
+    {
+      nodeId: "webhost-03",
+      status: "offline",
+      lastHeartbeatAt: new Date(now.getTime() - 360_000),
+      uptimeSecs: 129_600,
+      load1m: 0.0,
+      load5m: 0.0,
+      load15m: 0.0,
+      cpuUsagePct: null,
+      ramTotalMb: 8192,
+      ramAvailableMb: 5120,
+      ramUsedPct: 37.5,
+      swapTotalMb: 2048,
+      swapUsedMb: 0,
+      diskTotalGb: 480,
+      diskUsedGb: 196,
+      diskUsedPct: 40.8,
+      inodeTotal: 640_000,
+      inodeUsed: 102_400,
+      inodeUsedPct: 16.0,
+      services: [
+        { name: "lsws", state: "unknown", detail: "No fresh heartbeat (webhost offline)" },
+        { name: "lsphp83", state: "unknown", detail: "No fresh heartbeat (webhost offline)" },
+      ],
+    },
+  ];
+
+  for (const seed of healthSeed) {
+    const existing = repository.nodes.get(seed.nodeId);
+    repository.nodes.set(seed.nodeId, {
+      id: seed.nodeId,
+      hostname: existing?.hostname ?? seed.nodeId,
+      agentVersion: existing?.agentVersion ?? "0.2.0",
+      osDistro: existing?.osDistro ?? "ubuntu",
+      osVersion: existing?.osVersion ?? "24.04",
+      kernelVersion: existing?.kernelVersion ?? "6.8.0",
+      arch: existing?.arch ?? "x86_64",
+      uptimeSeconds: BigInt(seed.uptimeSecs),
+      loadAvg1m: seed.load1m,
+      memTotalBytes: BigInt(seed.ramTotalMb * 1024 * 1024),
+      memAvailableBytes: BigInt(seed.ramAvailableMb * 1024 * 1024),
+      certFingerprintSha256: `PREVIEW-${seed.nodeId}`,
+      lastSeenAt: seed.lastHeartbeatAt,
+    });
+    await repository.upsertNodeHealthState(
+      seed.nodeId,
+      {
+        status: seed.status,
+        lastHeartbeatAt: seed.lastHeartbeatAt,
+        uptimeSecs: BigInt(seed.uptimeSecs),
+        load1m: seed.load1m,
+        load5m: seed.load5m,
+        load15m: seed.load15m,
+        cpuUsagePct: seed.cpuUsagePct,
+        ramTotalMb: seed.ramTotalMb,
+        ramAvailableMb: seed.ramAvailableMb,
+        ramUsedPct: seed.ramUsedPct,
+        swapTotalMb: seed.swapTotalMb,
+        swapUsedMb: seed.swapUsedMb,
+        diskTotalGb: seed.diskTotalGb,
+        diskUsedGb: seed.diskUsedGb,
+        diskUsedPct: seed.diskUsedPct,
+        inodeTotal: BigInt(seed.inodeTotal),
+        inodeUsed: BigInt(seed.inodeUsed),
+        inodeUsedPct: seed.inodeUsedPct,
+        serviceStatesJson: seed.services,
+        lastTriggersJson: [],
+      },
+      seed.lastHeartbeatAt,
+    );
+  }
+
+  // Seed open health alerts matching the preview states.
+  await repository.upsertHealthAlert(
+    {
+      nodeId: "webhost-02",
+      alertKey: "inode_high",
+      kind: "inode_high",
+      severity: "warning",
+      summary: "Root inode usage high (91.0%)",
+      detail: "Inode usage 91.0% >= 85% on this webhost.",
+    },
+    new Date(now.getTime() - 120_000),
+  );
+  await repository.upsertHealthAlert(
+    {
+      nodeId: "webhost-02",
+      alertKey: "service_down:mysql",
+      kind: "service_down",
+      severity: "warning",
+      summary: "Service mysql is inactive on this webhost",
+      detail: "Global service mysql reported inactive on this webhost (affects all 8 hosted sites).",
+    },
+    new Date(now.getTime() - 120_000),
+  );
+  await repository.upsertHealthAlert(
+    {
+      nodeId: "webhost-03",
+      alertKey: "node_offline",
+      kind: "node_offline",
+      severity: "critical",
+      summary: "Webhost webhost-03 is offline",
+      detail: "No heartbeat since 6 minutes ago (threshold 180s).",
+    },
+    new Date(now.getTime() - 300_000),
+  );
   const primary = nodes[0]!;
   const secondary = nodes[1]!;
   const primaryTelemetry = primary.telemetry;
