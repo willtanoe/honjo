@@ -11,6 +11,49 @@ export interface HeartbeatPayload {
   readonly mem_available_bytes: number;
 }
 
+export type HealthServiceStateKind = "active" | "inactive" | "failed" | "unknown";
+export type HealthTrigger =
+  | "service_down"
+  | "service_recovered"
+  | "disk_high"
+  | "inode_high"
+  | "reboot_detected";
+
+export interface HealthServiceStateItem {
+  readonly name: string;
+  readonly state: HealthServiceStateKind;
+  readonly detail?: string;
+}
+
+export interface HealthLoadAvg {
+  readonly m1: number | null;
+  readonly m5: number | null;
+  readonly m15: number | null;
+}
+
+export interface HealthHeartbeatPayload {
+  readonly schema_version?: "1.0.0";
+  readonly node_id: string;
+  readonly agent_version: string;
+  readonly timestamp: string;
+  readonly uptime_secs: number | null;
+  readonly load_avg: HealthLoadAvg;
+  readonly cpu_usage_pct: number | null;
+  readonly ram_total_mb: number | null;
+  readonly ram_available_mb: number | null;
+  readonly ram_used_pct: number | null;
+  readonly swap_total_mb: number | null;
+  readonly swap_used_mb: number | null;
+  readonly disk_total_gb: number | null;
+  readonly disk_used_gb: number | null;
+  readonly disk_used_pct: number | null;
+  readonly inode_total: number | null;
+  readonly inode_used: number | null;
+  readonly inode_used_pct: number | null;
+  readonly service_states: readonly HealthServiceStateItem[];
+  readonly triggers?: readonly HealthTrigger[];
+}
+
 export interface OsInfo {
   readonly distro: string;
   readonly version: string;

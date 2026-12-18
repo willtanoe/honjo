@@ -6,6 +6,7 @@ import type {
   DiagnosticTask,
   ExecutionBundle,
   ExecutionResult,
+  HealthHeartbeatPayload,
   HeartbeatPayload,
   LlmTriageOutput,
   LaptriNarrative,
@@ -42,6 +43,10 @@ const CONTRACTS_DIR = resolve(MODULE_DIR, "../../../contracts/json-schema");
 
 export const TELEMETRY_RAW_SCHEMA = JSON.parse(
   readFileSync(resolve(CONTRACTS_DIR, "telemetry.schema.json"), "utf8"),
+) as JsonSchemaNode;
+
+export const HEARTBEAT_RAW_SCHEMA = JSON.parse(
+  readFileSync(resolve(CONTRACTS_DIR, "heartbeat.schema.json"), "utf8"),
 ) as JsonSchemaNode;
 
 export const JOB_BUNDLE_RAW_SCHEMA = JSON.parse(
@@ -200,6 +205,17 @@ function validateNode(
       }
     }
   }
+}
+
+export function validateHeartbeat(
+  input: unknown,
+): ValidationResult<HealthHeartbeatPayload> {
+  const errors: string[] = [];
+  validateNode(HEARTBEAT_RAW_SCHEMA, HEARTBEAT_RAW_SCHEMA, input, "$", errors);
+  if (errors.length > 0) {
+    return { ok: false, errors };
+  }
+  return { ok: true, data: input as HealthHeartbeatPayload };
 }
 
 export function validateHeartbeatPayload(

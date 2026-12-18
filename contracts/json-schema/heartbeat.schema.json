@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://honjo.local/schemas/heartbeat.schema.json",
+  "title": "HealthHeartbeatPayload",
+  "description": "Fast Tier-1 webhost health heartbeat sent to POST /api/agent/heartbeat over mTLS. node_id must match the verified client certificate CN/SAN.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "node_id",
+    "agent_version",
+    "timestamp",
+    "uptime_secs",
+    "load_avg",
+    "cpu_usage_pct",
+    "ram_total_mb",
+    "ram_available_mb",
+    "ram_used_pct",
+    "swap_total_mb",
+    "swap_used_mb",
+    "disk_total_gb",
+    "disk_used_gb",
+    "disk_used_pct",
+    "inode_total",
+    "inode_used",
+    "inode_used_pct",
+    "service_states"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0.0"
+    },
+    "node_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "agent_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "uptime_secs": {
+      "type": ["integer", "null"],
+      "minimum": 0
+    },
+    "load_avg": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["m1", "m5", "m15"],
+      "properties": {
+        "m1": { "type": ["number", "null"], "minimum": 0 },
+        "m5": { "type": ["number", "null"], "minimum": 0 },
+        "m15": { "type": ["number", "null"], "minimum": 0 }
+      }
+    },
+    "cpu_usage_pct": {
+      "type": ["number", "null"],
+      "minimum": 0,
+      "maximum": 100
+    },
+    "ram_total_mb": { "type": ["number", "null"], "minimum": 0 },
+    "ram_available_mb": { "type": ["number", "null"], "minimum": 0 },
+    "ram_used_pct": { "type": ["number", "null"], "minimum": 0, "maximum": 100 },
+    "swap_total_mb": { "type": ["number", "null"], "minimum": 0 },
+    "swap_used_mb": { "type": ["number", "null"], "minimum": 0 },
+    "disk_total_gb": { "type": ["number", "null"], "minimum": 0 },
+    "disk_used_gb": { "type": ["number", "null"], "minimum": 0 },
+    "disk_used_pct": { "type": ["number", "null"], "minimum": 0, "maximum": 100 },
+    "inode_total": { "type": ["integer", "null"], "minimum": 0 },
+    "inode_used": { "type": ["integer", "null"], "minimum": 0 },
+    "inode_used_pct": { "type": ["number", "null"], "minimum": 0, "maximum": 100 },
+    "service_states": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "state"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "state": {
+            "type": "string",
+            "enum": ["active", "inactive", "failed", "unknown"]
+          },
+          "detail": { "type": "string", "maxLength": 256 }
+        }
+      }
+    },
+    "triggers": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "string",
+        "enum": [
+          "service_down",
+          "service_recovered",
+          "disk_high",
+          "inode_high",
+          "reboot_detected"
+        ]
+      }
+    }
+  }
+}

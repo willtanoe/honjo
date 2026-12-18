@@ -17,6 +17,55 @@ pub struct HeartbeatPayload {
     pub mem_available_bytes: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HealthLoadAvg {
+    pub m1: Option<f64>,
+    pub m5: Option<f64>,
+    pub m15: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HealthServiceStateKind {
+    Active,
+    Inactive,
+    Failed,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HealthServiceState {
+    pub name: String,
+    pub state: HealthServiceStateKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HealthHeartbeatPayload {
+    pub schema_version: String,
+    pub node_id: String,
+    pub agent_version: String,
+    pub timestamp: String,
+    pub uptime_secs: Option<u64>,
+    pub load_avg: HealthLoadAvg,
+    pub cpu_usage_pct: Option<f64>,
+    pub ram_total_mb: Option<f64>,
+    pub ram_available_mb: Option<f64>,
+    pub ram_used_pct: Option<f64>,
+    pub swap_total_mb: Option<f64>,
+    pub swap_used_mb: Option<f64>,
+    pub disk_total_gb: Option<f64>,
+    pub disk_used_gb: Option<f64>,
+    pub disk_used_pct: Option<f64>,
+    pub inode_total: Option<u64>,
+    pub inode_used: Option<u64>,
+    pub inode_used_pct: Option<f64>,
+    pub service_states: Vec<HealthServiceState>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub triggers: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OsInfo {
     pub distro: String,
