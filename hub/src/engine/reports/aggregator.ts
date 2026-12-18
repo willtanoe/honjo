@@ -27,6 +27,7 @@ export interface AssetReportRow {
   readonly ip: string;
   readonly os: string;
   readonly services_count: number;
+  readonly php_runtimes: string;
   readonly domains_count: number;
   readonly sync_status: "SYNCED" | "DRIFT" | "NEW" | "ORPHAN" | "NO_BASELINE";
 }
@@ -139,6 +140,7 @@ function assetRow(
     ip: hardware?.ip_addresses[0] ?? "",
     os: asset.node.osDistro ?? "",
     services_count: asset.latestTelemetry?.activeServicesJson.length ?? 0,
+    php_runtimes: (hardware?.php_runtimes ?? []).join(", "),
     domains_count: asset.domains.length,
     sync_status: syncStatus,
   };

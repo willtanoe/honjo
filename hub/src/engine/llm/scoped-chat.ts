@@ -78,6 +78,73 @@ export async function startScopedChatSession(
   return session;
 }
 
+// Webhost-first chat session: node_id is the primary scope lock (one webhost hosting many sites).
+// A focus_domain is optional; when omitted the session is webhost-wide.
+export async function startWebhostChatSession(
+  repository: HubRepository,
+  nodeId: string,
+  focusDomain: string | null,
+  adminActor: string,
+  now: Date = new Date(),
+): Promise<ChatSessionRecord> {
+  const trimmedNode = nodeId.trim();
+  const asset = await repository.getAssetNode(trimmedNode);
+  if (!asset) {
+    throw new Error(`Webhost '${trimmedNode}' was not found in node inventory`);
+  }
+
+  const requestedDomain = (focusDomain ?? "").trim();
+  let domain: string | null = null;
+  let scopedDocroot: string | null = null;
+  let vhostConfigPath: string | null = null;
+  if (requestedDomain.length > 0) {
+    const match = asset.domains.find(
+      (item) => item.domain.toLowerCase() === requestedDomain.toLowerCase(),
+    );
+    if (!match) {
+      throw new Error(
+        `Domain '${requestedDomain}' is not hosted on webhost '${asset.node.id}'`,
+      );
+    }
+    domain = match.domain;
+    scopedDocroot = match.docroot;
+    vhostConfigPath = match.vhostConfigPath;
+  }
+
+  const session = await repository.createChatSession(
+    {
+      domain,
+      nodeId: asset.node.id,
+      scopedDocroot,
+      vhostConfigPath,
+      createdBy: adminActor,
+    },
+    now,
+  );
+
+  const phpRuntimes =
+    asset.latestTelemetry?.hardwareInfoJson?.php_runtimes ?? [];
+  await repository.appendAuditLog(
+    {
+      actorType: "admin",
+      actorId: adminActor,
+      action: "admin.chat.session_start",
+      nodeId: asset.node.id,
+      metadataJson: {
+        session_id: session.id,
+        node_id: asset.node.id,
+        focus_domain: domain,
+        webhost_wide: domain === null,
+        site_count: asset.domains.length,
+        php_runtimes: phpRuntimes,
+      },
+    },
+    now,
+  );
+
+  return session;
+}
+
 // General chat session without a locked server scope. Supports general Q&A and Laptri reports,
 // but never diagnostic tools or execution plans because there is no scoped docroot.
 export async function startGeneralChatSession(
@@ -140,12 +207,32 @@ export async function executeScopedChatTurn(
     now,
   );
 
-  const isGeneralSession = session.domain.length === 0 || session.nodeId.length === 0;
+  const hasNodeScope = session.nodeId.length > 0;
+  const hasFocusDomain = session.domain.length > 0;
+  const isGeneralSession = !hasNodeScope;
+  const isWebhostWideSession = hasNodeScope && !hasFocusDomain;
+  const chatMode = isGeneralSession
+    ? "general"
+    : isWebhostWideSession
+      ? "webhost"
+      : "domain";
+  const asset = hasNodeScope
+    ? await repository.getAssetNode(session.nodeId)
+    : null;
+  const siteCount = asset?.domains.length ?? 0;
+  const globalPhpRuntimes =
+    asset?.latestTelemetry?.hardwareInfoJson?.php_runtimes ?? [];
+
   const llmOut = await llmClient.runScopedChatTurn({
-    domain: isGeneralSession ? null : session.domain,
-    nodeId: isGeneralSession ? null : session.nodeId,
-    scopedDocroot: isGeneralSession ? null : session.scopedDocroot,
-    vhostConfigPath: isGeneralSession ? null : session.vhostConfigPath,
+    domain: hasFocusDomain ? session.domain : null,
+    nodeId: hasNodeScope ? session.nodeId : null,
+    scopedDocroot: hasFocusDomain ? session.scopedDocroot : null,
+    vhostConfigPath: hasFocusDomain ? session.vhostConfigPath : null,
+    mode: chatMode,
+    focusDomain: hasFocusDomain ? session.domain : null,
+    siteCount,
+    phpRuntimes: globalPhpRuntimes,
+    webhostHostname: asset?.node.hostname ?? null,
     history: session.messages.map((m) => ({
       role: m.role,
       content: m.content,
@@ -189,11 +276,27 @@ export async function executeScopedChatTurn(
   }
 
   for (const call of isGeneralSession ? [] : llmOut.diagnostic_calls) {
-    const scopeCheck = validateScopedDiagnosticCall(call.tool, call.args, {
-      domain: session.domain,
-      docroot: session.scopedDocroot,
-      vhostConfigPath: session.vhostConfigPath,
-    });
+    if (isWebhostWideSession && call.tool !== "check_persistence") {
+      rejectedDiagnostics.push(
+        `${call.tool}: webhost-wide scope requires a focus_domain for this tool; only check_persistence is permitted`,
+      );
+      continue;
+    }
+
+    // Webhost-wide mode permits only host-level check_persistence. The synthetic scope values
+    // satisfy the DiagnosticTask contract; the Agent ignores docroot/vhost for check_persistence.
+    const scope = isWebhostWideSession
+      ? {
+          domain: session.nodeId,
+          docroot: "/",
+          vhostConfigPath: "/etc/hosts",
+        }
+      : {
+          domain: session.domain,
+          docroot: session.scopedDocroot,
+          vhostConfigPath: session.vhostConfigPath,
+        };
+    const scopeCheck = validateScopedDiagnosticCall(call.tool, call.args, scope);
     if (!scopeCheck.ok) {
       rejectedDiagnostics.push(`${call.tool}: ${scopeCheck.reason}`);
       continue;
@@ -203,9 +306,9 @@ export async function executeScopedChatTurn(
       schema_version: "1.0.0",
       job_id: randomUUID(),
       job_kind: "diagnostic",
-      domain: session.domain,
-      scoped_docroot: session.scopedDocroot,
-      vhost_config_path: session.vhostConfigPath,
+      domain: scope.domain,
+      scoped_docroot: scope.docroot,
+      vhost_config_path: scope.vhostConfigPath,
       tool: call.tool,
       args: scopeCheck.normalizedArgs,
       issued_at: issuedAt,
@@ -252,12 +355,19 @@ export async function executeScopedChatTurn(
   }
 
   if (!isGeneralSession && llmOut.proposed_plan !== null) {
-    const domainDocroots = new Map<string, string>([
-      [session.domain.toLowerCase(), session.scopedDocroot],
-    ]);
+    const domainDocroots = new Map<string, string>();
+    if (hasFocusDomain) {
+      domainDocroots.set(session.domain.toLowerCase(), session.scopedDocroot);
+    } else {
+      for (const hosted of asset?.domains ?? []) {
+        domainDocroots.set(hosted.domain.toLowerCase(), hosted.docroot);
+      }
+    }
     const policy = evaluateProposedPlan(llmOut.proposed_plan, {
       domainDocroots,
     });
+    const planDomain =
+      (hasFocusDomain ? session.domain : llmOut.proposed_plan.domain) ?? null;
 
     let digestOutcome: PreconditionDigestOutcome | null = null;
     if (policy.allowed) {
@@ -272,7 +382,7 @@ export async function executeScopedChatTurn(
       } else {
         digestOutcome = computePreconditionDigestForPlan(
           policy.actionType,
-          session.domain,
+          planDomain,
           policy.normalizedParams,
           {
             schema_version: "1.0.0",
@@ -298,22 +408,30 @@ export async function executeScopedChatTurn(
           : null;
 
     if (policy.allowed && digestOutcome && digestOutcome.ok) {
+      const isGlobalAction =
+        policy.actionType === "reload_svc" || policy.actionType === "patch_pkg";
+      const blastRadiusNote = isGlobalAction
+        ? `Global ${policy.actionType} on webhost ${session.nodeId} affects all ${siteCount} sites (global PHP runtimes: ${globalPhpRuntimes.join(", ") || "none reported"}).`
+        : planDomain
+          ? `Targeted to site ${planDomain} on webhost ${session.nodeId} (${siteCount} sites total).`
+          : `Webhost-wide scope on ${session.nodeId} (${siteCount} sites total).`;
       const created = await repository.createPendingAccJob(
         {
           nodeId: session.nodeId,
-          domain: session.domain,
+          domain: planDomain,
           source: "llm_triage",
           summary: llmOut.proposed_plan.rationale,
           severity: "high",
           confidence: 0.85,
           compatibilityVerdict:
             policy.actionType === "reload_svc" ? "RESTART_REQUIRED" : "PASSED",
-          compatibilityNotes: `Proposed during scoped investigation by ${adminActor}; requires human ACC & Ed25519 signature.`,
+          compatibilityNotes: `Proposed during ${chatMode} investigation by ${adminActor}; requires human ACC & Ed25519 signature. ${blastRadiusNote}`,
           evidence: [
             {
               source: "scoped_chat",
               path:
-                policy.normalizedParams.target_path ?? session.scopedDocroot,
+                policy.normalizedParams.target_path ??
+                (session.scopedDocroot || session.nodeId),
               snippet: llmOut.proposed_plan.rationale,
             },
           ],
@@ -335,7 +453,10 @@ export async function executeScopedChatTurn(
           nodeId: session.nodeId,
           metadataJson: {
             session_id: session.id,
-            domain: session.domain,
+            node_id: session.nodeId,
+            focus_domain: hasFocusDomain ? session.domain : null,
+            mode: chatMode,
+            site_count: siteCount,
             reason,
           },
         },

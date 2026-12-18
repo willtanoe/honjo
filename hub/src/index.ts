@@ -139,6 +139,7 @@ export {
   MAX_DIAGNOSTIC_CALLS_PER_TURN,
   startGeneralChatSession,
   startScopedChatSession,
+  startWebhostChatSession,
 } from "./engine/llm/scoped-chat.ts";
 export {
   ALLOWED_EXECUTION_ACTIONS,

@@ -157,6 +157,8 @@ export function liveServerRaw(asset: AssetNodeRecord): Record<string, string> {
     status: asset.profile?.environment ?? "production",
     environment: asset.profile?.environment ?? "",
     notes: asset.profile?.notes ?? "",
+    php_runtimes: (hardware?.php_runtimes ?? []).join("; "),
+    domain_count: String(asset.domains.length),
   };
 }
 

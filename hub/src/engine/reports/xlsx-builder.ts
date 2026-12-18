@@ -205,7 +205,8 @@ function buildAssetRows(aggregate: LaptriAggregate): CellValue[][] {
       "IP",
       "OS",
       "Services",
-      "Domains",
+      "Global PHP",
+      "Sites",
       "iTop Sync Status",
     ],
   ];
@@ -222,6 +223,7 @@ function buildAssetRows(aggregate: LaptriAggregate): CellValue[][] {
       asset.ip,
       asset.os,
       asset.services_count,
+      asset.php_runtimes,
       asset.domains_count,
       asset.sync_status,
     ]);

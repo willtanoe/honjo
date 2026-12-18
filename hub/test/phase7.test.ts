@@ -371,6 +371,8 @@ describe("Phase 7: Laptri schema, aggregator, drafter, and xlsx builder", () => 
     const sheet2 = entries.get("xl/worksheets/sheet2.xml")?.toString("utf8") ?? "";
     const decoded2 = xmlUnescape(sheet2);
     assert.ok(decoded2.includes("Node ID"));
+    assert.ok(decoded2.includes("Global PHP"));
+    assert.ok(decoded2.includes("Sites"));
     assert.ok(decoded2.includes("'=CMD()"));
     assert.ok(decoded2.includes("'+WEB01"));
 

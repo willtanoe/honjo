@@ -5,22 +5,54 @@ import {
   MAX_DIAGNOSTIC_CALLS_PER_TURN,
   startGeneralChatSession,
   startScopedChatSession,
+  startWebhostChatSession,
 } from "../../engine/llm/scoped-chat.ts";
 import type { VerifiedAdminIdentity } from "../../security/admin-auth.ts";
 import { type AdminHttpResponse, serializeAccJob } from "./acc.ts";
 import { serializeReportArtifact } from "./reports.ts";
 
-function serializeChatSession(
+interface ChatSessionContext {
+  readonly siteCount: number;
+  readonly phpRuntimes: readonly string[];
+  readonly hostname: string | null;
+}
+
+async function loadChatSessionContext(
+  repository: HubRepository,
   session: ChatSessionRecord,
-): Record<string, unknown> {
-  const general = session.domain.length === 0 || session.nodeId.length === 0;
+): Promise<ChatSessionContext> {
+  if (session.nodeId.length === 0) {
+    return { siteCount: 0, phpRuntimes: [], hostname: null };
+  }
+  const asset = await repository.getAssetNode(session.nodeId);
+  return {
+    siteCount: asset?.domains.length ?? 0,
+    phpRuntimes: asset?.latestTelemetry?.hardwareInfoJson?.php_runtimes ?? [],
+    hostname: asset?.node.hostname ?? null,
+  };
+}
+
+async function serializeChatSession(
+  repository: HubRepository,
+  session: ChatSessionRecord,
+): Promise<Record<string, unknown>> {
+  const context = await loadChatSessionContext(repository, session);
+  const hasNode = session.nodeId.length > 0;
+  const hasFocusDomain = session.domain.length > 0;
+  const general = !hasNode;
+  const mode = general ? "general" : hasFocusDomain ? "scoped" : "webhost";
   return {
     id: session.id,
-    mode: general ? "general" : "scoped",
-    domain: general ? null : session.domain,
-    node_id: general ? null : session.nodeId,
-    scoped_docroot: general ? null : session.scopedDocroot,
-    vhost_config_path: general ? null : session.vhostConfigPath,
+    mode,
+    scope: general ? "general" : hasFocusDomain ? "domain" : "webhost",
+    domain: hasFocusDomain ? session.domain : null,
+    focus_domain: hasFocusDomain ? session.domain : null,
+    node_id: hasNode ? session.nodeId : null,
+    webhost_hostname: context.hostname,
+    scoped_docroot: hasFocusDomain ? session.scopedDocroot : null,
+    vhost_config_path: hasFocusDomain ? session.vhostConfigPath : null,
+    site_count: context.siteCount,
+    php_runtimes: [...context.phpRuntimes],
     max_calls_per_turn: MAX_DIAGNOSTIC_CALLS_PER_TURN,
     created_by: session.createdBy,
     created_at: session.createdAt.toISOString(),
@@ -46,14 +78,52 @@ export async function handleCreateChatSession(
     typeof rawBody === "object" && rawBody !== null
       ? (rawBody as Record<string, unknown>)
       : {};
-  const domain =
-    typeof bodyObj["domain"] === "string" ? bodyObj["domain"].trim() : "";
+  const rawNodeId =
+    typeof bodyObj["node_id"] === "string"
+      ? bodyObj["node_id"]
+      : typeof bodyObj["nodeId"] === "string"
+        ? bodyObj["nodeId"]
+        : "";
+  const nodeId = rawNodeId.trim();
+  const rawDomain =
+    typeof bodyObj["domain"] === "string"
+      ? bodyObj["domain"]
+      : typeof bodyObj["focus_domain"] === "string"
+        ? bodyObj["focus_domain"]
+        : "";
+  const domain = rawDomain.trim();
 
-  if (!domain) {
+  if (nodeId.length > 0) {
+    try {
+      const session = await startWebhostChatSession(
+        repository,
+        nodeId,
+        domain.length > 0 ? domain : null,
+        admin.adminId,
+      );
+      return {
+        statusCode: 201,
+        body: { session: await serializeChatSession(repository, session) },
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Unknown webhost";
+      return {
+        statusCode: 404,
+        body: {
+          error: message.startsWith("Domain")
+            ? "domain_not_in_inventory"
+            : "webhost_not_in_inventory",
+          message,
+        },
+      };
+    }
+  }
+
+  if (domain.length === 0) {
     const session = await startGeneralChatSession(repository, admin.adminId);
     return {
       statusCode: 201,
-      body: { session: serializeChatSession(session) },
+      body: { session: await serializeChatSession(repository, session) },
     };
   }
 
@@ -65,7 +135,7 @@ export async function handleCreateChatSession(
     );
     return {
       statusCode: 201,
-      body: { session: serializeChatSession(session) },
+      body: { session: await serializeChatSession(repository, session) },
     };
   } catch (err) {
     return {
@@ -88,7 +158,7 @@ export async function handleGetChatSession(
   }
   return {
     statusCode: 200,
-    body: { session: serializeChatSession(session) },
+    body: { session: await serializeChatSession(repository, session) },
   };
 }
 
@@ -122,7 +192,7 @@ export async function handlePostChatMessage(
     return {
       statusCode: 200,
       body: {
-        session: serializeChatSession(turn.session),
+        session: await serializeChatSession(repository, turn.session),
         reply: turn.reply,
         queued_diagnostics: turn.queuedDiagnostics,
         rejected_diagnostics: turn.rejectedDiagnostics,

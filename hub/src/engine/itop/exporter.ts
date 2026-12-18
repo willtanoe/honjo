@@ -25,6 +25,8 @@ const SERVERS_HEADERS = [
   "status",
   "environment",
   "notes",
+  "php_runtimes",
+  "domain_count",
 ] as const;
 
 const SERVICES_HEADERS = [
@@ -106,6 +108,8 @@ export function buildServersCsv(assets: readonly AssetNodeRecord[]): string {
       status(asset),
       asset.profile?.environment ?? "",
       asset.profile?.notes ?? "",
+      (hardware?.php_runtimes ?? []).join("; "),
+      String(asset.domains.length),
     ] as const;
   });
   return serializeCsv(SERVERS_HEADERS, rows);
@@ -178,6 +182,8 @@ const TECHNICAL_HEADERS: Record<ItopExportType, ReadonlySet<string>> = {
     "cpu",
     "ram",
     "managementip",
+    "php_runtimes",
+    "domain_count",
   ]),
   services: new Set(["name", "service_type"]),
   domains: new Set([
@@ -232,6 +238,8 @@ export function serializeAssetForApi(asset: AssetNodeRecord): Record<string, unk
     agent_version: asset.node.agentVersion,
     last_seen_at: asset.node.lastSeenAt.toISOString(),
     hardware: asset.latestTelemetry?.hardwareInfoJson ?? null,
+    php_runtimes: asset.latestTelemetry?.hardwareInfoJson?.php_runtimes ?? [],
+    domain_count: asset.domains.length,
     active_services: asset.latestTelemetry?.activeServicesJson ?? [],
     domains: asset.domains.map((domain) => ({
       domain: domain.domain,
