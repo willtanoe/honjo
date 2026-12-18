@@ -513,7 +513,7 @@ async function seedPreview(repository: InMemoryAgentRepository, signer: Ed25519B
       confidence: 0.96,
       compatibilityVerdict: "PASSED",
       compatibilityNotes:
-        "Isolated PHP file in uploads on tenant-a (1 of 14 sites on webhost-01). Quarantine is file-scoped; no LSWS/PHP restart is required, so blast radius stays limited to tenant-a.",
+        "Partial remediation only: file quarantine removes the PHP dropper on tenant-a, but evidence also shows OS-level cron persistence ([persistence] crontab for www-data) that can re-download or re-execute across sites on webhost-01. Treat this as a webhost-wide persistence incident affecting all 14 hosted sites, not tenant-a-only.",
       evidence: [
         {
           source: "webroot_deltas",
