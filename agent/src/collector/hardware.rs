@@ -17,6 +17,7 @@ pub fn collect_hardware_info(root: &Path, warnings: &mut Vec<CollectorWarning>) 
     let cpu_cores = read_cpu_cores(root, warnings);
     let ram_total_mb = read_ram_total_mb(root, warnings);
     let ip_addresses = collect_ip_addresses(root, warnings);
+    let php_runtimes = collect_php_runtimes(root);
 
     HardwareInfo {
         brand,
@@ -25,6 +26,9 @@ pub fn collect_hardware_info(root: &Path, warnings: &mut Vec<CollectorWarning>) 
         cpu_cores,
         ram_total_mb,
         ip_addresses,
+        php_runtimes: Some(php_runtimes),
+        disk_total_gb: None,
+        disk_used_gb: None,
     }
 }
 
@@ -191,6 +195,216 @@ fn is_link_local_v6(ip: Ipv6Addr) -> bool {
     (ip.segments()[0] & 0xffc0) == 0xfe80
 }
 
+fn normalize_php_version(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let digits: String = trimmed
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    if digits.is_empty() || digits.chars().all(|c| c == '.') {
+        return None;
+    }
+    if digits.contains('.') {
+        return Some(digits);
+    }
+    match digits.len() {
+        1 => Some(digits),
+        2 => Some(format!("{}.{}", &digits[0..1], &digits[1..2])),
+        _ => Some(format!("{}.{}", &digits[0..1], &digits[1..])),
+    }
+}
+
+fn first_version_in(text: &str) -> Option<String> {
+    let mut run = String::new();
+    for ch in text.chars() {
+        if ch.is_ascii_digit() || (ch == '.' && !run.is_empty()) {
+            run.push(ch);
+        } else if !run.is_empty() {
+            let candidate = run.trim_matches('.');
+            if let Some(version) = normalize_php_version(candidate) {
+                return Some(version);
+            }
+            run.clear();
+        }
+    }
+    let candidate = run.trim_matches('.');
+    normalize_php_version(candidate)
+}
+
+fn normalize_php_runtime_name(raw: &str) -> Option<String> {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return None;
+    }
+    let cleaned = lower
+        .strip_suffix(".service")
+        .or_else(|| lower.strip_suffix(".sock"))
+        .unwrap_or(&lower);
+
+    if let Some(suffix) = cleaned.strip_prefix("lsphp") {
+        let digits: String = suffix
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == '.')
+            .collect();
+        return Some(if digits.is_empty() {
+            String::from("lsphp")
+        } else {
+            format!("lsphp{digits}")
+        });
+    }
+
+    let is_fpm = cleaned.contains("php-fpm")
+        || cleaned.contains("phpfpm")
+        || (cleaned.contains("php") && cleaned.contains("fpm"));
+    if is_fpm {
+        return Some(match first_version_in(cleaned) {
+            Some(version) => format!("php-fpm {version}"),
+            None => String::from("php-fpm"),
+        });
+    }
+
+    if let Some(rest) = cleaned.strip_prefix("php") {
+        let version = normalize_php_version(rest);
+        return Some(match version {
+            Some(version) => format!("php {version}"),
+            None => String::from("php"),
+        });
+    }
+
+    normalize_php_version(cleaned).map(|version| format!("php {version}"))
+}
+
+fn php_runtime_from_process_token(token: &str) -> Option<String> {
+    let lower = token.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return None;
+    }
+    let base = lower.rsplit('/').next().unwrap_or(&lower);
+    if let Some(runtime) = normalize_php_runtime_name(base) {
+        return Some(runtime);
+    }
+    if lower.contains("lsphp") {
+        for segment in lower.split('/') {
+            if segment.starts_with("lsphp") {
+                if let Some(runtime) = normalize_php_runtime_name(segment) {
+                    return Some(runtime);
+                }
+            }
+        }
+    }
+    if lower.contains("php-fpm") || lower.contains("phpfpm") {
+        return Some(match first_version_in(&lower) {
+            Some(version) => format!("php-fpm {version}"),
+            None => String::from("php-fpm"),
+        });
+    }
+    None
+}
+
+fn scan_directory_names(path: &Path, limit: usize) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(path) else {
+        return Vec::new();
+    };
+    entries
+        .take(limit)
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str().map(String::from))
+        .collect()
+}
+
+/// Detect host-global PHP runtimes from well-known directories and live procfs entries.
+/// Read-only and fail-soft: missing directories, permission errors, or malformed names are ignored.
+pub fn collect_php_runtimes(root: &Path) -> Vec<String> {
+    let mut runtimes: BTreeSet<String> = BTreeSet::new();
+
+    for name in scan_directory_names(&root.join("usr/local/lsws"), 1024) {
+        let lower = name.to_ascii_lowercase();
+        if lower.starts_with("lsphp") {
+            if let Some(runtime) = normalize_php_runtime_name(&lower) {
+                runtimes.insert(runtime);
+            }
+        }
+    }
+
+    let etc_php = root.join("etc/php");
+    for name in scan_directory_names(&etc_php, 256) {
+        if let Some(version) = normalize_php_version(&name) {
+            let has_fpm = etc_php.join(&name).join("fpm").is_dir();
+            runtimes.insert(if has_fpm {
+                format!("php-fpm {version}")
+            } else {
+                format!("php {version}")
+            });
+        }
+    }
+
+    for name in scan_directory_names(&root.join("opt/remi"), 256) {
+        let lower = name.to_ascii_lowercase();
+        if let Some(rest) = lower.strip_prefix("php") {
+            if let Some(version) = normalize_php_version(rest) {
+                runtimes.insert(format!("php {version}"));
+            }
+        }
+    }
+
+    for name in scan_directory_names(&root.join("run/php"), 256) {
+        if let Some(runtime) = php_runtime_from_process_token(&name) {
+            runtimes.insert(runtime);
+        }
+    }
+
+    let proc_dir = root.join("proc");
+    if let Ok(entries) = fs::read_dir(&proc_dir) {
+        for entry in entries.take(4096).flatten() {
+            if let Ok(comm) = fs::read_to_string(entry.path().join("comm")) {
+                if let Some(runtime) = php_runtime_from_process_token(comm.trim()) {
+                    runtimes.insert(runtime);
+                }
+            }
+            if let Ok(raw_cmdline) = fs::read(entry.path().join("cmdline")) {
+                let cmdline = String::from_utf8_lossy(&raw_cmdline).replace('\0', " ");
+                let lower_cmdline = cmdline.to_ascii_lowercase();
+                if !lower_cmdline.contains("lsphp")
+                    && !lower_cmdline.contains("php-fpm")
+                    && !lower_cmdline.contains("phpfpm")
+                {
+                    continue;
+                }
+                let mut found_versioned = false;
+                for token in cmdline.split_whitespace() {
+                    let lower = token.to_ascii_lowercase();
+                    if !lower.contains("lsphp")
+                        && !lower.contains("php-fpm")
+                        && !lower.contains("phpfpm")
+                    {
+                        continue;
+                    }
+                    if let Some(runtime) = php_runtime_from_process_token(token) {
+                        if runtime == "php-fpm" || runtime == "php" {
+                            continue;
+                        }
+                        runtimes.insert(runtime);
+                        found_versioned = true;
+                    }
+                }
+                if !found_versioned
+                    && (lower_cmdline.contains("php-fpm") || lower_cmdline.contains("phpfpm"))
+                {
+                    runtimes.insert(match first_version_in(&lower_cmdline) {
+                        Some(version) => format!("php-fpm {version}"),
+                        None => String::from("php-fpm"),
+                    });
+                }
+            }
+        }
+    }
+
+    runtimes.into_iter().collect()
+}
+
 pub fn collect_active_services(root: &Path, warnings: &mut Vec<CollectorWarning>) -> Vec<String> {
     let mut services: BTreeSet<String> = BTreeSet::new();
 
@@ -295,6 +509,7 @@ mod tests {
         assert_eq!(hw.cpu_cores, None);
         assert_eq!(hw.ram_total_mb, None);
         assert!(hw.ip_addresses.is_empty());
+        assert_eq!(hw.php_runtimes, Some(Vec::new()));
         assert!(warnings
             .iter()
             .any(|w| w.collector == CollectorSource::Hardware));
@@ -375,6 +590,7 @@ mod tests {
             hw.ip_addresses,
             vec![String::from("10.0.2.15"), String::from("2001:db8::1")]
         );
+        assert_eq!(hw.php_runtimes, Some(vec![String::from("php-fpm 8.2")]));
         assert!(warnings.is_empty(), "warnings={warnings:?}");
 
         let services = collect_active_services(&root, &mut warnings);
@@ -387,6 +603,58 @@ mod tests {
             ]
         );
         assert!(warnings.is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn detects_host_global_php_runtimes_from_dirs_and_procfs() {
+        let root = temp_root("php-runtimes");
+        fs::create_dir_all(root.join("usr/local/lsws/lsphp83")).expect("lsphp83");
+        fs::create_dir_all(root.join("usr/local/lsws/lsphp74")).expect("lsphp74");
+        fs::create_dir_all(root.join("usr/local/lsws/admin")).expect("unrelated lsws dir");
+        fs::create_dir_all(root.join("etc/php/8.2/fpm")).expect("php fpm dir");
+        fs::create_dir_all(root.join("etc/php/8.1/cli")).expect("php cli dir");
+        fs::create_dir_all(root.join("opt/remi/php82")).expect("remi php82");
+        let run_php = root.join("run/php");
+        fs::create_dir_all(&run_php).expect("run php");
+        fs::write(run_php.join("php-fpm8.4.sock"), "").expect("run sock");
+
+        let proc_dir = root.join("proc");
+        fs::create_dir_all(proc_dir.join("101")).expect("proc 101");
+        fs::write(proc_dir.join("101/comm"), "lsphp83\n").expect("comm lsphp");
+        fs::create_dir_all(proc_dir.join("202")).expect("proc 202");
+        fs::write(proc_dir.join("202/comm"), "php-fpm8.3\n").expect("comm fpm");
+        fs::create_dir_all(proc_dir.join("303")).expect("proc 303");
+        fs::write(
+            proc_dir.join("303/cmdline"),
+            "/usr/bin/php-fpm: master process (/etc/php/8.4/fpm/php-fpm.conf)\0",
+        )
+        .expect("cmdline");
+        fs::create_dir_all(proc_dir.join("404")).expect("proc 404");
+        fs::write(proc_dir.join("404/comm"), "sshd\n").expect("comm sshd");
+
+        let runtimes = collect_php_runtimes(&root);
+        assert_eq!(
+            runtimes,
+            vec![
+                String::from("lsphp74"),
+                String::from("lsphp83"),
+                String::from("php 8.1"),
+                String::from("php 8.2"),
+                String::from("php-fpm 8.2"),
+                String::from("php-fpm 8.3"),
+                String::from("php-fpm 8.4"),
+            ]
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn php_runtime_scan_is_fail_soft_on_missing_or_invalid_paths() {
+        let root = temp_root("php-runtimes-fail-soft");
+        fs::write(root.join("proc"), "not a directory").expect("proc file");
+        fs::write(root.join("run"), "not a directory").expect("run file");
+        assert!(collect_php_runtimes(&root).is_empty());
         let _ = fs::remove_dir_all(&root);
     }
 
