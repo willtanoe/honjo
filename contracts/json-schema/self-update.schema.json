@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://honjo.local/contracts/self-update.schema.json",
+  "title": "SelfUpdateManifest",
+  "description": "Ed25519-signed self-update manifest delivered to a canary Agent over mTLS. The artifact is fetched from download_path over the same mTLS channel and verified against sha256 before atomic replacement.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "node_id",
+    "version",
+    "sha256",
+    "download_path",
+    "issued_at",
+    "expires_at",
+    "signature"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0.0"
+    },
+    "node_id": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9._-]{1,128}$"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-fA-F0-9]{64}$"
+    },
+    "download_path": {
+      "type": "string",
+      "pattern": "^/api/agent/updates/[0-9]+\\.[0-9]+\\.[0-9]+/download$"
+    },
+    "issued_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "expires_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "signature": {
+      "type": "string",
+      "minLength": 64,
+      "maxLength": 256
+    }
+  }
+}

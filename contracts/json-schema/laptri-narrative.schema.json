@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://honjo.local/schemas/laptri-narrative.schema.json",
+  "title": "Honjo Laptri Narrative",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "executive_summary",
+    "key_highlights",
+    "anomaly_flags",
+    "recommendations"
+  ],
+  "properties": {
+    "executive_summary": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 4000
+    },
+    "key_highlights": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 12,
+      "items": {
+        "type": "string",
+        "minLength": 3,
+        "maxLength": 500
+      }
+    },
+    "anomaly_flags": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "type": "string",
+        "minLength": 3,
+        "maxLength": 500
+      }
+    },
+    "recommendations": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "type": "string",
+        "minLength": 3,
+        "maxLength": 500
+      }
+    }
+  }
+}

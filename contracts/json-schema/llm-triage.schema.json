@@ -1,0 +1,153 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://honjo.local/contracts/llm-triage.schema.json",
+  "title": "LlmTriageOutput",
+  "description": "Strict Structured Output schema for Honjo LLM triage. Must pass PolicyEngine validation before creating pending_acc jobs or reaching the UI.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "summary",
+    "severity",
+    "confidence",
+    "requires_acc",
+    "compatibility_verdict",
+    "compatibility_notes",
+    "evidence",
+    "proposed_plan"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0.0"
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1000
+    },
+    "severity": {
+      "type": "string",
+      "enum": ["info", "low", "medium", "high", "critical"]
+    },
+    "confidence": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "requires_acc": {
+      "type": "boolean"
+    },
+    "compatibility_verdict": {
+      "type": "string",
+      "enum": ["PASSED", "CONFLICT", "RESTART_REQUIRED"]
+    },
+    "compatibility_notes": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000
+    },
+    "evidence": {
+      "type": "array",
+      "maxItems": 25,
+      "items": {
+        "$ref": "#/$defs/EvidenceItem"
+      }
+    },
+    "proposed_plan": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": [
+        "action_type",
+        "domain",
+        "action_params",
+        "precondition_digest",
+        "rationale"
+      ],
+      "properties": {
+        "action_type": {
+          "type": "string",
+          "enum": [
+            "quarantine_file",
+            "patch_pkg",
+            "reload_svc",
+            "restore_vault"
+          ]
+        },
+        "domain": {
+          "type": ["string", "null"],
+          "maxLength": 253
+        },
+        "action_params": {
+          "$ref": "#/$defs/DraftActionParams"
+        },
+        "precondition_digest": {
+          "type": "string",
+          "pattern": "^[a-fA-F0-9]{64}$"
+        },
+        "rationale": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        }
+      }
+    }
+  },
+  "$defs": {
+    "EvidenceItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "path", "snippet"],
+      "properties": {
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "snippet": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000
+        }
+      }
+    },
+    "DraftActionParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "target_path",
+        "package_names",
+        "service_name",
+        "vault_job_id"
+      ],
+      "properties": {
+        "target_path": {
+          "type": ["string", "null"],
+          "maxLength": 4096
+        },
+        "package_names": {
+          "type": ["array", "null"],
+          "maxItems": 200,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "service_name": {
+          "type": ["string", "null"],
+          "enum": ["nginx", "lsws", "apache2", "php-fpm", null]
+        },
+        "vault_job_id": {
+          "type": ["string", "null"],
+          "maxLength": 64
+        }
+      }
+    }
+  }
+}

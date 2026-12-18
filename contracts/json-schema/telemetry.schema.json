@@ -1,0 +1,395 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://honjo.local/contracts/telemetry.schema.json",
+  "title": "TelemetryPayload",
+  "description": "Untrusted read-only telemetry snapshot submitted by Agent to POST /api/agent/telemetry over mTLS. Hub MUST extract node_id exclusively from the verified mTLS client certificate CN/SAN, never from the request body.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "collected_at",
+    "agent_version",
+    "os_info",
+    "domains",
+    "os_packages",
+    "webroot_deltas",
+    "persistence",
+    "collector_warnings"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0.0"
+    },
+    "collected_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "agent_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "os_info": {
+      "$ref": "#/$defs/OsInfo"
+    },
+    "domains": {
+      "type": "array",
+      "maxItems": 5000,
+      "items": {
+        "$ref": "#/$defs/DomainInventoryItem"
+      }
+    },
+    "os_packages": {
+      "type": "array",
+      "maxItems": 20000,
+      "items": {
+        "$ref": "#/$defs/OsPackageItem"
+      }
+    },
+    "webroot_deltas": {
+      "type": "array",
+      "maxItems": 5000,
+      "items": {
+        "$ref": "#/$defs/WebrootDeltaItem"
+      }
+    },
+    "persistence": {
+      "$ref": "#/$defs/PersistenceSnapshot"
+    },
+    "collector_warnings": {
+      "type": "array",
+      "maxItems": 1000,
+      "items": {
+        "$ref": "#/$defs/CollectorWarning"
+      }
+    },
+    "service_config_digests": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "$ref": "#/$defs/ServiceConfigDigest"
+      }
+    },
+    "hardware_info": {
+      "$ref": "#/$defs/HardwareInfo"
+    },
+    "active_services": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      }
+    }
+  },
+  "$defs": {
+    "HardwareInfo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "brand",
+        "model",
+        "serial_number",
+        "cpu_cores",
+        "ram_total_mb",
+        "ip_addresses"
+      ],
+      "properties": {
+        "brand": {
+          "type": ["string", "null"],
+          "maxLength": 128
+        },
+        "model": {
+          "type": ["string", "null"],
+          "maxLength": 128
+        },
+        "serial_number": {
+          "type": ["string", "null"],
+          "maxLength": 128
+        },
+        "cpu_cores": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "maximum": 4096
+        },
+        "ram_total_mb": {
+          "type": ["integer", "null"],
+          "minimum": 0
+        },
+        "ip_addresses": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        }
+      }
+    },
+    "ServiceConfigDigest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["service_name", "digest"],
+      "properties": {
+        "service_name": {
+          "type": "string",
+          "enum": ["nginx", "lsws", "apache2", "php-fpm"]
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^[a-fA-F0-9]{64}$"
+        }
+      }
+    },
+    "HeartbeatPayload": {
+      "title": "HeartbeatPayload",
+      "description": "Agent liveness & health metrics sent to POST /api/agent/heartbeat over mTLS. Contains no node_id field.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "sent_at",
+        "agent_version",
+        "hostname",
+        "uptime_seconds",
+        "load_avg_1m",
+        "mem_total_bytes",
+        "mem_available_bytes"
+      ],
+      "properties": {
+        "schema_version": {
+          "type": "string",
+          "const": "1.0.0"
+        },
+        "sent_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "agent_version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "hostname": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 253
+        },
+        "uptime_seconds": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "load_avg_1m": {
+          "type": "number",
+          "minimum": 0
+        },
+        "mem_total_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "mem_available_bytes": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "OsInfo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "distro",
+        "version",
+        "kernel",
+        "arch",
+        "hostname",
+        "uptime_seconds"
+      ],
+      "properties": {
+        "distro": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "kernel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "arch": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "hostname": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 253
+        },
+        "uptime_seconds": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "DomainInventoryItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "domain",
+        "docroot",
+        "web_server",
+        "runtime_version",
+        "vhost_config_path"
+      ],
+      "properties": {
+        "domain": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 253
+        },
+        "docroot": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "web_server": {
+          "type": "string",
+          "enum": ["nginx", "apache2", "lsws", "unknown"]
+        },
+        "runtime_version": {
+          "type": ["string", "null"],
+          "maxLength": 64
+        },
+        "vhost_config_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        }
+      }
+    },
+    "OsPackageItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "installed_version",
+        "candidate_version",
+        "manager"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "installed_version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "candidate_version": {
+          "type": ["string", "null"],
+          "maxLength": 128
+        },
+        "manager": {
+          "type": "string",
+          "enum": ["dpkg", "apk", "rpm"]
+        }
+      }
+    },
+    "WebrootDeltaItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "domain",
+        "path",
+        "change_type",
+        "sha256",
+        "size_bytes",
+        "modified_at"
+      ],
+      "properties": {
+        "domain": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 253
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "change_type": {
+          "type": "string",
+          "enum": ["created", "modified"]
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[a-fA-F0-9]{64}$"
+        },
+        "size_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "modified_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "PersistenceSnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cron_entries", "systemd_units"],
+      "properties": {
+        "cron_entries": {
+          "type": "array",
+          "maxItems": 2000,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          }
+        },
+        "systemd_units": {
+          "type": "array",
+          "maxItems": 2000,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        }
+      }
+    },
+    "CollectorWarning": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["collector", "path", "reason"],
+      "properties": {
+        "collector": {
+          "type": "string",
+          "enum": ["os_info", "vhost_discovery", "os_packages", "persistence", "webroot_deltas", "hardware"]
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        }
+      }
+    }
+  }
+}
