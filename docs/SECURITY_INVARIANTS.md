@@ -54,3 +54,11 @@ These invariants are **non-negotiable** across all phases and components. Any ch
 - mTLS verification, Ed25519 signature checks, and `PolicyEngine` validation MUST NEVER be disabled or bypassed in production code paths.
 - Dev-only fixtures (dev keys, stub LLMs, `.dev-certs`) MUST be explicitly gated behind test harnesses/local development; production release builds enforce injected public keys.
 - Audit logs must record baseline uploads, auto-fill, ACC approval/rejection, triage findings, report generation, and report downloads.
+
+## Phase 8 Health & Heartbeat Invariants
+- `POST /api/agent/heartbeat` runs only behind the same mTLS verification as `/api/agent/telemetry`; `payload.node_id` MUST equal the verified client certificate CN/SAN, otherwise reject `403 node_id_mismatch`.
+- Heartbeat responses are minimal (`{ ok, status, server_time }`, optional signed self-update manifest) and MUST NEVER contain shell commands, execution actions, or mutation directives.
+- `NodeHealthState` is upserted/overwritten per webhost; Tier-1 heartbeats MUST NOT append `TelemetrySnapshot` rows. Only the slow Tier-3 inventory path may write telemetry snapshots.
+- `HealthAlert` is operationally separate from `Finding`/`Job` and NEVER enters the `ACC & Sign` pipeline; it cannot be signed or dispatched to an Agent as an ExecutionBundle.
+- Agent health collection is read-only and fail-soft (no shell/subprocess, no `df`/`free`/`ps`/`systemctl`/`php -v`); missing/permission-denied procfs or `statvfs` data becomes `null`/`unknown`.
+- Alert hysteresis/cooldown prevents alert spam: disk/inode warn `>=85%`, crit `>=95%`, resolve `<80%`, per-key cooldown default `300s`.

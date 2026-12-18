@@ -1,6 +1,6 @@
 # ARCHITECTURE_SPEC.md
 
-This document is the implementation reference for Honjo (Phases 1–7). Any endpoint, schema, allowlist, or state transition below is normative.
+This document is the implementation reference for Honjo (Phases 1–8). Any endpoint, schema, allowlist, or state transition below is normative.
 
 ## 0. Shared-Hosting Architecture Model (Normative)
 - **Node = Webhost:** Each node is one shared-hosting server that hosts many websites/domains. Persistence is 1:N (`Node` -> `DomainInventory`); exports keep `servers` one row per webhost and `domains` as a separate 1:N table.
@@ -12,7 +12,25 @@ This document is the implementation reference for Honjo (Phases 1–7). Any endp
 ## 1. Components
 - **Agent (`/agent`):** Pure Rust static `musl` target. Outbound-only mTLS client; opens zero listening sockets. Collects telemetry, runs allowlisted read-only diagnostics, executes Ed25519-signed bundles, and performs signed self-update with rollback.
 - **Hub (`/hub`):** TypeScript (Node + Prisma/PostgreSQL). Serves mTLS `/api/agent/*` on one server and bearer-auth `/api/admin/*` + Operational Console on a separate plain-HTTP server. Uses Direct LLM API with strict JSON Schema Structured Outputs.
-- **Contracts (`/contracts/json-schema`):** JSON Schemas are the source of truth: `telemetry.schema.json`, `job-bundle.schema.json`, `llm-triage.schema.json`, `self-update.schema.json`, `laptri-narrative.schema.json`.
+- **Contracts (`/contracts/json-schema`):** JSON Schemas are the source of truth: `telemetry.schema.json`, `heartbeat.schema.json`, `job-bundle.schema.json`, `llm-triage.schema.json`, `self-update.schema.json`, `laptri-narrative.schema.json`.
+
+## 1A. Phase 8 — 3-Tier Health Cadence & Live Alerting
+Honjo separates fast health liveness from slow inventory snapshots:
+
+1. **Tier 1 — Fast Heartbeat (default 30s):** `POST /api/agent/heartbeat` carries a strict `heartbeat.schema.json` payload (`node_id`, `agent_version`, `timestamp`, uptime, load, CPU, RAM/swap, root disk/inode, `service_states[]`, optional `triggers[]`). Hub upserts one `NodeHealthState` row per webhost; it NEVER inserts a `TelemetrySnapshot` every 30 seconds. The verified mTLS certificate identity MUST equal `payload.node_id` (mismatch -> `403 node_id_mismatch`). The response is minimal (`{ ok, status, server_time }`, plus optional signed self-update manifest) and MUST NEVER carry shell commands or execution instructions.
+2. **Tier 2 — Event-Driven Alerts (agent watch default 15s):** The Agent evaluates local transitions (`service_down`, `service_recovered`, `disk_high`, `inode_high`, `reboot_detected`) with hysteresis (warn `>= 85%`, crit `>= 95%`, recover `< 80%`) and a per-key cooldown (default `300s`), and immediately sends a heartbeat when a trigger fires.
+3. **Tier 3 — Inventory/CMDB Snapshot (default 1800s or on inventory hash change):** Existing `POST /api/agent/telemetry` remains strictly for slow-changing inventory (`Assets`, iTop diff, Laptri). Agent tracks a SHA-256 inventory fingerprint excluding volatile timestamps/deltas and sends when due or changed.
+
+Hub persistence:
+- `NodeHealthState` (1:1 `Node`, upserted): status (`online` | `degraded` | `offline`), last heartbeat, uptime, load, CPU/RAM/swap, root disk/inode, `service_states_json`, `last_triggers_json`, `updated_at`.
+- `HealthAlert` (separate from `Finding`/`Job`, NEVER enters `ACC & Sign`): `alertKey`, kind (`service_down` | `disk_high` | `inode_high` | `node_offline` | `reboot_detected`), severity, status (`open` | `resolved`), summary/detail, first/last seen, resolved time. Dedupe: at most one `open` row per `(nodeId, alertKey)`.
+- Offline detection: `HONJO_OFFLINE_THRESHOLD_SECS` (default `180`). Nodes past threshold or without heartbeat are `offline` + `node_offline` critical alert; online nodes with open warning/critical alerts are `degraded`; otherwise `online`.
+
+Agent collector (`agent/src/collector/health.rs`) reads `/proc/loadavg`, `/proc/uptime`, `/proc/stat` (two-sample delta; first sample null), `/proc/meminfo`, `statvfs("/")` for disk and inode (`f_files == 0` -> null), and procfs/systemd directories for service states. No shell/subprocess; all failures are fail-soft (`null`/`unknown`).
+
+Admin endpoints (behind `admin-auth`):
+- `GET /api/admin/health` — fleet summary (`online`, `degraded`, `offline`, `open_alerts`), thresholds, per-webhost health + global PHP/site count, open alerts.
+- `GET /api/admin/health/alerts?status=open|resolved|all` — health alert list.
 
 ## 2. Job State Machine
 Every remediation job MUST follow this exact transition:
@@ -27,7 +45,7 @@ Additional transitions:
 All routes require a verified client certificate (TLS 1.3); `node_id` is extracted only from the certificate `CN`/`SAN`. Request bodies are bounded (`2 MB` default, hard ceiling enforced), stream-safe, and reject spoofed `node_id` fields.
 
 1. `POST /api/agent/heartbeat`
-   - Upserts node health metrics (`hostname`, `agent_version`, `uptime_seconds`, `load_avg_1m`, memory), updates `last_seen_at`, and returns `null` or a signed `SelfUpdateManifest` when the node is in a canary rollout with a newer version.
+   - Accepts strict `heartbeat.schema.json` health heartbeats (Phase 8) or legacy liveness payloads. For health heartbeats, verifies `node_id == verified cert identity` (`403` on mismatch), upserts `NodeHealthState`, evaluates `HealthAlert`s, updates `last_seen_at`/`agent_version`, and returns minimal `{ ok: true, status, server_time }` (plus signed `SelfUpdateManifest` when canary-eligible). Never returns commands/instructions.
 2. `POST /api/agent/telemetry`
    - Strict `telemetry.schema.json` payload. Persists telemetry snapshot and domain inventory; updates hardware/software/active-service facts, webroot deltas, persistence snapshots, service config digests, and hardware info.
 3. `GET /api/agent/jobs/next`
@@ -58,6 +76,8 @@ Admin routes are served by `admin-server.ts` behind `admin-auth.ts` (constant-ti
 - `POST /api/admin/itop/baseline/autofill` — copy metadata into empty `AssetProfile` fields from matching baseline rows without overwriting manual values.
 - `GET /api/admin/itop/export?type=servers|services|domains&mode=full|delta` — smart merged CSV when baseline exists (preserve extra baseline columns, update technical columns, delta=NEW+DRIFT), falling back to standard Phase 5 export when no baseline exists.
 - `GET /api/admin/reports/:id/download` — download generated `.xlsx` with `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`, `Content-Disposition: attachment`, audit log.
+- `GET /api/admin/health` — fleet health summary + per-webhost `NodeHealthState` (global PHP, site count) + open `HealthAlert`s.
+- `GET /api/admin/health/alerts?status=open|resolved|all` — list health alerts.
 
 ## 5. Strict Allowlists
 

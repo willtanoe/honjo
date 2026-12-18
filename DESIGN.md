@@ -110,18 +110,22 @@ Status pills (`SYNCED`, `DRIFT`, `NEW`, `ORPHAN`, severities) use darker text an
 - Mono font: `"JetBrains Mono", "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace` with `tabular-nums` for IDs, SNs, IPs, digests.
 - View title 15px–18px / 600; section labels 11px / 500 / uppercase / 0.06em; body and controls 13px; code 12px.
 
-## 6. Layout Architecture (4-Tab Shell)
+## 6. Layout Architecture (5-Tab Shell)
 ### Unauthenticated: Standalone Login Page
 No topbar, tabs, or dashboard content rendered. Full-canvas centered card (`max-width: 380px`, 16px radius) with Honjo wordmark, subtitle, username/password form, password visibility toggle, white contrast `Sign in` button, inline error message, and a thin theme toggle in the top-right corner. After login, transition into the app shell. Sign out lives at the right of the topbar and returns to the login page.
 
 ### Authenticated Topbar (52px, sticky, glass blur)
 - Left: minimal logo mark + `Honjo`.
-- Center/left: underline navigation tabs (4 tabs, no stretched boxes):
-  1. `Inbox` (with tiny pending count)
-  2. `Chat`
-  3. `Laptri`
-  4. `Assets`
+- Center/left: underline navigation tabs (5 tabs, no stretched boxes):
+  1. `Health` (default landing)
+  2. `Inbox` (with tiny pending count)
+  3. `Chat`
+  4. `Laptri`
+  5. `Assets`
 - Right: online status pill, pending ACC pill, theme toggle (sun/moon), account pill, `Sign out`.
+
+### Health (Phase 8)
+Fleet summary pills (`Online`, `Degraded`, `Offline`, `Open Alerts`), `Live · 30s` polling indicator + manual refresh (polling pauses on hidden tab or sign-out), an Open Alerts strip (severity dot, webhost, summary, first seen, `Investigate`), and a `Webhosts Health` table (one row per webhost): status dot + node/uptime/sites, load `m1 / m5 / m15`, memory bar + `%` (+ swap), disk bar + `%` + `used / total GB`, inode bar + `%` (amber >=85%, red >=95%), compact service chips (green active, red inactive/failed, muted unknown, including global PHP), relative `Last seen` with local tooltip, and `Inspect` action to Chat. Topbar shows `X/Y Online` plus `Degraded`/`Offline` pills when present.
 
 ### Inbox
 Master-detail split pane. Left rail 340px with status/severity filters (default status `pending_acc`) and queue rows. Right canvas with finding detail, untrusted evidence code block, compatibility check, execution plan, and Reject / ACC & Sign actions. Empty state text changes dynamically with the selected filter.
