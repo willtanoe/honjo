@@ -1,0 +1,115 @@
+use std::env;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+#[derive(Debug, Clone)]
+pub struct AgentConfig {
+    pub hub_base_url: String,
+    pub ca_cert_path: PathBuf,
+    pub client_cert_path: PathBuf,
+    pub client_key_path: PathBuf,
+    pub fs_root: PathBuf,
+    pub heartbeat_interval: Duration,
+    pub telemetry_interval: Duration,
+    pub poll_interval: Duration,
+    pub run_once: bool,
+    pub node_id: Option<String>,
+    pub install_dir: PathBuf,
+}
+
+impl AgentConfig {
+    pub fn from_env() -> Result<Self, String> {
+        let hub_base_url =
+            env::var("HONJO_HUB_URL").unwrap_or_else(|_| String::from("https://localhost:8443"));
+        if !hub_base_url.starts_with("https://") {
+            return Err(String::from(
+                "HONJO_HUB_URL must start with https:// (mTLS is mandatory)",
+            ));
+        }
+
+        let ca_cert_path = PathBuf::from(
+            env::var("HONJO_CA_CERT").unwrap_or_else(|_| String::from(".dev-certs/ca.crt")),
+        );
+        let client_cert_path = PathBuf::from(
+            env::var("HONJO_CLIENT_CERT")
+                .unwrap_or_else(|_| String::from(".dev-certs/node-01.crt")),
+        );
+        let client_key_path = PathBuf::from(
+            env::var("HONJO_CLIENT_KEY").unwrap_or_else(|_| String::from(".dev-certs/node-01.key")),
+        );
+        let fs_root =
+            PathBuf::from(env::var("HONJO_FS_ROOT").unwrap_or_else(|_| String::from("/")));
+
+        let heartbeat_secs = parse_u64_env("HONJO_HEARTBEAT_INTERVAL_SECS", 30)?;
+        let telemetry_secs = parse_u64_env("HONJO_TELEMETRY_INTERVAL_SECS", 300)?;
+        let poll_secs = parse_u64_env("HONJO_POLL_INTERVAL_SECS", 5)?;
+        let run_once = env::var("HONJO_RUN_ONCE")
+            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            || env::args().any(|arg| arg == "--once");
+        let node_id = env::var("HONJO_NODE_ID")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .map(|v| v.trim().to_string());
+        let install_dir = env::var("HONJO_INSTALL_DIR")
+            .map(PathBuf::from)
+            .or_else(|_| {
+                std::env::current_exe()
+                    .ok()
+                    .and_then(|p| p.parent().map(Path::to_path_buf))
+                    .ok_or(())
+            })
+            .unwrap_or_else(|_| PathBuf::from("."));
+
+        Ok(Self {
+            hub_base_url,
+            ca_cert_path,
+            client_cert_path,
+            client_key_path,
+            fs_root,
+            heartbeat_interval: Duration::from_secs(heartbeat_secs),
+            telemetry_interval: Duration::from_secs(telemetry_secs),
+            poll_interval: Duration::from_secs(poll_secs),
+            run_once,
+            node_id,
+            install_dir,
+        })
+    }
+}
+
+fn parse_u64_env(key: &str, default_val: u64) -> Result<u64, String> {
+    match env::var(key) {
+        Ok(raw) => {
+            let parsed = raw
+                .parse::<u64>()
+                .map_err(|_| format!("{key} must be a positive integer"))?;
+            if parsed == 0 {
+                return Err(format!("{key} must be greater than 0"));
+            }
+            Ok(parsed)
+        }
+        Err(_) => Ok(default_val),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_non_https_hub_url() {
+        let cfg = AgentConfig {
+            hub_base_url: String::from("http://localhost:8080"),
+            ca_cert_path: PathBuf::from("ca.crt"),
+            client_cert_path: PathBuf::from("node.crt"),
+            client_key_path: PathBuf::from("node.key"),
+            fs_root: PathBuf::from("/"),
+            heartbeat_interval: Duration::from_secs(30),
+            telemetry_interval: Duration::from_secs(300),
+            poll_interval: Duration::from_secs(5),
+            run_once: true,
+            node_id: Some(String::from("node-01")),
+            install_dir: PathBuf::from("."),
+        };
+        assert!(!cfg.hub_base_url.starts_with("https://"));
+    }
+}

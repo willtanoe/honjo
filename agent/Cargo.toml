@@ -1,0 +1,20 @@
+[package]
+name = "honjo-agent"
+version = "0.2.0"
+edition = "2021"
+description = "Honjo Zero-Trust outbound-only mTLS agent (Phase 2 Read-Only Diagnostics)"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[dependencies]
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "json"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+tokio = { version = "1.43", default-features = false, features = ["rt", "macros", "time", "signal"] }
