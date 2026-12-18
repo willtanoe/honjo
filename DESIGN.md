@@ -1,136 +1,144 @@
-# DESIGN.md — Honjo Operational Console (Refined Dark)
+# DESIGN.md — Honjo Operational Console (Refined Dark + Light)
 
 ## 1. Visual Direction & Benchmark
 - **Benchmark:** Linear, Vercel Dashboard, Tailscale Admin Console, Cloudflare Zero Trust.
-- **Character:** Calm, crisp, precision-engineered dark console. High signal-to-noise without looking like a raw HTML wireframe.
-- **Core Shifts from Raw Utilitarian:**
-  - Use **neutral obsidian/zinc surfaces** (NOT saturated navy blue).
-  - Separate hierarchy through **subtle surface stepping & whitespace**, NOT heavy 1px boxes around everything ("zero border-soup").
-  - Primary actions use **crisp high-contrast monochrome** (`#fafafa` bg / `#09090b` text) — reserve color strictly for status, severity, and active states.
+- **Character:** Calm, crisp, precision-engineered console. High signal-to-noise without wireframe box-in-box layouts.
+- **Core rules:**
+  - Neutral zinc surfaces (never saturated navy).
+  - Open canvas: use whitespace and soft surface stepping instead of four-sided borders; tables and lists use horizontal hairlines only.
+  - Primary actions use crisp monochrome contrast. Reserve color for status, severity, and active states.
+  - Default theme is dark; light mode is opt-in and stored only as a UI preference.
 
----
-
-## 2. Color Tokens (Neutral Zinc + Hairlines)
+## 2. Color Tokens — Dark (Default)
 ```css
 :root {
-  /* Surfaces (Neutral Zinc) */
-  --bg-canvas: #09090b;          /* Outer shell / window background */
-  --bg-sidebar: #0c0c0f;         /* Left rail / queue list */
-  --bg-surface: #121215;         /* Cards, drawers, active panels */
-  --bg-elevated: #18181b;        /* Inputs, popovers, dropdowns, modals */
+  --bg-canvas: #09090b;
+  --bg-sidebar: #0c0c0f;
+  --bg-surface: #121215;
+  --bg-elevated: #18181b;
   --bg-hover: rgba(255, 255, 255, 0.04);
   --bg-active: rgba(255, 255, 255, 0.07);
-  --bg-code: #0a0a0c;            /* Logs, JSON, snippets */
+  --bg-code: #0a0a0c;
 
-  /* Hairline Borders (low-opacity white, never harsh grey) */
   --border-subtle: rgba(255, 255, 255, 0.07);
   --border-default: rgba(255, 255, 255, 0.11);
   --border-focus: rgba(255, 255, 255, 0.28);
 
-  /* Text Hierarchy */
-  --text-primary: #f4f4f5;       /* Titles, primary metrics, active labels */
-  --text-secondary: #a1a1aa;     /* Body, table cells, descriptions */
-  --text-muted: #71717a;         /* Placeholders, timestamps, section labels */
+  --text-primary: #f4f4f5;
+  --text-secondary: #a1a1aa;
+  --text-muted: #71717a;
 
-  /* Primary Monochrome Button */
   --btn-primary-bg: #f4f4f5;
   --btn-primary-text: #09090b;
   --btn-primary-hover: #e4e4e7;
 
-  /* Status & Severity (Restrained, crisp dots & subtle tinted pills) */
   --status-critical: #f87171;
   --status-critical-bg: rgba(248, 113, 113, 0.10);
   --status-critical-border: rgba(248, 113, 113, 0.25);
-
   --status-high: #fb923c;
   --status-high-bg: rgba(251, 146, 60, 0.10);
-
+  --status-high-border: rgba(251, 146, 60, 0.25);
   --status-warning: #facc15;
   --status-warning-bg: rgba(250, 204, 21, 0.10);
   --status-warning-border: rgba(250, 204, 21, 0.25);
-
   --status-success: #4ade80;
   --status-success-bg: rgba(74, 222, 128, 0.10);
   --status-success-border: rgba(74, 222, 128, 0.22);
-
   --status-info: #60a5fa;
   --status-info-bg: rgba(96, 165, 250, 0.10);
+  --status-info-border: rgba(96, 165, 250, 0.22);
+  --bg-glass: rgba(9, 9, 11, 0.72);
 }
+```
 
-3. Shape, Elevation & Spacing
-Border Radius:
+## 3. Color Tokens — Light Mode
+Applied through `[data-theme="light"]` on `<html>`. Preference key: `honjo-theme` (`dark` | `light`) in `localStorage`; never store tokens or passwords in `localStorage` or `sessionStorage`.
+```css
+[data-theme="light"] {
+  --bg-canvas: #fafafa;
+  --bg-sidebar: #f4f4f5;
+  --bg-surface: #ffffff;
+  --bg-elevated: #ffffff;
+  --bg-hover: rgba(9, 9, 11, 0.04);
+  --bg-active: rgba(9, 9, 11, 0.07);
+  --bg-code: #f4f4f5;
 
-Panels, modals, drawers: 10px
+  --border-subtle: rgba(9, 9, 11, 0.08);
+  --border-default: rgba(9, 9, 11, 0.13);
+  --border-focus: rgba(9, 9, 11, 0.35);
 
-Inputs, buttons, cards, badges: 6px
+  --text-primary: #09090b;
+  --text-secondary: #52525b;
+  --text-muted: #71717a;
 
-Status dots & counters: 9999px (pill)
+  --btn-primary-bg: #09090b;
+  --btn-primary-text: #fafafa;
+  --btn-primary-hover: #27272a;
 
-Elevation: Use subtle 1px solid var(--border-subtle) + ultra-soft box-shadow: 0 8px 30px rgba(0,0,0,0.45) on modals, drawers, and dropdowns only.
+  --status-critical: #b91c1c;
+  --status-critical-bg: rgba(185, 28, 28, 0.08);
+  --status-critical-border: rgba(185, 28, 28, 0.22);
+  --status-high: #c2410c;
+  --status-high-bg: rgba(194, 65, 12, 0.08);
+  --status-high-border: rgba(194, 65, 12, 0.22);
+  --status-warning: #854d0e;
+  --status-warning-bg: rgba(133, 77, 14, 0.10);
+  --status-warning-border: rgba(133, 77, 14, 0.22);
+  --status-success: #15803d;
+  --status-success-bg: rgba(21, 128, 61, 0.10);
+  --status-success-border: rgba(21, 128, 61, 0.22);
+  --status-info: #1d4ed8;
+  --status-info-bg: rgba(29, 78, 216, 0.10);
+  --status-info-border: rgba(29, 78, 216, 0.22);
+  --bg-glass: rgba(250, 250, 250, 0.82);
+}
+```
+Status pills (`SYNCED`, `DRIFT`, `NEW`, `ORPHAN`, severities) use darker text and subtle tinted backgrounds in light mode so contrast stays readable.
 
-Spacing: Generous internal padding (16px–24px inside views, 12px–16px inside cards). Keep line widths constrained (max-width: 1280px centered for table/settings views, or clean split-pane filling viewport without cramped edges).
+## 4. Shape, Elevation & Motion
+- Panels, modals, drawers: 14px–16px radius.
+- Cards, chat bubbles, report attachment cards: 12px–16px.
+- Floating chat composer: 16px–18px.
+- Regular buttons, inputs, selects: 10px.
+- Badges, counters, chips, language toggle pills, small action buttons: `9999px` pill.
+- Soft depth: `backdrop-filter: blur(12px)` on sticky topbar, drawer, modal, login card, and floating composer. Soft shadow on floating surfaces.
+- Motion: `180ms cubic-bezier(0.16, 1, 0.3, 1)` for hover rows, tab switches, drawer/modal transitions.
+- Icons: thin stroke (1.5px, Lucide-style) next to tab labels, upload buttons, attachment cards, and empty states.
 
-4. Typography
-UI Font: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif (with -webkit-font-smoothing: antialiased and font-feature-settings: "cv02", "cv03", "cv04", "cv11").
+## 5. Typography
+- UI font: `Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif` with antialiasing.
+- Mono font: `"JetBrains Mono", "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace` with `tabular-nums` for IDs, SNs, IPs, digests.
+- View title 15px–18px / 600; section labels 11px / 500 / uppercase / 0.06em; body and controls 13px; code 12px.
 
-Mono Font: "JetBrains Mono", "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace (font-variant-numeric: tabular-nums).
+## 6. Layout Architecture (4-Tab Shell)
+### Unauthenticated: Standalone Login Page
+No topbar, tabs, or dashboard content rendered. Full-canvas centered card (`max-width: 380px`, 16px radius) with Honjo wordmark, subtitle, username/password form, password visibility toggle, white contrast `Sign in` button, inline error message, and a thin theme toggle in the top-right corner. After login, transition into the app shell. Sign out lives at the right of the topbar and returns to the login page.
 
-Scale & Weight:
+### Authenticated Topbar (52px, sticky, glass blur)
+- Left: minimal logo mark + `Honjo`.
+- Center/left: underline navigation tabs (4 tabs, no stretched boxes):
+  1. `Inbox` (with tiny pending count)
+  2. `Chat`
+  3. `Laptri`
+  4. `Assets`
+- Right: online status pill, pending ACC pill, theme toggle (sun/moon), account pill, `Sign out`.
 
-Brand / View Title: 15px–18px, weight 600, letter-spacing -0.02em.
+### Inbox
+Master-detail split pane. Left rail 340px with status/severity filters (default status `pending_acc`) and queue rows. Right canvas with finding detail, untrusted evidence code block, compatibility check, execution plan, and Reject / ACC & Sign actions. Empty state text changes dynamically with the selected filter.
 
-Section Labels: 11px, weight 500, uppercase, letter-spacing 0.06em, --text-muted.
+### Chat (Domain Diagnostics Only)
+Centered workspace (`max-width: 820px`). No general/Laptri toggle. Domain selector populated from inventory + `Lock Domain` button. Read-only diagnostic prompts and empty states only. Scope banner shows locked domain, node, docroot, and read-only call count. Composer is a floating pill-like glass container with integrated send button.
 
-Body / UI Controls: 13px, line-height 1.5.
+### Laptri (Quarterly Reports Only)
+Dedicated report workspace using a general chat session behind the scenes (Hub-side read-only; zero Agent jobs). Left: conversation panel with period quick-prompt chips (`Q4 2026`, `Q3 2026`, `Last 30 days`), composer, and `.xlsx` attachment cards. Right: `Generated Reports` panel listing persisted report artifacts with period, local timestamp, size, and direct `Download .xlsx` buttons so files remain available after reload.
 
-Code / Paths / Digests / SN / IPs: 12px, --font-mono, overflow-wrap: anywhere.
+### Assets (iTop Export)
+Unified compact toolbar: primary `Upload Baseline`, secondary `Auto-Fill Metadata`, and one `Export CSV` dropdown containing `Servers`, `Services`, `Domains`, `Delta (New + Drift)`, and `Full Merged`. Baseline strip shows active file, human-readable local upload time, row count, sync count pills, and `Asset Type` label with `white-space: nowrap`. Table uses horizontal hairlines only. `Edit` opens a right-side slide-over drawer (420px) for asset metadata; no permanent form under the table.
 
-5. Layout Architecture (Clean Shell + Real Views)
-Single Slim Topbar (height: 52px, bottom border var(--border-subtle)):
-
-Left: Minimal logo mark + Honjo (NO phase badges like PHASE 5 CONSOLE).
-
-Center/Left-inline: Clean underline navigation tabs (NOT full-width boxes):
-
-Inbox (ACC) (with tiny count badge)
-
-Chat & Laptri
-
-Assets (iTop)
-
-Right: Minimal status pill (● 2 Online) + compact Disconnect / Token icon button.
-
-Auth Gate (Unauthenticated): DO NOT permanently stuff a token input inside the header. If not connected/missing token, show a clean centered card overlay (Enter Admin Token + Connect) over the dimmed canvas.
-
-View 1 — Inbox (ACC) (Master-Detail Split-Pane):
-
-Left Rail (340px, border-right hairline): compact search/filter bar (status & severity pills) + scrollable finding rows with hover surface shift, 6px severity dot, domain mono title, muted node + TTL. Selected row uses --bg-active (no harsh outer border).
-
-Right Canvas (flex: 1, comfortable 24px–32px padding): Finding header, clean key-value metadata grid, collapsible evidence snippet (--bg-code), compatibility badge, execution plan summary, and bottom-right action bar (Reject ghost/outline + ACC & Sign crisp white primary button triggering confirmation modal).
-
-View 2 — Chat & Laptri (Full-Focus Workspace):
-
-Centered conversational container (max-width: 820px), scope selector pill bar at top (General / Laptri toggle vs Lock Domain selector), clean user/assistant bubbles, collapsible monospace tool-call rows, and sleek .xlsx attachment card (file icon, monospace filename, sheet tags, size, download button).
-
-Composer anchored cleanly at bottom with rounded --bg-elevated container and integrated send button inside.
-
-View 3 — Assets (iTop) (Clean Data Table + Slide-Over Drawer):
-
-Single unified header toolbar: Title + stat summary chips (Synced, Drift, New, Orphan) + one Export CSV dropdown/segmented menu (Servers, Services, Domains, Delta, Full Merged) + Upload Baseline button (opens styled dashed dropzone modal — NO raw browser <input type="file">).
-
-Clean borderless-sided table (horizontal 1px row hairlines only, generous row height 44px, monospace SN/IP/Node ID, hover highlight, crisp status pill + inline diff expander).
-
-Clicking Edit on a row opens a right-side slide-over drawer (width: 420px) for Asset Name, Codename, Organization, Location, Serial Override, and Notes — never dump the form permanently beneath the table.
-
-6. Hard Component & State Rules
-Always enforce [hidden] { display: none !important; } so banners, modals, and inactive views never leak into the DOM layout.
-
-Error Banner: Render ONLY when a real non-empty error message exists, slim single-line toast/bar with close button + Retry.
-
-Native Form Styling: Style <select> with custom chevron & dark surface; replace raw <input type="file"> with a custom clickable dashed upload button/dropzone.
-
-Empty States: Centered icon + 1 concise title + 1 muted subtitle + 1 relevant action button (no floating raw table headers over blank space).
-
-Transitions: Subtle 120–160ms ease for hover, focus, active tab underline, and drawer open/close.
-
-Strict Prohibitions: NO neon glows, NO loud rainbow gradients, NO nested heavy borders, NO raw white native buttons, NO phase numbers in UI chrome.
+## 7. Component & State Rules
+- Always enforce `[hidden] { display: none !important; }`.
+- Error banner renders only with non-empty text, includes Retry and dismiss.
+- Style all selects, scrollbars, focus rings, and custom upload dropzone; never show raw browser file inputs.
+- Empty states: icon + concise title + muted subtitle, with no floating table headers.
+- Copy is concise English across tabs, empty states, buttons, toasts, modal actions, and sign-out. Prompt examples may remain in Indonesian, e.g. `"buatkan laptri Q4 2026"`.
+- Strict prohibitions: no neon glows, no rainbow gradients, no nested border-soup, no phase numbers in UI chrome.
