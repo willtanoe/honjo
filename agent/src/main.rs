@@ -1,10 +1,12 @@
 //! Runs periodic outbound mTLS heartbeat, telemetry, diagnostics, gated execution, and self-update.
 
 use std::process::ExitCode;
+use std::time::{Duration, Instant};
 
-use honjo_agent::collector::{build_heartbeat_payload, collect_telemetry_snapshot};
+use honjo_agent::collector::health::HealthCollector;
+use honjo_agent::collector::{collect_telemetry_snapshot, inventory_fingerprint};
 use honjo_agent::config::AgentConfig;
-use honjo_agent::contracts::PolledJob;
+use honjo_agent::contracts::{HealthHeartbeatPayload, PolledJob};
 use honjo_agent::diagnostics::execute_diagnostic_task;
 use honjo_agent::execution::execute_execution_bundle;
 use honjo_agent::self_update::{
@@ -60,11 +62,27 @@ async fn main() -> ExitCode {
         return run_single_cycle(&config, &client).await;
     }
 
+    let heartbeat_node_id = config
+        .node_id
+        .clone()
+        .unwrap_or_else(|| String::from("node-01"));
+    let mut health_collector = HealthCollector::new(
+        config.monitored_services.clone(),
+        config.alert_cooldown_secs,
+    );
+    let mut last_inventory_fingerprint: Option<String> = None;
+    let mut last_inventory_sent: Option<Instant> = None;
+    let inventory_check_interval =
+        std::cmp::min(config.telemetry_interval, Duration::from_secs(60));
+
     let mut heartbeat_ticker = interval(config.heartbeat_interval);
     heartbeat_ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
 
-    let mut telemetry_ticker = interval(config.telemetry_interval);
-    telemetry_ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut health_watch_ticker = interval(config.health_watch_interval);
+    health_watch_ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+
+    let mut inventory_check_ticker = interval(inventory_check_interval);
+    inventory_check_ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
 
     let mut poll_ticker = interval(config.poll_interval);
     poll_ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -76,16 +94,46 @@ async fn main() -> ExitCode {
                 break;
             }
             _ = heartbeat_ticker.tick() => {
-                match heartbeat_and_maybe_update(&config, &client).await {
+                let hb = health_collector.collect(
+                    &config.fs_root,
+                    &heartbeat_node_id,
+                    AGENT_VERSION,
+                    now_unix_seconds(),
+                );
+                match send_heartbeat_and_maybe_update(&config, &client, &hb).await {
                     Ok(true) => return ExitCode::SUCCESS,
                     Ok(false) => {}
                     Err(err) => eprintln!("[honjo-agent] heartbeat error: {err}"),
                 }
             }
-            _ = telemetry_ticker.tick() => {
+            _ = health_watch_ticker.tick() => {
+                let hb = health_collector.collect(
+                    &config.fs_root,
+                    &heartbeat_node_id,
+                    AGENT_VERSION,
+                    now_unix_seconds(),
+                );
+                if !hb.triggers.is_empty() {
+                    match send_heartbeat_and_maybe_update(&config, &client, &hb).await {
+                        Ok(true) => return ExitCode::SUCCESS,
+                        Ok(false) => {}
+                        Err(err) => eprintln!("[honjo-agent] alert heartbeat error: {err}"),
+                    }
+                }
+            }
+            _ = inventory_check_ticker.tick() => {
                 let snapshot = collect_telemetry_snapshot(&config.fs_root, AGENT_VERSION);
-                if let Err(err) = client.send_telemetry(&snapshot).await {
-                    eprintln!("[honjo-agent] telemetry error: {err}");
+                let fingerprint = inventory_fingerprint(&snapshot);
+                let due = last_inventory_sent
+                    .is_none_or(|sent| sent.elapsed() >= config.telemetry_interval);
+                let changed = last_inventory_fingerprint.as_deref() != Some(fingerprint.as_str());
+                if due || changed {
+                    if let Err(err) = client.send_telemetry(&snapshot).await {
+                        eprintln!("[honjo-agent] telemetry error: {err}");
+                    } else {
+                        last_inventory_fingerprint = Some(fingerprint);
+                        last_inventory_sent = Some(Instant::now());
+                    }
                 }
             }
             _ = poll_ticker.tick() => {
@@ -100,7 +148,16 @@ async fn main() -> ExitCode {
 }
 
 async fn run_single_cycle(config: &AgentConfig, client: &MtlsHubClient) -> ExitCode {
-    match heartbeat_and_maybe_update(config, client).await {
+    let node_id = config
+        .node_id
+        .clone()
+        .unwrap_or_else(|| String::from("node-01"));
+    let mut collector = HealthCollector::new(
+        config.monitored_services.clone(),
+        config.alert_cooldown_secs,
+    );
+    let hb = collector.collect(&config.fs_root, &node_id, AGENT_VERSION, now_unix_seconds());
+    match send_heartbeat_and_maybe_update(config, client, &hb).await {
         Ok(true) => return ExitCode::SUCCESS,
         Ok(false) => {}
         Err(err) => {
@@ -124,12 +181,12 @@ async fn run_single_cycle(config: &AgentConfig, client: &MtlsHubClient) -> ExitC
 }
 
 /// Returns Ok(true) when a self-update was applied and the process should exit for restart.
-async fn heartbeat_and_maybe_update(
+async fn send_heartbeat_and_maybe_update(
     config: &AgentConfig,
     client: &MtlsHubClient,
+    hb: &HealthHeartbeatPayload,
 ) -> Result<bool, String> {
-    let hb = build_heartbeat_payload(&config.fs_root, AGENT_VERSION);
-    let Some(manifest) = client.send_heartbeat(&hb).await? else {
+    let Some(manifest) = client.send_health_heartbeat(hb).await? else {
         return Ok(false);
     };
     let artifact = client.download_update(&manifest).await?;

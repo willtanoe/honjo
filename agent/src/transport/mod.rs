@@ -9,8 +9,8 @@ use reqwest::{Certificate, Client, Identity};
 
 use crate::config::AgentConfig;
 use crate::contracts::{
-    DiagnosticResult, ExecutionResult, HeartbeatPayload, NextJobPollResponse, PolledJob,
-    SelfUpdateManifest, TelemetryPayload,
+    DiagnosticResult, ExecutionResult, HealthHeartbeatPayload, HeartbeatPayload,
+    NextJobPollResponse, PolledJob, SelfUpdateManifest, TelemetryPayload,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
@@ -90,6 +90,32 @@ impl MtlsHubClient {
             "{}/api/agent/jobs/{job_id}/result",
             self.hub_base_url
         ))
+    }
+
+    pub async fn send_health_heartbeat(
+        &self,
+        payload: &HealthHeartbeatPayload,
+    ) -> Result<Option<SelfUpdateManifest>, String> {
+        let url = self.endpoint_url(AgentEndpoint::Heartbeat);
+        let resp = self
+            .http
+            .post(&url)
+            .json(payload)
+            .send()
+            .await
+            .map_err(|e| format!("health heartbeat mTLS request failed: {e}"))?;
+
+        if !resp.status().is_success() {
+            return Err(format!(
+                "health heartbeat rejected by Hub with HTTP {}",
+                resp.status()
+            ));
+        }
+        let parsed: HeartbeatResponse = resp
+            .json()
+            .await
+            .map_err(|e| format!("invalid health heartbeat response JSON: {e}"))?;
+        Ok(parsed.self_update)
     }
 
     pub async fn send_heartbeat(
@@ -305,11 +331,14 @@ mod tests {
             client_key_path: cert_dir.join("node-01.key"),
             fs_root: PathBuf::from("/"),
             heartbeat_interval: Duration::from_secs(30),
-            telemetry_interval: Duration::from_secs(300),
+            health_watch_interval: Duration::from_secs(15),
+            telemetry_interval: Duration::from_secs(1800),
             poll_interval: Duration::from_secs(5),
             run_once: true,
             node_id: Some(String::from("node-01")),
             install_dir: PathBuf::from("."),
+            monitored_services: Vec::new(),
+            alert_cooldown_secs: 300,
         };
 
         let client = MtlsHubClient::from_config(&cfg).expect("valid rustls mTLS client");

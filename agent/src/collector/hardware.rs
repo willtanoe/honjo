@@ -195,7 +195,7 @@ fn is_link_local_v6(ip: Ipv6Addr) -> bool {
     (ip.segments()[0] & 0xffc0) == 0xfe80
 }
 
-fn normalize_php_version(raw: &str) -> Option<String> {
+pub(crate) fn normalize_php_version(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
@@ -277,7 +277,7 @@ fn normalize_php_runtime_name(raw: &str) -> Option<String> {
     normalize_php_version(cleaned).map(|version| format!("php {version}"))
 }
 
-fn php_runtime_from_process_token(token: &str) -> Option<String> {
+pub(crate) fn php_runtime_from_process_token(token: &str) -> Option<String> {
     let lower = token.trim().to_ascii_lowercase();
     if lower.is_empty() {
         return None;
@@ -451,7 +451,7 @@ pub fn collect_active_services(root: &Path, warnings: &mut Vec<CollectorWarning>
     services.into_iter().collect()
 }
 
-fn canonical_service_name(raw: &str) -> Option<&'static str> {
+pub(crate) fn canonical_service_name(raw: &str) -> Option<&'static str> {
     let lower = raw.trim().to_ascii_lowercase();
     if lower.is_empty() {
         return None;

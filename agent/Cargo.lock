@@ -308,6 +308,7 @@ name = "honjo-agent"
 version = "0.2.0"
 dependencies = [
  "ed25519-dalek",
+ "libc",
  "reqwest",
  "serde",
  "serde_json",

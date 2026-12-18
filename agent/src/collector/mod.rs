@@ -1,4 +1,5 @@
 pub mod hardware;
+pub mod health;
 pub mod os_info;
 pub mod packages;
 pub mod service_configs;
@@ -28,6 +29,22 @@ pub fn build_heartbeat_payload(root: &Path, agent_version: &str) -> HeartbeatPay
         mem_total_bytes: health.mem_total_bytes,
         mem_available_bytes: health.mem_available_bytes,
     }
+}
+
+/// SHA-256 of inventory fields with volatile timestamps and per-cycle deltas removed.
+pub fn inventory_fingerprint(snapshot: &TelemetryPayload) -> String {
+    let Ok(mut value) = serde_json::to_value(snapshot) else {
+        return String::new();
+    };
+    if let Some(obj) = value.as_object_mut() {
+        obj.remove("collected_at");
+        obj.remove("webroot_deltas");
+        obj.remove("collector_warnings");
+        if let Some(os) = obj.get_mut("os_info").and_then(|v| v.as_object_mut()) {
+            os.remove("uptime_seconds");
+        }
+    }
+    crate::crypto::sha256_hex(&serde_json::to_vec(&value).unwrap_or_default())
 }
 
 pub fn collect_telemetry_snapshot(root: &Path, agent_version: &str) -> TelemetryPayload {
