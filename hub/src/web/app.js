@@ -263,9 +263,64 @@
     }
   }
 
+  function assetPhpRuntimes(asset) {
+    if (!asset) {
+      return [];
+    }
+    const raw = Array.isArray(asset.php_runtimes)
+      ? asset.php_runtimes
+      : asset.hardware && Array.isArray(asset.hardware.php_runtimes)
+        ? asset.hardware.php_runtimes
+        : [];
+    return raw.filter((item) => typeof item === "string" && item.length > 0);
+  }
+
+  function assetSiteCount(asset) {
+    if (!asset) {
+      return 0;
+    }
+    if (typeof asset.domain_count === "number") {
+      return asset.domain_count;
+    }
+    return Array.isArray(asset.domains) ? asset.domains.length : 0;
+  }
+
   // ---------- Chat ----------
-  function populateDomainOptions() {
+  function populateChatDomainOptions() {
+    const nodeSelect = el("chat-node-select");
     const select = el("chat-domain-input");
+    if (!select) {
+      return;
+    }
+    const nodeId = nodeSelect ? nodeSelect.value : "";
+    const current = select.value;
+    const asset = state.assets.find((item) => item.node_id === nodeId) || null;
+    const domains = asset && Array.isArray(asset.domains)
+      ? asset.domains
+      : state.domains.filter((entry) => entry && entry.node_id === nodeId);
+    select.textContent = "";
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = "All sites (webhost-wide)";
+    select.appendChild(placeholder);
+    for (const entry of domains) {
+      if (!entry || !entry.domain) {
+        continue;
+      }
+      const option = document.createElement("option");
+      option.value = entry.domain;
+      option.textContent = entry.docroot
+        ? `${entry.domain} · ${entry.docroot}`
+        : entry.domain;
+      select.appendChild(option);
+    }
+    if (current && Array.from(select.options).some((option) => option.value === current)) {
+      select.value = current;
+    }
+  }
+
+  function populateWebhostOptions() {
+    const select = el("chat-node-select");
     if (!select) {
       return;
     }
@@ -273,20 +328,20 @@
     select.textContent = "";
     const placeholder = document.createElement("option");
     placeholder.value = "";
-    placeholder.textContent = "Select a domain from inventory";
+    placeholder.textContent = "Select a webhost";
     select.appendChild(placeholder);
-    for (const entry of state.domains) {
-      if (!entry || !entry.domain) {
-        continue;
-      }
+    for (const asset of state.assets) {
+      const sites = assetSiteCount(asset);
+      const php = assetPhpRuntimes(asset);
       const option = document.createElement("option");
-      option.value = entry.domain;
-      option.textContent = `${entry.domain} (${entry.node_id})`;
+      option.value = asset.node_id;
+      option.textContent = `${asset.node_id} · ${sites} sites${php.length > 0 ? ` · ${php.join(", ")}` : ""}`;
       select.appendChild(option);
     }
     if (current && Array.from(select.options).some((option) => option.value === current)) {
       select.value = current;
     }
+    populateChatDomainOptions();
   }
 
   function appendReportAttachment(card, artifact) {
@@ -385,6 +440,7 @@
 
   function renderChat() {
     const banner = el("chat-scope-banner");
+    const pill = el("chat-scope-pill");
     const stream = el("chat-stream");
     const msgInput = el("chat-message-input");
     const sendBtn = el("btn-chat-send");
@@ -393,13 +449,19 @@
     }
 
     const s = state.chatSession;
-    const locked = Boolean(s && s.domain);
+    const locked = Boolean(s && s.node_id);
     msgInput.disabled = !locked;
     sendBtn.disabled = !locked;
     stream.textContent = "";
+    if (pill) {
+      pill.hidden = !locked;
+      pill.textContent = locked
+        ? `WEBHOST ${s.node_id} · ${s.site_count || 0} sites · GLOBAL PHP ${(s.php_runtimes || []).join(", ") || "none reported"}`
+        : "";
+    }
 
     if (!locked) {
-      banner.textContent = "Select a domain from inventory above to lock a read-only diagnostic scope.";
+      banner.textContent = "Select a webhost from inventory above, optionally focus one site, then lock the read-only scope.";
       const empty = document.createElement("div");
       empty.className = "empty-state";
       const icon = document.createElement("span");
@@ -407,16 +469,19 @@
       icon.innerHTML = ICONS.emptyChat;
       const title = document.createElement("div");
       title.className = "empty-title";
-      title.textContent = "No domain locked";
+      title.textContent = "No webhost locked";
       const sub = document.createElement("div");
       sub.className = "empty-sub";
-      sub.textContent = "Lock a domain from inventory to inspect modified PHP files, error logs, or vhost configuration.";
+      sub.textContent = "Lock a webhost to inspect global PHP runtimes, services, resources, or host-wide persistence.";
       empty.append(icon, title, sub);
       stream.appendChild(empty);
       return;
     }
 
-    banner.textContent = `Scope: ${s.domain} on ${s.node_id} (${s.scoped_docroot}) | Read-only tools active | ${state.lastTurnCallsCount}/${s.max_calls_per_turn} calls`;
+    const globalPhp = (s.php_runtimes || []).join(", ") || "none reported";
+    banner.textContent = s.focus_domain
+      ? `Focus: ${s.focus_domain} on ${s.node_id} (${s.scoped_docroot}) | ${s.site_count} sites on webhost | global PHP: ${globalPhp} | ${state.lastTurnCallsCount}/${s.max_calls_per_turn} calls`
+      : `Webhost-wide: ${s.node_id} | ${s.site_count} sites | global PHP: ${globalPhp} | host-level read-only checks only | ${state.lastTurnCallsCount}/${s.max_calls_per_turn} calls`;
 
     if (!s.messages || s.messages.length === 0) {
       const empty = document.createElement("div");
@@ -426,10 +491,14 @@
       icon.innerHTML = ICONS.emptyChat;
       const title = document.createElement("div");
       title.className = "empty-title";
-      title.textContent = `Scope locked to ${s.domain}`;
+      title.textContent = s.focus_domain
+        ? `Focused on ${s.focus_domain}`
+        : `Webhost ${s.node_id} · ${s.site_count} sites`;
       const sub = document.createElement("div");
       sub.className = "empty-sub";
-      sub.textContent = "Ask about modified PHP files, error logs, or vhost configuration.";
+      sub.textContent = s.focus_domain
+        ? `Ask about modified PHP files, error logs, or this vhost. Global PHP or service changes affect all ${s.site_count} sites on ${s.node_id}.`
+        : "Ask about global PHP runtimes, lsws/nginx/apache2 services, resources, or host-wide persistence. Select a focus domain for docroot/log diagnostics.";
       empty.append(icon, title, sub);
       stream.appendChild(empty);
       return;
@@ -441,23 +510,28 @@
 
   async function lockDomainScope(ev) {
     ev.preventDefault();
-    const domain = el("chat-domain-input").value.trim();
-    if (!domain) {
-      setError("Select a domain from inventory to lock investigation scope.");
+    const nodeId = el("chat-node-select").value.trim();
+    const focusDomain = el("chat-domain-input").value.trim();
+    if (!nodeId) {
+      setError("Select a webhost from inventory to lock investigation scope.");
       return;
     }
     setError(null);
-    setLoading(true, `Resolving ${domain} in domains_inventory...`);
+    setLoading(true, `Locking webhost ${nodeId}...`);
     try {
+      const body = { node_id: nodeId };
+      if (focusDomain.length > 0) {
+        body.domain = focusDomain;
+      }
       const data = await apiCall("/api/admin/chat/sessions", {
         method: "POST",
-        body: JSON.stringify({ domain }),
+        body: JSON.stringify(body),
       });
       state.chatSession = data.session;
       state.lastTurnCallsCount = 0;
       renderChat();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to lock domain scope");
+      setError(err instanceof Error ? err.message : "Failed to lock webhost scope");
     } finally {
       setLoading(false);
     }
@@ -634,8 +708,8 @@
     if (!text) {
       return;
     }
-    if (!state.chatSession || !state.chatSession.domain) {
-      setError("Lock a domain scope before sending a diagnostic request.");
+    if (!state.chatSession || !state.chatSession.node_id) {
+      setError("Lock a webhost scope before sending a diagnostic request.");
       return;
     }
     setError(null);
@@ -886,7 +960,7 @@
       }
 
       state.domains = Array.isArray(data.domains) ? data.domains : [];
-      populateDomainOptions();
+      populateChatDomainOptions();
       state.jobs = data.jobs || [];
       if (
         state.jobs.length > 0 &&
@@ -1138,6 +1212,7 @@
     try {
       const data = await apiCall("/api/admin/itop/assets");
       state.assets = data.assets || [];
+      populateWebhostOptions();
       renderAssets();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load assets");
@@ -1164,23 +1239,106 @@
       const tr = document.createElement("tr");
       const hw = asset.hardware || {};
       const profile = asset.profile || {};
-      const cells = [
-        { value: asset.node_id, mono: true },
-        { value: profile.asset_name || "", mono: false },
-        { value: profile.codename || "", mono: true },
-        { value: [hw.brand, hw.model].filter(Boolean).join(" / "), mono: false },
-        { value: profile.serial_override || hw.serial_number || "", mono: true },
-        { value: (asset.active_services || []).join(", "), mono: true },
-        { value: (asset.domains || []).map((d) => d.domain).join(", "), mono: true },
-      ];
-      for (const cell of cells) {
-        const td = document.createElement("td");
-        if (cell.mono) {
-          td.className = "mono";
-        }
-        td.textContent = cell.value;
-        tr.appendChild(td);
+      const phpRuntimes = assetPhpRuntimes(asset);
+      const sites = assetSiteCount(asset);
+
+      // 1. WEBHOST: node_id + asset_name / codename subtitle
+      const webhostTd = document.createElement("td");
+      const webhostId = document.createElement("div");
+      webhostId.className = "mono";
+      webhostId.textContent = asset.node_id;
+      webhostTd.appendChild(webhostId);
+      const subtitle = [profile.asset_name, profile.codename].filter(Boolean).join(" · ");
+      if (subtitle.length > 0) {
+        const sub = document.createElement("div");
+        sub.className = "cell-sub";
+        sub.textContent = subtitle;
+        webhostTd.appendChild(sub);
       }
+      tr.appendChild(webhostTd);
+
+      // 2. BRAND / MODEL + serial subtitle
+      const brandTd = document.createElement("td");
+      const brandLine = document.createElement("div");
+      brandLine.textContent = [hw.brand, hw.model].filter(Boolean).join(" / ") || "Unknown hardware";
+      brandTd.appendChild(brandLine);
+      const serial = profile.serial_override || hw.serial_number || "";
+      if (serial.length > 0) {
+        const sn = document.createElement("div");
+        sn.className = "cell-sub mono";
+        sn.textContent = `SN ${serial}`;
+        brandTd.appendChild(sn);
+      }
+      tr.appendChild(brandTd);
+
+      // 3. SPECS: CPU · RAM on line 1, Disk on line 2
+      const specsTd = document.createElement("td");
+      const specs = document.createElement("div");
+      specs.className = "specs-cell mono";
+      const cpuRam = [hw.cpu_cores ? `${hw.cpu_cores} CPU` : "", hw.ram_total_mb ? `${hw.ram_total_mb} MB` : ""]
+        .filter(Boolean)
+        .join(" · ");
+      const cpuLine = document.createElement("div");
+      cpuLine.textContent = cpuRam || "n/a";
+      specs.appendChild(cpuLine);
+      const diskLine = document.createElement("div");
+      diskLine.className = "cell-sub";
+      diskLine.textContent = hw.disk_total_gb
+        ? `Disk ${hw.disk_used_gb ?? "?"} / ${hw.disk_total_gb} GB`
+        : "Disk n/a";
+      specs.appendChild(diskLine);
+      specsTd.appendChild(specs);
+      tr.appendChild(specsTd);
+
+      // 4. STACK & PHP: web server + global PHP badges + DB service summary
+      const stackTd = document.createElement("td");
+      const stack = document.createElement("div");
+      stack.className = "stack-cell";
+      const badges = document.createElement("div");
+      badges.className = "stack-badges";
+      const services = asset.active_services || [];
+      const webServers = services.filter((svc) => ["lsws", "nginx", "apache2"].includes(svc));
+      for (const server of webServers) {
+        const tag = document.createElement("span");
+        tag.className = "pill mono";
+        tag.textContent = server;
+        badges.appendChild(tag);
+      }
+      for (const runtime of phpRuntimes) {
+        const tag = document.createElement("span");
+        tag.className = "pill mono badge-new";
+        tag.textContent = runtime;
+        badges.appendChild(tag);
+      }
+      if (badges.childElementCount === 0) {
+        const tag = document.createElement("span");
+        tag.className = "pill mono";
+        tag.textContent = "stack unknown";
+        badges.appendChild(tag);
+      }
+      stack.appendChild(badges);
+      const dbServices = services.filter((svc) => !["lsws", "nginx", "apache2", "php-fpm"].includes(svc));
+      if (dbServices.length > 0) {
+        const dbLine = document.createElement("div");
+        dbLine.className = "cell-sub mono";
+        dbLine.textContent = dbServices.join(", ");
+        stack.appendChild(dbLine);
+      }
+      stackTd.appendChild(stack);
+      tr.appendChild(stackTd);
+
+      // 5. SITES: clickable pill opening drawer hosted-sites list
+      const sitesTd = document.createElement("td");
+      const sitesBtn = document.createElement("button");
+      sitesBtn.type = "button";
+      sitesBtn.className = "pill sites-pill mono";
+      sitesBtn.textContent = `${sites} ${sites === 1 ? "site" : "sites"}`;
+      sitesBtn.setAttribute("aria-label", `View ${sites} hosted sites on ${asset.node_id}`);
+      sitesBtn.addEventListener("click", () => openAssetEditor(asset.node_id, true));
+      sitesTd.appendChild(sitesBtn);
+      tr.appendChild(sitesTd);
+
+      // 6. ACTIONS
       const actionTd = document.createElement("td");
       const editBtn = document.createElement("button");
       editBtn.type = "button";
@@ -1193,14 +1351,94 @@
     }
   }
 
-  function openAssetEditor(nodeId) {
+  function renderHostedSites(asset, filterText) {
+    const list = el("hosted-sites-list");
+    const count = el("hosted-sites-count");
+    if (!list) {
+      return;
+    }
+    const domains = asset && Array.isArray(asset.domains) ? asset.domains : [];
+    if (count) {
+      count.textContent = String(domains.length);
+    }
+    list.textContent = "";
+    const needle = (filterText || "").trim().toLowerCase();
+    const visible = domains.filter((entry) => {
+      if (needle.length === 0) {
+        return true;
+      }
+      return (
+        String(entry.domain || "").toLowerCase().includes(needle) ||
+        String(entry.docroot || "").toLowerCase().includes(needle)
+      );
+    });
+    if (visible.length === 0) {
+      const li = document.createElement("li");
+      li.className = "hosted-site";
+      const empty = document.createElement("div");
+      empty.className = "hosted-site-meta";
+      empty.textContent = domains.length === 0 ? "No hosted sites reported." : "No hosted sites match the filter.";
+      li.appendChild(empty);
+      list.appendChild(li);
+      return;
+    }
+    for (const entry of visible) {
+      const li = document.createElement("li");
+      li.className = "hosted-site";
+      const domain = document.createElement("div");
+      domain.className = "hosted-site-domain";
+      domain.textContent = entry.domain || "";
+      li.appendChild(domain);
+      const meta = document.createElement("div");
+      meta.className = "hosted-site-meta";
+      meta.textContent = [entry.docroot, entry.web_server].filter(Boolean).join(" · ");
+      li.appendChild(meta);
+      list.appendChild(li);
+    }
+  }
+
+  function openAssetEditor(nodeId, focusSites) {
     const asset = state.assets.find((item) => item.node_id === nodeId);
     if (!asset) {
       return;
     }
     const profile = asset.profile || {};
+    const hw = asset.hardware || {};
+    const phpRuntimes = assetPhpRuntimes(asset);
+    const sites = assetSiteCount(asset);
     state.editingNodeId = nodeId;
     el("asset-edit-node").textContent = nodeId;
+    const sub = [profile.asset_name, profile.codename].filter(Boolean).join(" · ");
+    if (el("asset-drawer-sub")) {
+      el("asset-drawer-sub").textContent = sub || asset.hostname || "";
+    }
+    el("drawer-hardware").textContent = [hw.brand, hw.model].filter(Boolean).join(" / ") || "n/a";
+    el("drawer-serial").textContent = profile.serial_override || hw.serial_number || "n/a";
+    el("drawer-disk").textContent = hw.disk_total_gb
+      ? `${hw.disk_used_gb ?? "?"} / ${hw.disk_total_gb} GB`
+      : "n/a";
+    el("drawer-ip").textContent = (hw.ip_addresses || []).join(", ") || "n/a";
+    el("drawer-services").textContent = (asset.active_services || []).join(", ") || "n/a";
+    const phpBox = el("drawer-php");
+    phpBox.textContent = "";
+    if (phpRuntimes.length === 0) {
+      const none = document.createElement("span");
+      none.className = "muted";
+      none.textContent = "none reported";
+      phpBox.appendChild(none);
+    } else {
+      for (const runtime of phpRuntimes) {
+        const tag = document.createElement("span");
+        tag.className = "pill mono badge-new";
+        tag.textContent = runtime;
+        phpBox.appendChild(tag);
+      }
+    }
+    el("drawer-php-note").textContent = `PHP runtime applies globally to all ${sites} sites on this webhost.`;
+    if (el("hosted-sites-filter")) {
+      el("hosted-sites-filter").value = "";
+    }
+    renderHostedSites(asset, "");
     el("asset-field-name").value = profile.asset_name || "";
     el("asset-field-codename").value = profile.codename || "";
     el("asset-field-organization").value = profile.organization || "";
@@ -1211,6 +1449,9 @@
     const drawer = el("asset-drawer");
     if (drawer) {
       drawer.hidden = false;
+    }
+    if (focusSites && el("hosted-sites-filter")) {
+      el("hosted-sites-filter").focus();
     }
   }
 
@@ -1245,6 +1486,7 @@
       });
       closeAssetEditor();
       await loadAssets();
+      await loadDiff();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save asset metadata");
     } finally {
@@ -1290,6 +1532,7 @@
 
   async function enterApp() {
     await loadJobs();
+    await loadAssets();
     if (state.activeTab === "assets") {
       await loadAssets();
       await loadDiff();
@@ -1426,6 +1669,11 @@
 
     el("scope-form").addEventListener("submit", (ev) => {
       void lockDomainScope(ev);
+    });
+    el("chat-node-select").addEventListener("change", () => populateChatDomainOptions());
+    el("hosted-sites-filter").addEventListener("input", (ev) => {
+      const asset = state.assets.find((item) => item.node_id === state.editingNodeId) || null;
+      renderHostedSites(asset, ev.target.value || "");
     });
 
     el("chat-form").addEventListener("submit", (ev) => {

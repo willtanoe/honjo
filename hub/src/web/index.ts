@@ -257,22 +257,26 @@ export function renderOperationalConsoleHtml(): string {
         <div class="chat-head">
           <div>
             <h2 id="heading-chat" class="view-title">Chat</h2>
-            <p class="view-sub">Read-only domain diagnostics on a locked server scope</p>
+            <p class="view-sub">Read-only webhost-first diagnostics with optional site focus</p>
           </div>
         </div>
 
         <form id="scope-form" class="scope-form">
-          <select id="chat-domain-input" class="select-control mono" aria-label="Domain to lock">
-            <option value="">Select a domain from inventory</option>
+          <select id="chat-node-select" class="select-control mono" aria-label="Webhost to lock">
+            <option value="">Select a webhost</option>
           </select>
-          <button type="submit" class="btn btn-primary btn-sm">Lock Domain</button>
+          <select id="chat-domain-input" class="select-control mono" aria-label="Optional focus domain">
+            <option value="">All sites (webhost-wide)</option>
+          </select>
+          <button type="submit" class="btn btn-primary btn-sm">Lock Webhost</button>
         </form>
 
+        <div id="chat-scope-pill" class="scope-pill mono" aria-live="polite" hidden></div>
         <div id="chat-scope-banner" class="scope-banner mono" aria-live="polite"></div>
         <div id="chat-stream" class="chat-stream" aria-live="polite"></div>
 
         <form id="chat-form" class="chat-composer">
-          <textarea id="chat-message-input" class="composer-input" placeholder="Inspect recent PHP changes, error logs, or vhost config..." aria-label="Chat message" disabled></textarea>
+          <textarea id="chat-message-input" class="composer-input" placeholder="Ask about global PHP, services, persistence, or a focused site..." aria-label="Chat message" disabled></textarea>
           <button id="btn-chat-send" type="submit" class="send-btn" aria-label="Send message" disabled>
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12l16-8-6 16-2.5-6.5L4 12z"/></svg>
           </button>
@@ -393,17 +397,15 @@ export function renderOperationalConsoleHtml(): string {
         </div>
 
         <div id="assets-table-wrap" class="table-scroll">
-          <table class="data-table" aria-describedby="heading-assets">
+          <table class="data-table asset-webhost-table" aria-describedby="heading-assets">
             <thead>
               <tr>
-                <th scope="col">Node ID</th>
-                <th scope="col">Asset Name</th>
-                <th scope="col">Codename</th>
-                <th scope="col">Brand / Model</th>
-                <th scope="col">SN</th>
-                <th scope="col">Services</th>
-                <th scope="col">Domains</th>
-                <th scope="col">Actions</th>
+                <th scope="col">WEBHOST</th>
+                <th scope="col">BRAND / MODEL</th>
+                <th scope="col">SPECS</th>
+                <th scope="col">STACK &amp; PHP</th>
+                <th scope="col">SITES</th>
+                <th scope="col">ACTIONS</th>
               </tr>
             </thead>
             <tbody id="asset-table-body"></tbody>
@@ -415,14 +417,36 @@ export function renderOperationalConsoleHtml(): string {
         <aside class="drawer-panel" role="dialog" aria-modal="true" aria-labelledby="asset-drawer-title">
           <div class="drawer-head">
             <div>
-              <div class="section-label">Edit Asset Metadata</div>
+              <div class="section-label">Webhost Details</div>
               <h3 id="asset-drawer-title" class="drawer-title mono"><span id="asset-edit-node"></span></h3>
+              <div id="asset-drawer-sub" class="drawer-sub mono"></div>
             </div>
             <button id="btn-asset-close" type="button" class="icon-btn" aria-label="Close drawer">
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></svg>
             </button>
           </div>
-          <form id="asset-edit-form" class="asset-edit-form">
+          <section class="drawer-section" aria-labelledby="drawer-system-heading">
+            <h4 id="drawer-system-heading" class="section-label">System &amp; Global PHP</h4>
+            <dl class="kv drawer-kv">
+              <div><dt>Hardware</dt><dd id="drawer-hardware" class="mono"></dd></div>
+              <div><dt>Serial</dt><dd id="drawer-serial" class="mono"></dd></div>
+              <div><dt>Disk</dt><dd id="drawer-disk" class="mono"></dd></div>
+              <div><dt>Management IP</dt><dd id="drawer-ip" class="mono"></dd></div>
+              <div><dt>Services</dt><dd id="drawer-services" class="mono"></dd></div>
+              <div><dt>Global PHP</dt><dd id="drawer-php" class="php-badges"></dd></div>
+            </dl>
+            <p id="drawer-php-note" class="drawer-note"></p>
+          </section>
+          <section class="drawer-section" aria-labelledby="drawer-sites-heading">
+            <div class="drawer-section-head">
+              <h4 id="drawer-sites-heading" class="section-label">Hosted Sites (<span id="hosted-sites-count">0</span>)</h4>
+              <input id="hosted-sites-filter" class="input-control input-sm" type="search" placeholder="Filter domains or docroot" aria-label="Filter hosted sites">
+            </div>
+            <ul id="hosted-sites-list" class="hosted-sites-list"></ul>
+          </section>
+          <section class="drawer-section" aria-labelledby="drawer-metadata-heading">
+            <h4 id="drawer-metadata-heading" class="section-label">Asset Metadata</h4>
+            <form id="asset-edit-form" class="asset-edit-form">
             <div class="form-field">
               <label class="field-label" for="asset-field-name">Asset Name</label>
               <input id="asset-field-name" class="input-control mono" type="text" maxlength="256">
@@ -455,7 +479,8 @@ export function renderOperationalConsoleHtml(): string {
               <button id="btn-asset-cancel" type="button" class="btn btn-ghost">Cancel</button>
               <button id="btn-asset-save" type="submit" class="btn btn-primary">Save Metadata</button>
             </div>
-          </form>
+            </form>
+          </section>
         </aside>
       </div>
 

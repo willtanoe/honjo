@@ -174,11 +174,11 @@ describe("Phase 5: iTop CSV escaping and export", () => {
     const serversLines = servers.split("\r\n").filter((line) => line.length > 0);
     assert.equal(
       serversLines[0],
-      "name,codename,org_id->name,brand_id->name,model_id->name,serialnumber,osfamily_id->name,cpu,ram,managementip,location_id->name,status,environment,notes",
+      "name,codename,org_id->name,brand_id->name,model_id->name,serialnumber,osfamily_id->name,cpu,ram,managementip,location_id->name,status,environment,notes,php_runtimes,domain_count",
     );
     assert.match(
       serversLines[1] ?? "",
-      /^"web-01,primary",'=WEB01,"Acme, Inc\.",Dell Inc\.,PowerEdge R640,ABC1234,ubuntu,8,16384 MB,10\.0\.2\.15,DC1,production,production,'\+notes$/,
+      /^"web-01,primary",'=WEB01,"Acme, Inc\.",Dell Inc\.,PowerEdge R640,ABC1234,ubuntu,8,16384 MB,10\.0\.2\.15,DC1,production,production,'\+notes,,1$/,
     );
 
     const services = buildItopCsv("services", assets);
@@ -199,6 +199,47 @@ describe("Phase 5: iTop CSV escaping and export", () => {
     );
   });
 
+  it("exports host-global php_runtimes and per-webhost domain_count, keeping domains as 1:N rows", async () => {
+    const repo = new InMemoryAgentRepository();
+    const base = buildTelemetry();
+    const now = new Date("2026-12-18T11:00:00Z");
+    const multiSite: TelemetryPayload = {
+      ...base,
+      domains: [
+        ...base.domains,
+        {
+          domain: "tenant-b.example.com",
+          docroot: "/var/www/tenant-b/public_html",
+          web_server: "lsws",
+          runtime_version: "lsphp83",
+          vhost_config_path: "/usr/local/lsws/conf/vhosts/tenant-b.conf",
+        },
+      ],
+      hardware_info: {
+        ...(base.hardware_info ?? {
+          brand: null,
+          model: null,
+          serial_number: null,
+          cpu_cores: null,
+          ram_total_mb: null,
+          ip_addresses: [],
+        }),
+        php_runtimes: ["lsphp83", "lsphp74"],
+      },
+    };
+    await repo.recordTelemetry(IDENTITY, multiSite, now);
+    const assets = await repo.listAssetNodes();
+
+    const servers = buildItopCsv("servers", assets);
+    const serverLines = servers.split("\r\n").filter((line) => line.length > 0);
+    assert.ok(serverLines[0]?.endsWith("php_runtimes,domain_count"));
+    assert.match(serverLines[1] ?? "", /,lsphp83; lsphp74,2$/);
+
+    const domains = buildItopCsv("domains", assets);
+    const domainLines = domains.split("\r\n").filter((line) => line.length > 0);
+    assert.equal(domainLines.length, 3, "header + 2 domain rows");
+  });
+
   it("validates optional hardware_info and active_services with backward compatibility", () => {
     const withHardware = validateTelemetryPayload(buildTelemetry());
     assert.equal(withHardware.ok, true);
@@ -215,6 +256,26 @@ describe("Phase 5: iTop CSV escaping and export", () => {
       hardware_info: { ...(badHardware.hardware_info ?? {}), unexpected: true },
     };
     assert.equal(validateTelemetryPayload(badRecord).ok, false);
+
+    const withPhp = buildTelemetry();
+    const phpRecord = {
+      ...withPhp,
+      hardware_info: {
+        ...(withPhp.hardware_info ?? {}),
+        php_runtimes: ["lsphp83", "lsphp74"],
+      },
+    };
+    const phpValid = validateTelemetryPayload(phpRecord);
+    assert.equal(phpValid.ok, true);
+    assert.deepEqual(
+      phpValid.ok ? phpValid.data.hardware_info?.php_runtimes : null,
+      ["lsphp83", "lsphp74"],
+    );
+    const nullPhp = {
+      ...withPhp,
+      hardware_info: { ...(withPhp.hardware_info ?? {}), php_runtimes: null },
+    };
+    assert.equal(validateTelemetryPayload(nullPhp).ok, true);
   });
 });
 
@@ -246,8 +307,16 @@ describe("Phase 5: Admin iTop API", () => {
     });
     assert.equal(list.statusCode, 200);
     const listJson = JSON.parse(list.text) as {
-      assets: { node_id: string; hardware: { brand: string }; active_services: string[] }[];
+      assets: {
+        node_id: string;
+        hardware: { brand: string };
+        active_services: string[];
+        php_runtimes: string[];
+        domain_count: number;
+      }[];
     };
+    assert.equal(listJson.assets[0]?.domain_count, 1);
+    assert.deepEqual(listJson.assets[0]?.php_runtimes, []);
     assert.equal(listJson.assets.length, 1);
     assert.equal(listJson.assets[0]?.node_id, "node-01");
     assert.equal(listJson.assets[0]?.hardware.brand, "Dell Inc.");
@@ -348,6 +417,19 @@ describe("Phase 5: Admin iTop API", () => {
     assert.match(html.text, />Servers</);
     assert.match(html.text, />Services</);
     assert.match(html.text, />Domains</);
+    assert.match(html.text, /WEBHOST/);
+    assert.match(html.text, /BRAND \/ MODEL/);
+    assert.match(html.text, /SPECS/);
+    assert.match(html.text, /STACK &amp; PHP/);
+    assert.match(html.text, /SITES/);
+    assert.match(html.text, /ACTIONS/);
+    assert.match(html.text, /id="hosted-sites-list"/);
+    assert.match(html.text, /id="hosted-sites-filter"/);
+    assert.match(html.text, /id="drawer-php-note"/);
+    assert.match(html.text, /System &amp; Global PHP/);
+    assert.match(html.text, /Hosted Sites/);
+    assert.match(html.text, /id="chat-node-select"/);
+    assert.match(html.text, /All sites \(webhost-wide\)/);
     assert.match(html.text, /id="asset-edit-form"/);
 
     const js = await callAdmin(server, "GET", "/app.js");
@@ -355,5 +437,8 @@ describe("Phase 5: Admin iTop API", () => {
     assert.match(js.text, /\/api\/admin\/itop\/assets/);
     assert.match(js.text, /\/api\/admin\/itop\/export\$\{query\}/);
     assert.match(js.text, /mode=/);
+    assert.match(js.text, /hosted-sites-list/);
+    assert.match(js.text, /node_id: nodeId/);
+    assert.match(js.text, /PHP runtime applies globally to all/);
   });
 });
