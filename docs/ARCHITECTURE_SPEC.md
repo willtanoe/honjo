@@ -11,7 +11,7 @@ This document is the implementation reference for Honjo (Phases 1–8). Any endp
 
 ## 1. Components
 - **Agent (`/agent`):** Pure Rust static `musl` target. Outbound-only mTLS client; opens zero listening sockets. Collects telemetry, runs allowlisted read-only diagnostics, executes Ed25519-signed bundles, and performs signed self-update with rollback.
-- **Hub (`/hub`):** TypeScript (Node + Prisma/PostgreSQL). Serves mTLS `/api/agent/*` on one server and bearer-auth `/api/admin/*` + Operational Console on a separate plain-HTTP server. Uses Direct LLM API with strict JSON Schema Structured Outputs.
+- **Hub (`/hub`):** TypeScript (Node + Prisma/PostgreSQL). Serves mTLS `/api/agent/*` on one server and cookie-session/Bearer-auth `/api/admin/*` + Operational Console on a separate plain-HTTP server. Uses Direct LLM API with strict JSON Schema Structured Outputs.
 - **Contracts (`/contracts/json-schema`):** JSON Schemas are the source of truth: `telemetry.schema.json`, `heartbeat.schema.json`, `job-bundle.schema.json`, `llm-triage.schema.json`, `self-update.schema.json`, `laptri-narrative.schema.json`.
 
 ## 1A. Phase 8 — 3-Tier Health Cadence & Live Alerting
@@ -57,8 +57,12 @@ All routes require a verified client certificate (TLS 1.3); `node_id` is extract
 6. `GET /api/agent/updates/:version/download`
    - Downloads the signed release artifact only for an eligible canary node.
 
-## 4. Admin API (`/api/admin/*`, Bearer Auth, Isolated Server)
-Admin routes are served by `admin-server.ts` behind `admin-auth.ts` (constant-time bearer token, minimum 16 chars). The Admin server returns `404` for `/api/agent/*`; the Agent mTLS server returns `404` for `/api/admin/*`.
+## 4. Admin API (`/api/admin/*`, Isolated Server)
+Admin routes are served by `admin-server.ts` behind `admin-auth.ts`: standalone session-cookie login (`HttpOnly; SameSite=Strict; Path=/`, Secure on HTTPS, 12h TTL, revocable logout), CSRF Origin/Referer check for cookie-authenticated state-changing requests, login rate limit (10 failed attempts/min/IP → `429`), and backward-compatible `Authorization: Bearer <HONJO_ADMIN_TOKEN>` (constant-time compare, minimum 16 chars). The Admin server returns `404` for `/api/agent/*`; the Agent mTLS server returns `404` for `/api/admin/*`.
+
+- `POST /api/admin/auth/login` — `{ username, password }`; sets session cookie.
+- `POST /api/admin/auth/logout` — revokes session and clears cookie.
+- `GET /api/admin/auth/me` — session status (`200` authenticated or `401`).
 
 - `GET /api/admin/acc/jobs?status=&severity=`
 - `POST /api/admin/acc/jobs/:id/approve` — requires `{ confirm: true, ttl_seconds? }`; signs `ExecutionBundle` with Ed25519 and persists signature/TTL.
@@ -75,6 +79,7 @@ Admin routes are served by `admin-server.ts` behind `admin-auth.ts` (constant-ti
 - `GET /api/admin/itop/diff?type=servers|services|domains` — reconciliation summary (`synced`, `drift`, `new`, `orphan`) + per-row diffs.
 - `POST /api/admin/itop/baseline/autofill` — copy metadata into empty `AssetProfile` fields from matching baseline rows without overwriting manual values.
 - `GET /api/admin/itop/export?type=servers|services|domains&mode=full|delta` — smart merged CSV when baseline exists (preserve extra baseline columns, update technical columns, delta=NEW+DRIFT), falling back to standard Phase 5 export when no baseline exists.
+- `GET /api/admin/reports` — list persisted report artifacts (`id`, `title`, period, filename, byte size, sheets, download URL).
 - `GET /api/admin/reports/:id/download` — download generated `.xlsx` with `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`, `Content-Disposition: attachment`, audit log.
 - `GET /api/admin/health` — fleet health summary + per-webhost `NodeHealthState` (global PHP, site count) + open `HealthAlert`s.
 - `GET /api/admin/health/alerts?status=open|resolved|all` — list health alerts.
@@ -118,7 +123,7 @@ Reject LLM-generated plans automatically if:
 - Hardware collector reads `/sys/class/dmi/id/*`, `/proc/meminfo`, `/proc/cpuinfo`, `/proc/net/fib_trie`, `/proc/net/if_inet6`, well-known global PHP directories (`/usr/local/lsws/lsphp*`, `/etc/php/*`, `/opt/remi/php*`, `/run/php/*`), and process comm/cmdline without shell/subprocess. PHP runtimes are normalized, deduplicated, sorted, and fail-soft (`[]` when unavailable). Missing DMI/permission errors are fail-soft: null fields + collector warnings.
 
 ## 9. Persistence (PostgreSQL via Prisma)
-Models: `Node`, `DomainInventory`, `TelemetrySnapshot`, `Finding`, `Job`, `DiagnosticJob`, `ChatSession` (domain/node/docroot/vhost nullable for general sessions), `ChatMessage`, `UpdateRelease`, `AssetProfile` (1:1 Node), `ItopBaselineImport` (`asset_type`, `filename`, `headers_json`, `row_count`, `uploaded_by`, `created_at`), `ItopBaselineRow` (`row_index`, `reconciliation_key`, `serial_number`, `hostname`, `management_ip`, `raw_row_json`), `ReportArtifact` (`chat_session_id`, `chat_message_id`, `report_type`, `title`, `period_start`, `period_end`, `filename`, `mime_type`, `byte_size`, `storage_path`, `summary_json`, `created_at`), `AuditLog`.
+Models: `Node`, `DomainInventory`, `TelemetrySnapshot`, `Finding`, `Job`, `DiagnosticJob`, `ChatSession` (domain/node/docroot/vhost nullable for general sessions), `ChatMessage`, `UpdateRelease`, `NodeHealthState` (1:1 `Node`, upserted per heartbeat: status, lastHeartbeatAt, uptime, load, CPU, RAM/swap, root disk/inode, `service_states_json`, `last_triggers_json`, `updated_at`), `HealthAlert` (`alert_key`, `kind`, `severity`, `status`, `summary`, `detail`, `first_seen_at`, `last_seen_at`, `resolved_at`; one open row per `(nodeId, alertKey)`, isolated from ACC), `AssetProfile` (1:1 Node), `ItopBaselineImport` (`asset_type`, `filename`, `headers_json`, `row_count`, `uploaded_by`, `created_at`), `ItopBaselineRow` (`row_index`, `reconciliation_key`, `serial_number`, `hostname`, `management_ip`, `raw_row_json`), `ReportArtifact` (`chat_session_id`, `chat_message_id`, `report_type`, `title`, `period_start`, `period_end`, `filename`, `mime_type`, `byte_size`, `storage_path`, `summary_json`, `created_at`), `AuditLog`.
 
 `PrismaAgentRepository` and `InMemoryAgentRepository` implement the same `HubRepository` contract. Servers default to Prisma when `DATABASE_URL` is set.
 
@@ -141,7 +146,7 @@ Each item is `SYNCED` (all managed fields equal), `DRIFT` (with `diffs: {field, 
 - `ReportArtifact` stored under configured `HONJO_REPORT_STORAGE_DIR` (default `storage/reports`), downloadable via Admin API. Chat attachment card shows filename monospace, period, sheet list, byte size, and `Download .xlsx`.
 
 ## 12. Operational Console UI
-Refined dark + light token console (`hub/src/web/`, `[data-theme="light"]`): standalone login page, 4-tab shell (`Inbox`, `Chat`, `Laptri`, `Assets`), ACC Queue + Detail/Gate ACC (TTL, digest, evidence, confirmation guard/Escape cancel), webhost-first Chat (select webhost + optional focus domain, read-only diagnostics, global PHP/site-count visibility), Laptri workspace (period prompts, chat attachment cards, persisted Generated Reports list), and Assets (iTop Export) with one-row-per-webhost table (`WEBHOST`, `BRAND / MODEL`, `SPECS`, `STACK & PHP`, `SITES`, `ACTIONS`), clickable site-count pill, 3-section slide-over drawer (System & Global PHP, Hosted Sites searchable list, Asset Metadata form), baseline upload/status/diff/autofill, and delta/full merged CSV export.
+Refined dark + light token console (`hub/src/web/`, `[data-theme="light"]`, `color-scheme` synced): standalone full-screen login page, 5-tab shell (`Health` default landing, `Inbox`, `Chat`, `Laptri`, `Assets`), theme toggle in login/topbar, ACC Queue + Detail/Gate ACC (local expiry display, deduplicated status, TTL, digest, evidence, confirmation guard/Escape cancel), webhost-first Chat (select webhost + optional focus domain, disabled focus selector until webhost chosen, read-only diagnostics, global PHP/site-count pill), Laptri workspace (period prompts, chat attachment cards, persisted Generated Reports list with readable period ranges), Health tab (fleet summary pills, `Live · 30s` polling paused when hidden/signed out, open alerts strip with Investigate, webhost table with load/memory/disk/inode bars, service chips, last-seen relative + tooltip, Inspect), and Assets with one-row-per-webhost table (`WEBHOST`, `BRAND / MODEL`, `SPECS`, `STACK & PHP`, `SITES`, `ACTIONS`), clickable site-count pill, 3-section slide-over drawer with sticky header/footer (System & Global PHP, Hosted Sites searchable list, Asset Metadata form), baseline upload/status/diff/autofill, and delta/full merged CSV export. All selects/native menus follow active `color-scheme`; drawer/modal/login stack above the sticky topbar (`z-index` 200/300 vs topbar 60).
 
 ## 13. Phased Roadmap (Implemented)
 - **Phase 1 (Foundation):** Monorepo, JSON schemas, PostgreSQL schema, Hub mTLS agent endpoints + inventory auto-discovery, Rust Agent collectors/heartbeat/mTLS.
@@ -150,4 +155,6 @@ Refined dark + light token console (`hub/src/web/`, `[data-theme="light"]`): sta
 - **Phase 4 (Production Readiness & Persistence):** full Prisma repository, build-time public key injection + release compile gate, systemd hardening, musl build script, env template.
 - **Phase 5 (iTop Inventory & CSV Export):** hardware/service collectors, `AssetProfile`, Admin iTop assets API, iTop CSV export with formula guard, Assets UI.
 - **Phase 6 (iTop Baseline, Diff & Smart Merged Export):** strict CSV parser, baseline imports, reconciliation SN→hostname→IP, auto-fill, smart merged delta/full exporter, diff UI.
-- **Phase 7 (Laptri via Chat & XLSX):** strict narrative schema, deterministic aggregator, LLM drafter, 3-sheet XLSX builder with sanitization, read-only `generate_laptri_xlsx` chat tool, report download endpoint + audit, chat attachment card.
+- **Phase 7 (Laptri via Chat & XLSX):** strict narrative schema, deterministic aggregator, LLM drafter, 3-sheet XLSX builder with sanitization, read-only `generate_laptri_xlsx` chat tool, report list/download endpoints + audit, chat attachment card.
+- **Phase 8 (Operational Health & 3-Tier Heartbeat):** strict heartbeat schema, read-only health collector with fail-soft procfs/statvfs, event-driven local alert watcher with hysteresis/cooldown, 3-tier scheduler (heartbeat/watch/inventory), `NodeHealthState` upsert persistence, `HealthAlert` evaluator isolated from ACC, offline detection, admin health endpoints, and 5th `Health` console tab with preview seeds.
+- **UI hardening pass:** local timestamp formatting, light-mode `color-scheme`/contrast, drawer sticky header/footer and z-index stacking, diff priority sorting, composer/chat copy polish, and cron-persistence blast-radius warning in preview seed.

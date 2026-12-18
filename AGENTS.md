@@ -33,7 +33,7 @@ Read `docs/ARCHITECTURE_SPEC.md` before writing any code. Every rule below is **
 
 ## 3. Stack & Boundary Rules
 - **Agent (`/agent`):** Pure Rust. Target static Linux binary (`musl`). Minimize dependencies and RAM footprint.
-- **Hub & UI (`/hub`):** TypeScript (Node/Bun + Next.js) + PostgreSQL.
+- **Hub & UI (`/hub`):** TypeScript (Node.js runtime) + PostgreSQL (Prisma) + server-rendered static HTML/CSS/JS Operational Console (no Next.js build step).
 - **Contracts (`/contracts`):** JSON Schemas are the single source of truth. Never duplicate ad-hoc types that drift from `/contracts`.
 - **Direct LLM API:** Connect directly to LLM provider API via API key. Do NOT wrap external coding agents (like OpenCode) in the core pipeline.
 

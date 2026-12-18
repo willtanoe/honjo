@@ -122,7 +122,7 @@ No topbar, tabs, or dashboard content rendered. Full-canvas centered card (`max-
   3. `Chat`
   4. `Laptri`
   5. `Assets`
-- Right: online status pill, pending ACC pill, theme toggle (sun/moon), account pill, `Sign out`.
+- Right: online status pill (`X/Y Online`, plus `Degraded`/`Offline` pills when present), pending ACC pill, theme toggle (sun/moon), account pill, `Sign out`.
 
 ### Health (Phase 8)
 Fleet summary pills (`Online`, `Degraded`, `Offline`, `Open Alerts`), `Live · 30s` polling indicator + manual refresh (polling pauses on hidden tab or sign-out), an Open Alerts strip (severity dot, webhost, summary, first seen, `Investigate`), and a `Webhosts Health` table (one row per webhost): status dot + node/uptime/sites, load `m1 / m5 / m15`, memory bar + `%` (+ swap), disk bar + `%` + `used / total GB`, inode bar + `%` (amber >=85%, red >=95%), compact service chips (green active, red inactive/failed, muted unknown, including global PHP), relative `Last seen` with local tooltip, and `Inspect` action to Chat. Topbar shows `X/Y Online` plus `Degraded`/`Offline` pills when present.

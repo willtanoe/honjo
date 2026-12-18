@@ -13,7 +13,7 @@ These invariants are **non-negotiable** across all phases and components. Any ch
 - On `/api/agent/*`, `node_id` MUST be derived exclusively from the verified mTLS client certificate `CN`/`SAN`. Request body `node_id` fields MUST NEVER be trusted; body spoofing/unexpected properties are rejected (`additionalProperties: false`).
 - `/api/agent/*` MUST enforce strict request body size limits (`413 Payload Too Large`, streaming/chunked safe) to prevent OOM from compromised nodes.
 - `/api/agent/*` MUST NEVER access Admin operations (approving jobs, signing bundles, chat, reports, modifying policy, or reading other nodes' data).
-- The Admin server (`/api/admin/*`, bearer auth) MUST reject `/api/agent/*` routes; the Agent mTLS server MUST reject `/api/admin/*` routes.
+- The Admin server (`/api/admin/*`, session cookie or Bearer auth) MUST reject `/api/agent/*` routes; the Agent mTLS server MUST reject `/api/admin/*` routes.
 
 ## 3. Untrusted Telemetry & Indirect Prompt Injection Defense
 - All node telemetry (file paths, log lines, filenames, package descriptions, vhost configs, asset strings) is **UNTRUSTED** input.
@@ -44,7 +44,9 @@ These invariants are **non-negotiable** across all phases and components. Any ch
 - Self-update marker (`.update-pending.json`) is written before binary swap so a crash immediately after rename still reconciles/rolls back on restart.
 
 ## 7. Admin Auth, Exports & Data Handling
-- All `/api/admin/*` routes require bearer token auth (constant-time compare, minimum 16 chars); general/scoped chat, iTop, reports, ACC, triage, and updates all sit behind it.
+- All `/api/admin/*` routes require admin auth: standalone session cookie (`HttpOnly; SameSite=Strict; Path=/`, Secure on HTTPS, random 32-byte token, 12h TTL, revoked on logout) with CSRF Origin/Referer validation for state-changing cookie requests and login rate limiting (10 failed attempts/min/IP → `429`), OR backward-compatible `Authorization: Bearer <HONJO_ADMIN_TOKEN>` (constant-time compare, minimum 16 chars). General/webhost chat, iTop, reports, ACC, triage, updates, and health all sit behind it.
+- Client code must never store tokens or passwords in `localStorage`/`sessionStorage`; only the UI theme preference (`honjo-theme`) may be stored in `localStorage`.
+- Health alerts (`HealthAlert`) are operational notifications only and MUST remain separate from `Finding`/`Job`; they never enter ACC & Sign or produce signed ExecutionBundles.
 - Report artifacts are stored under configured `HONJO_REPORT_STORAGE_DIR` with path containment checks before read; downloads set `Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` + attachment disposition and are audit-logged.
 - CSV/XLSX exports MUST apply RFC 4180 quoting/escaping and anti-formula-injection (`'` prefix for text cells starting `=`, `+`, `-`, `@`), and MUST NOT emit Excel formula tags.
 - iTop baseline uploads are bounded at 5 MB and parsed with a strict RFC 4180 parser (BOM, quoted commas/newlines, malformed/oversized rejection).
@@ -55,7 +57,7 @@ These invariants are **non-negotiable** across all phases and components. Any ch
 - Dev-only fixtures (dev keys, stub LLMs, `.dev-certs`) MUST be explicitly gated behind test harnesses/local development; production release builds enforce injected public keys.
 - Audit logs must record baseline uploads, auto-fill, ACC approval/rejection, triage findings, report generation, and report downloads.
 
-## Phase 8 Health & Heartbeat Invariants
+## 9. Phase 8 Health & Heartbeat Invariants
 - `POST /api/agent/heartbeat` runs only behind the same mTLS verification as `/api/agent/telemetry`; `payload.node_id` MUST equal the verified client certificate CN/SAN, otherwise reject `403 node_id_mismatch`.
 - Heartbeat responses are minimal (`{ ok, status, server_time }`, optional signed self-update manifest) and MUST NEVER contain shell commands, execution actions, or mutation directives.
 - `NodeHealthState` is upserted/overwritten per webhost; Tier-1 heartbeats MUST NOT append `TelemetrySnapshot` rows. Only the slow Tier-3 inventory path may write telemetry snapshots.
