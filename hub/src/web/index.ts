@@ -24,6 +24,39 @@ export function renderOperationalConsoleHtml(): string {
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
+  <section id="login-page" class="login-page" aria-labelledby="login-title">
+    <div class="login-ambient" aria-hidden="true"></div>
+    <div class="login-card">
+      <div class="login-brand">
+        <span class="logo-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 4v5c0 4.2-2.8 7.5-7 9-4.2-1.5-7-4.8-7-9V7l7-4z"/><path d="M9.5 12.5l1.8 1.8 3.4-3.6"/></svg>
+        </span>
+        <div>
+          <h1 id="login-title" class="login-wordmark">Honjo</h1>
+          <p class="login-subtitle">Zero-Trust Operations Console</p>
+        </div>
+      </div>
+      <form id="login-form" class="login-form" novalidate>
+        <div class="form-field">
+          <label class="field-label" for="login-username">Username</label>
+          <input id="login-username" class="input-control" type="text" name="username" autocomplete="username" placeholder="admin" required>
+        </div>
+        <div class="form-field">
+          <label class="field-label" for="login-password">Password</label>
+          <div class="password-field">
+            <input id="login-password" class="input-control" type="password" name="password" autocomplete="current-password" placeholder="Password" required>
+            <button id="btn-toggle-password" type="button" class="icon-btn icon-btn-sm" aria-label="Show password" aria-pressed="false">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="2.5"/></svg>
+            </button>
+          </div>
+        </div>
+        <p id="login-error" class="login-error" role="alert" hidden></p>
+        <button id="btn-login-submit" type="submit" class="btn btn-primary login-submit">Sign in</button>
+      </form>
+    </div>
+  </section>
+
+  <div id="app-shell" hidden>
   <a class="skip-link" href="#main-workspace">Skip to main workspace</a>
 
   <header class="topbar">
@@ -53,8 +86,13 @@ export function renderOperationalConsoleHtml(): string {
     <div class="topbar-right">
       <span id="nodes-online-badge" class="status-pill mono"><span class="status-dot status-dot-online" aria-hidden="true"></span><span id="nodes-online-text">0 Online</span></span>
       <span id="pending-acc-badge" class="status-pill status-pill-warn mono">0 Pending ACC</span>
-      <button id="btn-change-token" type="button" class="icon-btn" aria-label="Change token or disconnect" title="Change token / disconnect">
-        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M11 12l8-8"/><path d="M16 4l3 3"/><path d="M14 6l3 3"/></svg>
+      <span id="account-chip" class="status-pill mono">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5 20c1.5-3.5 4-5 7-5s5.5 1.5 7 5"/></svg>
+        <span id="account-username">admin</span>
+      </span>
+      <button id="btn-signout" type="button" class="btn btn-ghost btn-sm" aria-label="Sign out">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4"/><path d="M15 16l4-4-4-4"/><path d="M19 12H9"/></svg>
+        <span>Sign out</span>
       </button>
     </div>
   </header>
@@ -379,23 +417,6 @@ export function renderOperationalConsoleHtml(): string {
     </section>
   </main>
 
-  <div id="auth-gate" class="auth-gate" role="dialog" aria-modal="true" aria-labelledby="auth-gate-title">
-    <div class="auth-card">
-      <div class="auth-brand">
-        <span class="logo-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 4v5c0 4.2-2.8 7.5-7 9-4.2-1.5-7-4.8-7-9V7l7-4z"/><path d="M9.5 12.5l1.8 1.8 3.4-3.6"/></svg>
-        </span>
-        <span class="app-title">Honjo</span>
-      </div>
-      <h2 id="auth-gate-title" class="auth-title">Connect to Hub</h2>
-      <p class="auth-sub">Enter the Admin Bearer Token to open the Operational Console.</p>
-      <form id="auth-form" class="auth-form">
-        <label class="field-label" for="admin-token-input">Admin Token</label>
-        <input id="admin-token-input" class="input-control mono" type="password" autocomplete="off" placeholder="Bearer token" required>
-        <button type="submit" class="btn btn-primary">Connect</button>
-      </form>
-      <p id="auth-error" class="auth-error" hidden></p>
-    </div>
   </div>
 
   <script src="/app.js" defer></script>

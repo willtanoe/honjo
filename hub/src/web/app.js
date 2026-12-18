@@ -1,7 +1,7 @@
 (() => {
   const state = {
-    token: "",
-    connected: false,
+    authenticated: false,
+    username: "",
     jobs: [],
     selectedJobId: null,
     confirmingJobId: null,
@@ -54,8 +54,8 @@
     }
   }
 
-  function setAuthError(message) {
-    const err = el("auth-error");
+  function setLoginError(message) {
+    const err = el("login-error");
     if (!err) {
       return;
     }
@@ -63,49 +63,102 @@
     err.textContent = message || "";
   }
 
-  function showAuthGate() {
-    const gate = el("auth-gate");
-    if (gate) {
-      gate.hidden = false;
+  function showLoginPage(message) {
+    state.authenticated = false;
+    state.username = "";
+    const loginPage = el("login-page");
+    const appShell = el("app-shell");
+    if (loginPage) {
+      loginPage.hidden = false;
     }
-    setAuthError("");
-    const input = el("admin-token-input");
-    if (input) {
-      input.value = "";
-      setTimeout(() => input.focus(), 0);
+    if (appShell) {
+      appShell.hidden = true;
     }
+    setError(null);
+    setLoginError(message || "");
+    const passwordInput = el("login-password");
+    if (passwordInput) {
+      passwordInput.value = "";
+    }
+    const userInput = el("login-username");
+    if (userInput && userInput.value.trim().length === 0) {
+      userInput.value = "admin";
+    }
+    setTimeout(() => {
+      const focusTarget = userInput && userInput.value.trim().length === 0 ? userInput : el("login-password");
+      if (focusTarget) {
+        focusTarget.focus();
+      }
+    }, 0);
   }
 
-  function hideAuthGate() {
-    const gate = el("auth-gate");
-    if (gate) {
-      gate.hidden = true;
+  function clearSessionState() {
+    state.jobs = [];
+    state.selectedJobId = null;
+    state.confirmingJobId = null;
+    state.chatSession = null;
+    state.lastTurnCallsCount = 0;
+    state.assets = [];
+    state.diffData = null;
+    state.editingNodeId = null;
+    state.baselineFile = null;
+  }
+
+  function showAppShell(username) {
+    state.authenticated = true;
+    state.username = username || "admin";
+    const loginPage = el("login-page");
+    const appShell = el("app-shell");
+    if (loginPage) {
+      loginPage.hidden = true;
     }
-    setAuthError("");
+    if (appShell) {
+      appShell.hidden = false;
+    }
+    const usernameEl = el("account-username");
+    if (usernameEl) {
+      usernameEl.textContent = state.username;
+    }
+    setLoginError("");
+    setError(null);
+  }
+
+  function handleUnauthorized() {
+    clearSessionState();
+    showLoginPage("Session expired. Please sign in again.");
   }
 
   async function apiCall(path, options = {}) {
-    if (!state.token) {
-      showAuthGate();
-      throw new Error("Enter the Admin Bearer Token to connect.");
-    }
     const headers = {
-      authorization: `Bearer ${state.token}`,
       ...(options.body !== undefined ? { "content-type": "application/json" } : {}),
       ...(options.headers || {}),
     };
-    const resp = await fetch(path, { ...options, headers });
+    const resp = await fetch(path, {
+      credentials: "same-origin",
+      ...options,
+      headers,
+    });
     const payload = await resp.json().catch(() => ({}));
     if (resp.status === 401) {
-      state.connected = false;
-      showAuthGate();
-      setAuthError("Invalid admin token. Check the token and try again.");
+      handleUnauthorized();
       throw new Error("unauthorized_admin");
     }
     if (!resp.ok) {
       throw new Error(payload.message || payload.error || `HTTP ${resp.status}`);
     }
     return payload;
+  }
+
+  async function authenticatedFetch(path, options = {}) {
+    const resp = await fetch(path, {
+      credentials: "same-origin",
+      ...options,
+    });
+    if (resp.status === 401) {
+      handleUnauthorized();
+      throw new Error("unauthorized_admin");
+    }
+    return resp;
   }
 
   function formatRemainingTtl(expiresIso) {
@@ -140,7 +193,7 @@
     if (viewAssets) {
       viewAssets.hidden = tabName !== "assets";
     }
-    if (tabName === "assets" && state.token) {
+    if (tabName === "assets" && state.authenticated) {
       void loadAssets();
       void loadDiff();
     }
@@ -341,10 +394,6 @@
   }
 
   async function startGeneralChat() {
-    if (!state.token) {
-      showAuthGate();
-      return;
-    }
     setError(null);
     setLoading(true, "Starting general chat session...");
     try {
@@ -364,14 +413,10 @@
   }
 
   async function downloadReportArtifact(reportId, filename) {
-    if (!state.token) {
-      showAuthGate();
-      return;
-    }
     try {
-      const resp = await fetch(`/api/admin/reports/${encodeURIComponent(reportId)}/download`, {
-        headers: { authorization: `Bearer ${state.token}` },
-      });
+      const resp = await authenticatedFetch(
+        `/api/admin/reports/${encodeURIComponent(reportId)}/download`,
+      );
       if (!resp.ok) {
         const payload = await resp.json().catch(() => ({}));
         throw new Error(payload.message || payload.error || `HTTP ${resp.status}`);
@@ -602,7 +647,7 @@
   }
 
   async function loadJobs() {
-    if (!state.token) {
+    if (!state.authenticated) {
       return;
     }
     setError(null);
@@ -681,7 +726,7 @@
 
   // ---------- Assets (iTop) ----------
   async function loadDiff() {
-    if (!state.token) {
+    if (!state.authenticated) {
       return;
     }
     const type = el("baseline-type").value || "servers";
@@ -790,10 +835,6 @@
   }
 
   async function uploadBaseline() {
-    if (!state.token) {
-      showAuthGate();
-      return;
-    }
     const type = el("baseline-type").value || "servers";
     const file = state.baselineFile;
     if (!file) {
@@ -825,10 +866,6 @@
   }
 
   async function autofillMetadata() {
-    if (!state.token) {
-      showAuthGate();
-      return;
-    }
     const type = el("baseline-type").value || "servers";
     try {
       setLoading(true, "Auto-filling metadata from baseline...");
@@ -846,18 +883,12 @@
   }
 
   async function exportCsv(type, mode) {
-    if (!state.token) {
-      showAuthGate();
-      return;
-    }
     try {
       setLoading(true, `Exporting ${type} CSV...`);
       const query = mode
         ? `?type=${encodeURIComponent(type)}&mode=${encodeURIComponent(mode)}`
         : `?type=${encodeURIComponent(type)}`;
-      const resp = await fetch(`/api/admin/itop/export${query}`, {
-        headers: { authorization: `Bearer ${state.token}` },
-      });
+      const resp = await authenticatedFetch(`/api/admin/itop/export${query}`);
       if (!resp.ok) {
         const payload = await resp.json().catch(() => ({}));
         throw new Error(payload.message || payload.error || `HTTP ${resp.status}`);
@@ -879,7 +910,7 @@
   }
 
   async function loadAssets() {
-    if (!state.token) {
+    if (!state.authenticated) {
       return;
     }
     try {
@@ -999,58 +1030,127 @@
     }
   }
 
-  // ---------- Auth / connection ----------
-  async function connectWithToken(token) {
-    state.token = token;
-    setAuthError("");
-    try {
-      await loadJobs();
-      state.connected = true;
-      hideAuthGate();
-      if (state.activeTab === "assets") {
-        await loadAssets();
-        await loadDiff();
-      }
-    } catch (err) {
-      state.connected = false;
-      setAuthError(err instanceof Error ? err.message : "Connection failed");
+  // ---------- Auth / session ----------
+  function setLoginBusy(busy) {
+    const button = el("btn-login-submit");
+    if (button) {
+      button.disabled = busy;
+      button.textContent = busy ? "Signing in..." : "Sign in";
     }
   }
 
-  function disconnect() {
-    state.token = "";
-    state.connected = false;
-    state.jobs = [];
-    state.chatSession = null;
-    state.assets = [];
-    state.diffData = null;
-    showAuthGate();
+  async function checkSession() {
+    const loginPage = el("login-page");
+    const appShell = el("app-shell");
+    if (loginPage) {
+      loginPage.hidden = true;
+    }
+    if (appShell) {
+      appShell.hidden = true;
+    }
+    try {
+      const resp = await fetch("/api/admin/auth/me", { credentials: "same-origin" });
+      if (!resp.ok) {
+        showLoginPage("");
+        return;
+      }
+      const payload = await resp.json().catch(() => ({}));
+      if (!payload.authenticated) {
+        showLoginPage("");
+        return;
+      }
+      showAppShell(payload.username);
+      await enterApp();
+    } catch {
+      showLoginPage("");
+    }
+  }
+
+  async function enterApp() {
+    await loadJobs();
+    if (state.activeTab === "assets") {
+      await loadAssets();
+      await loadDiff();
+    }
+  }
+
+  async function submitLogin(ev) {
+    if (ev) {
+      ev.preventDefault();
+    }
+    const username = el("login-username").value.trim();
+    const password = el("login-password").value;
+    if (!username || !password) {
+      setLoginError("Enter your username and password.");
+      return;
+    }
+    setLoginError("");
+    setLoginBusy(true);
+    try {
+      const resp = await fetch("/api/admin/auth/login", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ username, password }),
+      });
+      const payload = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        setLoginError(payload.message || "Invalid username or password.");
+        return;
+      }
+      el("login-password").value = "";
+      showAppShell(payload.username || username);
+      await enterApp();
+    } catch {
+      setLoginError("Unable to reach the Hub. Try again.");
+    } finally {
+      setLoginBusy(false);
+    }
+  }
+
+  async function signOut() {
+    try {
+      await fetch("/api/admin/auth/logout", {
+        method: "POST",
+        credentials: "same-origin",
+      });
+    } catch {
+      // best-effort logout
+    }
+    clearSessionState();
+    showLoginPage("");
+  }
+
+  function togglePasswordVisibility() {
+    const input = el("login-password");
+    const button = el("btn-toggle-password");
+    if (!input || !button) {
+      return;
+    }
+    const showing = input.type === "text";
+    input.type = showing ? "password" : "text";
+    button.setAttribute("aria-pressed", String(!showing));
+    button.setAttribute("aria-label", showing ? "Show password" : "Hide password");
   }
 
   window.addEventListener("DOMContentLoaded", () => {
-    el("auth-form").addEventListener("submit", (ev) => {
-      ev.preventDefault();
-      const token = el("admin-token-input").value.trim();
-      if (!token) {
-        setAuthError("Enter the Admin Bearer Token.");
-        return;
-      }
-      void connectWithToken(token);
+    el("login-form").addEventListener("submit", (ev) => {
+      void submitLogin(ev);
     });
-
-    el("btn-change-token").addEventListener("click", () => disconnect());
+    el("btn-toggle-password").addEventListener("click", togglePasswordVisibility);
+    el("btn-signout").addEventListener("click", () => void signOut());
     el("btn-retry").addEventListener("click", () => {
       void loadJobs().catch(() => {});
     });
     el("btn-error-dismiss").addEventListener("click", () => setError(null));
 
     el("filter-status").addEventListener("change", () => {
-      if (state.token) {
+      if (state.authenticated) {
         void loadJobs().catch(() => {});
       }
     });
     el("filter-severity").addEventListener("change", () => {
-      if (state.token) {
+      if (state.authenticated) {
         void loadJobs().catch(() => {});
       }
     });
@@ -1173,6 +1273,6 @@
 
     setChatMode("general");
     renderChat();
-    showAuthGate();
+    void checkSession();
   });
 })();
