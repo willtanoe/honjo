@@ -28,200 +28,230 @@ export function renderOperationalConsoleHtml(): string {
 
   <header class="topbar">
     <div class="topbar-left">
+      <span class="logo-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 4v5c0 4.2-2.8 7.5-7 9-4.2-1.5-7-4.8-7-9V7l7-4z"/><path d="M9.5 12.5l1.8 1.8 3.4-3.6"/></svg>
+      </span>
       <h1 class="app-title">Honjo</h1>
-      <span class="badge mono">PHASE 5 CONSOLE</span>
     </div>
 
+    <nav class="nav-tabs" aria-label="Primary views">
+      <button id="tab-inbox" type="button" role="tab" aria-selected="true" class="nav-tab">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16v12H4z"/><path d="M4 8l8 5 8-5"/></svg>
+        <span>Inbox (ACC)</span>
+        <span id="tab-inbox-count" class="nav-count mono">0</span>
+      </button>
+      <button id="tab-chat" type="button" role="tab" aria-selected="false" class="nav-tab">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-8 8H6l-3 2V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8z"/></svg>
+        <span>Chat &amp; Laptri</span>
+      </button>
+      <button id="tab-assets" type="button" role="tab" aria-selected="false" class="nav-tab">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7l8-4 8 4-8 4-8-4z"/><path d="M4 12l8 4 8-4"/><path d="M4 17l8 4 8-4"/></svg>
+        <span>Assets (iTop)</span>
+      </button>
+    </nav>
+
     <div class="topbar-right">
-      <form id="auth-form" class="auth-bar">
-        <label class="field-label" for="admin-token-input">Admin Token</label>
-        <input
-          id="admin-token-input"
-          class="input-control mono"
-          type="password"
-          autocomplete="off"
-          placeholder="Bearer token"
-          required
-        >
-        <button type="submit" class="btn">Connect &amp; Sync</button>
-      </form>
-      <span id="nodes-online-badge" class="badge badge-safe mono">0/0 Nodes Online</span>
-      <span id="pending-acc-badge" class="badge badge-medium mono">0 Pending ACC</span>
+      <span id="nodes-online-badge" class="status-pill mono"><span class="status-dot status-dot-online" aria-hidden="true"></span><span id="nodes-online-text">0 Online</span></span>
+      <span id="pending-acc-badge" class="status-pill status-pill-warn mono">0 Pending ACC</span>
+      <button id="btn-change-token" type="button" class="icon-btn" aria-label="Change token or disconnect" title="Change token / disconnect">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M11 12l8-8"/><path d="M16 4l3 3"/><path d="M14 6l3 3"/></svg>
+      </button>
     </div>
   </header>
 
-  <div id="loading-wrap" hidden aria-live="polite">
+  <div id="loading-wrap" class="loading-wrap" hidden aria-live="polite">
     <div class="loading-bar"></div>
-    <div id="loading-text" class="loading-status">Loading ACC queue...</div>
+    <div id="loading-text" class="loading-status"></div>
   </div>
 
   <div id="error-banner" class="error-banner" role="alert" hidden>
-    <span id="error-text"></span>
-    <button id="btn-retry" type="button" class="btn btn-danger">Retry</button>
+    <span class="error-dot" aria-hidden="true">!</span>
+    <span id="error-text" class="error-text"></span>
+    <div class="error-actions">
+      <button id="btn-retry" type="button" class="btn btn-ghost btn-sm">Retry</button>
+      <button id="btn-error-dismiss" type="button" class="icon-btn icon-btn-sm" aria-label="Dismiss error">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></svg>
+      </button>
+    </div>
   </div>
 
-  <nav class="mobile-tabs" aria-label="Workspace panels">
-    <button id="tab-queue" type="button" role="tab" aria-selected="true" class="tab-btn">Queue</button>
-    <button id="tab-detail" type="button" role="tab" aria-selected="false" class="tab-btn">Gate ACC</button>
-    <button id="tab-chat" type="button" role="tab" aria-selected="false" class="tab-btn">Scoped Chat</button>
-    <button id="tab-assets" type="button" role="tab" aria-selected="false" class="tab-btn">Assets (iTop Export)</button>
-  </nav>
-
-  <main id="main-workspace" class="workspace">
-    <section id="pane-queue" class="left-pane" aria-labelledby="heading-queue">
-      <h2 id="heading-queue" class="section-header">ACC Queue</h2>
-
-      <div class="filter-grid">
-        <div class="filter-field">
-          <label class="field-label" for="filter-status">Status</label>
-          <select id="filter-status" class="select-control">
-            <option value="pending_acc">pending_acc</option>
-            <option value="approved">approved</option>
-            <option value="verified">verified</option>
-            <option value="all">all</option>
-          </select>
+  <main id="main-workspace" class="main-shell">
+    <section id="view-inbox" class="view view-inbox" aria-labelledby="heading-inbox">
+      <aside class="queue-rail" aria-label="ACC Queue">
+        <div class="rail-head">
+          <h2 id="heading-inbox" class="view-title">Inbox (ACC)</h2>
+          <p class="view-sub">Human approval gate for remediation bundles</p>
+          <div class="filter-row">
+            <select id="filter-status" class="select-control" aria-label="Filter by status">
+              <option value="pending_acc">pending_acc</option>
+              <option value="approved">approved</option>
+              <option value="verified">verified</option>
+              <option value="all">all</option>
+            </select>
+            <select id="filter-severity" class="select-control" aria-label="Filter by severity">
+              <option value="all">all severities</option>
+              <option value="critical">critical</option>
+              <option value="high">high</option>
+              <option value="medium">medium</option>
+            </select>
+          </div>
         </div>
 
-        <div class="filter-field">
-          <label class="field-label" for="filter-severity">Severity</label>
-          <select id="filter-severity" class="select-control">
-            <option value="all">all</option>
-            <option value="critical">critical</option>
-            <option value="high">high</option>
-            <option value="medium">medium</option>
-          </select>
+        <div id="queue-empty" class="empty-state">
+          <span class="empty-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16v12H4z"/><path d="M4 8l8 5 8-5"/></svg>
+          </span>
+          <div class="empty-title">No pending ACC jobs</div>
+          <div class="empty-sub">All nodes nominal. Lock a domain in Chat or run triage to create a finding.</div>
         </div>
-      </div>
+        <ul id="queue-list" class="queue-list"></ul>
+      </aside>
 
-      <div id="queue-empty" class="empty-box">
-        No pending ACC jobs. All nodes nominal. Connect with your Admin Token or lock a domain in Scoped Chat to investigate.
-      </div>
-      <ul id="queue-list" class="queue-list"></ul>
-    </section>
-
-    <div class="right-pane">
-      <section id="zone-detail" class="zone-panel pane-hidden-mobile" aria-labelledby="heading-detail">
-        <h2 id="heading-detail" class="section-header">Finding &amp; Gate ACC Detail</h2>
-
-        <div id="detail-empty" class="empty-box">
-          Select a finding from the ACC Queue to inspect evidence, compatibility status, precondition digest, and Ed25519 signing controls.
+      <section class="detail-canvas" aria-labelledby="heading-detail">
+        <div id="detail-empty" class="empty-state empty-state-lg">
+          <span class="empty-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 4v5c0 4.2-2.8 7.5-7 9-4.2-1.5-7-4.8-7-9V7l7-4z"/><path d="M12 8v5"/><path d="M12 16h.01"/></svg>
+          </span>
+          <div class="empty-title">Select a finding to review</div>
+          <div class="empty-sub">Inspect evidence, compatibility status, precondition digest, and Ed25519 signing controls.</div>
         </div>
 
-        <div id="detail-content" hidden>
-          <div class="detail-header">
+        <div id="detail-content" class="detail-content" hidden>
+          <div class="detail-top">
             <div>
-              <h3 id="detail-title" class="detail-title"></h3>
-              <div class="mono">
-                Node: <span id="detail-node"></span> | Domain: <span id="detail-domain"></span> | Status: <span id="detail-status"></span>
+              <h2 id="detail-title" class="detail-title"></h2>
+              <div class="detail-meta mono">
+                Node <span id="detail-node"></span>
+                <span class="dot-sep"></span>
+                Domain <span id="detail-domain"></span>
+                <span class="dot-sep"></span>
+                <span id="detail-status"></span>
               </div>
             </div>
-            <span id="detail-ttl" class="badge badge-medium mono"></span>
+            <span id="detail-ttl" class="pill pill-warning mono"></span>
           </div>
 
-          <div class="meta-grid">
-            <div class="meta-box">
-              <div class="section-header">Compatibility Check</div>
-              <div><span id="detail-compat-verdict" class="badge mono"></span></div>
-              <p id="detail-compat-notes"></p>
+          <div class="detail-grid">
+            <div class="info-card">
+              <div class="section-label">Compatibility Check</div>
+              <div><span id="detail-compat-verdict" class="pill mono"></span></div>
+              <p id="detail-compat-notes" class="muted"></p>
             </div>
-
-            <div class="meta-box">
-              <div class="section-header">Execution Plan Card</div>
-              <div class="mono">Action: <strong id="plan-action"></strong></div>
-              <div class="mono">Target: <span id="plan-target"></span></div>
-              <div class="mono">Precondition SHA-256: <span id="plan-digest"></span></div>
-              <div class="mono">Expires At: <span id="plan-expires"></span></div>
-              <div class="mono">Ed25519 Signature: <span id="plan-signature"></span></div>
+            <div class="info-card">
+              <div class="section-label">Execution Plan</div>
+              <dl class="kv">
+                <div><dt>Action</dt><dd class="mono"><strong id="plan-action"></strong></dd></div>
+                <div><dt>Target</dt><dd class="mono" id="plan-target"></dd></div>
+                <div><dt>Precondition SHA-256</dt><dd class="mono" id="plan-digest"></dd></div>
+                <div><dt>Expires At</dt><dd class="mono" id="plan-expires"></dd></div>
+                <div><dt>Signature</dt><dd class="mono" id="plan-signature"></dd></div>
+              </dl>
             </div>
           </div>
 
-          <div>
-            <div class="section-header">Untrusted Node Evidence</div>
+          <div class="evidence-section">
+            <div class="section-label">Untrusted Node Evidence</div>
             <pre id="detail-evidence" class="code-block"></pre>
           </div>
 
-          <div id="execution-result-wrap" hidden>
-            <div class="section-header">Execution &amp; Post-Check Verification</div>
-            <div class="meta-box">
-              <div class="mono">Status: <strong id="execution-result-status"></strong> | Rollback Performed: <span id="execution-result-rollback"></span></div>
-              <div class="mono">Observed Precondition SHA-256: <span id="execution-result-digest"></span></div>
-              <div class="mono">Completed At: <span id="execution-result-completed"></span></div>
+          <div id="execution-result-wrap" class="result-card" hidden>
+            <div class="section-label">Execution &amp; Post-Check Verification</div>
+            <div class="result-grid mono">
+              <div>Status <strong id="execution-result-status"></strong></div>
+              <div>Rollback <span id="execution-result-rollback"></span></div>
+              <div>Observed SHA-256 <span id="execution-result-digest"></span></div>
+              <div>Completed <span id="execution-result-completed"></span></div>
             </div>
             <pre id="execution-result-detail" class="code-block"></pre>
           </div>
 
-          <div class="action-bar">
-            <button id="btn-reject" type="button" class="btn btn-danger">Reject</button>
+          <div class="detail-actions">
+            <button id="btn-reject" type="button" class="btn btn-ghost">Reject</button>
             <button id="btn-open-acc" type="button" class="btn btn-primary">ACC &amp; Sign</button>
-          </div>
-
-          <div id="acc-confirm-guard" class="confirm-guard" role="dialog" aria-labelledby="confirm-heading" hidden>
-            <div id="confirm-heading" class="section-header">Confirm Ed25519 Bundle Signing (Press Escape to cancel)</div>
-            <div class="confirm-row mono">Plan: <span id="confirm-action-target"></span></div>
-            <div class="confirm-row mono">Node: <span id="confirm-node"></span> | Expires: <span id="confirm-expires"></span></div>
-            <div class="confirm-row mono">
-              Digest Prefix: <span id="confirm-digest-short"></span>
-              <button id="btn-copy-digest" type="button" class="btn">Copy Full SHA-256</button>
-            </div>
-            <div class="action-bar">
-              <button id="btn-cancel-acc" type="button" class="btn">Cancel</button>
-              <button id="btn-confirm-sign" type="button" class="btn btn-primary">Confirm &amp; Sign (Ed25519)</button>
-            </div>
           </div>
         </div>
       </section>
 
-      <section id="zone-chat" class="zone-panel pane-hidden-mobile" aria-labelledby="heading-chat">
-        <h2 id="heading-chat" class="section-header">Ad-Hoc Scoped Chat (Read-Only Diagnostics)</h2>
+      <div id="acc-confirm-guard" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="confirm-heading" hidden>
+        <div class="modal-card">
+          <div class="modal-head">
+            <div>
+              <div class="section-label">Confirm</div>
+              <h3 id="confirm-heading" class="modal-title">Confirm Ed25519 Bundle Signing</h3>
+            </div>
+          </div>
+          <p class="modal-sub">Press Escape to cancel. This signs the ExecutionBundle with TTL and precondition digest.</p>
+          <div class="confirm-rows mono">
+            <div><span class="muted">Plan</span> <span id="confirm-action-target"></span></div>
+            <div><span class="muted">Node</span> <span id="confirm-node"></span> <span class="dot-sep"></span> <span class="muted">Expires</span> <span id="confirm-expires"></span></div>
+            <div><span class="muted">Digest Prefix</span> <span id="confirm-digest-short"></span></div>
+          </div>
+          <div class="modal-actions">
+            <button id="btn-copy-digest" type="button" class="btn btn-ghost btn-sm">Copy Full SHA-256</button>
+            <span class="flex-spacer"></span>
+            <button id="btn-cancel-acc" type="button" class="btn btn-ghost">Cancel</button>
+            <button id="btn-confirm-sign" type="button" class="btn btn-primary">Confirm &amp; Sign (Ed25519)</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="view-chat" class="view view-chat" hidden aria-labelledby="heading-chat">
+      <div class="chat-shell">
+        <div class="chat-head">
+          <div>
+            <h2 id="heading-chat" class="view-title">Chat &amp; Laptri</h2>
+            <p class="view-sub">Read-only investigation and quarterly report generation</p>
+          </div>
+          <div class="segmented" role="group" aria-label="Chat mode">
+            <button id="btn-general-chat" type="button" class="seg-btn" aria-pressed="true">General Chat (Laptri)</button>
+            <button id="btn-scoped-mode" type="button" class="seg-btn" aria-pressed="false">Domain Scope</button>
+          </div>
+        </div>
 
         <form id="scope-form" class="scope-form">
-          <div class="scope-field">
-            <label class="field-label" for="chat-domain-input">Investigated Domain (auto-resolves node_id &amp; docroot)</label>
-            <input
-              id="chat-domain-input"
-              class="input-control mono"
-              type="text"
-              placeholder="tenant-a.example.com"
-            >
-          </div>
-          <div class="action-bar">
-            <button type="submit" class="btn">Lock Scope</button>
-            <button id="btn-general-chat" type="button" class="btn">General Chat (Laptri)</button>
-          </div>
+          <input id="chat-domain-input" class="input-control mono" type="text" placeholder="tenant-a.example.com" aria-label="Domain to lock">
+          <button type="submit" class="btn btn-ghost">Lock Scope</button>
         </form>
 
         <div id="chat-scope-banner" class="scope-banner mono" aria-live="polite"></div>
-
         <div id="chat-stream" class="chat-stream" aria-live="polite"></div>
 
-        <form id="chat-form" class="chat-compose">
-          <label class="field-label" for="chat-message-input">Investigation Prompt (Enter to send, Shift+Enter for newline)</label>
-          <textarea
-            id="chat-message-input"
-            class="textarea-control"
-            placeholder="Inspect recent modified PHP files or tail vhost error log..."
-            disabled
-          ></textarea>
-          <div class="action-bar">
-            <button id="btn-chat-send" type="submit" class="btn btn-primary" disabled>Send Read-Only Query</button>
-          </div>
+        <form id="chat-form" class="chat-composer">
+          <textarea id="chat-message-input" class="composer-input" placeholder="Ask for a Laptri or inspect a scoped domain..." aria-label="Chat message" disabled></textarea>
+          <button id="btn-chat-send" type="submit" class="send-btn" aria-label="Send message" disabled>
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12l16-8-6 16-2.5-6.5L4 12z"/></svg>
+          </button>
         </form>
-      </section>
-    </div>
-
-    <section id="zone-assets" class="zone-panel assets-panel pane-hidden" aria-labelledby="heading-assets">
-      <h2 id="heading-assets" class="section-header">Assets (iTop Export)</h2>
-
-      <div class="action-bar">
-        <button id="btn-export-servers" type="button" class="btn">Export CSV: Servers</button>
-        <button id="btn-export-services" type="button" class="btn">Export CSV: Services</button>
-        <button id="btn-export-domains" type="button" class="btn">Export CSV: Domains</button>
       </div>
+    </section>
 
-      <div class="baseline-panel" aria-labelledby="heading-baseline">
-        <h3 id="heading-baseline" class="section-header">iTop Baseline &amp; Sync Status</h3>
-        <div class="filter-grid">
-          <div class="filter-field">
+    <section id="view-assets" class="view view-assets" hidden aria-labelledby="heading-assets">
+      <div class="assets-shell">
+        <div class="assets-head">
+          <div>
+            <h2 id="heading-assets" class="view-title">Assets (iTop Export)</h2>
+            <p class="view-sub">CMDB inventory, baseline reconciliation, and CSV handoff</p>
+          </div>
+          <div class="assets-toolbar">
+            <div class="export-group" role="group" aria-label="Export CSV">
+              <button id="btn-export-servers" type="button" class="btn btn-ghost btn-sm">Export CSV: Servers</button>
+              <button id="btn-export-services" type="button" class="btn btn-ghost btn-sm">Export CSV: Services</button>
+              <button id="btn-export-domains" type="button" class="btn btn-ghost btn-sm">Export CSV: Domains</button>
+              <button id="btn-export-delta" type="button" class="btn btn-ghost btn-sm">Export Delta CSV (New + Drift)</button>
+              <button id="btn-export-full" type="button" class="btn btn-ghost btn-sm">Export Full Merged CSV</button>
+            </div>
+            <button id="btn-baseline-autofill" type="button" class="btn btn-ghost btn-sm">Auto-Fill Metadata from Baseline</button>
+            <button id="btn-baseline-upload" type="button" class="btn btn-primary btn-sm">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4"/><path d="M7 9l5-5 5 5"/><path d="M4 20h16"/></svg>
+              Upload Baseline CSV
+            </button>
+          </div>
+        </div>
+
+        <div class="baseline-strip">
+          <div class="section-label" id="heading-baseline">iTop Baseline &amp; Sync Status</div>
+          <div class="baseline-controls">
             <label class="field-label" for="baseline-type">Asset Type</label>
             <select id="baseline-type" class="select-control">
               <option value="servers">servers</option>
@@ -229,21 +259,12 @@ export function renderOperationalConsoleHtml(): string {
               <option value="domains">domains</option>
             </select>
           </div>
-          <div class="filter-field">
-            <label class="field-label" for="baseline-file">Upload iTop Baseline CSV (max 5 MB)</label>
-            <input id="baseline-file" class="input-control" type="file" accept=".csv,text/csv">
-          </div>
+          <div id="baseline-summary" class="badge-row" aria-live="polite"></div>
         </div>
-        <div class="action-bar">
-          <button id="btn-baseline-upload" type="button" class="btn">Upload Baseline CSV</button>
-          <button id="btn-baseline-autofill" type="button" class="btn">Auto-Fill Metadata from Baseline</button>
-          <button id="btn-export-delta" type="button" class="btn btn-primary">Export Delta CSV (New + Drift)</button>
-          <button id="btn-export-full" type="button" class="btn">Export Full Merged CSV</button>
-        </div>
-        <div id="baseline-info" class="meta-box mono">No baseline uploaded for servers yet.</div>
-        <div id="baseline-summary" class="badge-row" aria-live="polite"></div>
-        <div class="table-scroll">
-          <table class="asset-table" aria-describedby="heading-baseline">
+        <div id="baseline-info" class="baseline-info mono">No baseline uploaded for servers yet.</div>
+
+        <div id="diff-table-wrap" class="table-scroll" hidden>
+          <table class="data-table" aria-describedby="heading-baseline">
             <thead>
               <tr>
                 <th scope="col">Status</th>
@@ -256,67 +277,126 @@ export function renderOperationalConsoleHtml(): string {
             <tbody id="diff-table-body"></tbody>
           </table>
         </div>
+
+        <div id="assets-empty" class="empty-state" hidden>
+          <span class="empty-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7l8-4 8 4-8 4-8-4z"/><path d="M4 12l8 4 8-4"/><path d="M4 17l8 4 8-4"/></svg>
+          </span>
+          <div class="empty-title">No nodes reported yet</div>
+          <div class="empty-sub">Connect an Agent and sync telemetry to populate assets.</div>
+        </div>
+
+        <div id="assets-table-wrap" class="table-scroll">
+          <table class="data-table" aria-describedby="heading-assets">
+            <thead>
+              <tr>
+                <th scope="col">Node ID</th>
+                <th scope="col">Asset Name</th>
+                <th scope="col">Codename</th>
+                <th scope="col">Brand / Model</th>
+                <th scope="col">SN</th>
+                <th scope="col">Services</th>
+                <th scope="col">Domains</th>
+                <th scope="col">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="asset-table-body"></tbody>
+          </table>
+        </div>
       </div>
 
-      <div id="assets-empty" class="empty-box" hidden>
-        No nodes reported yet. Connect an Agent and sync telemetry to populate assets.
+      <div id="asset-drawer" class="drawer-backdrop" hidden>
+        <aside class="drawer-panel" role="dialog" aria-modal="true" aria-labelledby="asset-drawer-title">
+          <div class="drawer-head">
+            <div>
+              <div class="section-label">Edit Asset Metadata</div>
+              <h3 id="asset-drawer-title" class="drawer-title mono"><span id="asset-edit-node"></span></h3>
+            </div>
+            <button id="btn-asset-close" type="button" class="icon-btn" aria-label="Close drawer">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></svg>
+            </button>
+          </div>
+          <form id="asset-edit-form" class="asset-edit-form">
+            <div class="form-field">
+              <label class="field-label" for="asset-field-name">Asset Name</label>
+              <input id="asset-field-name" class="input-control mono" type="text" maxlength="256">
+            </div>
+            <div class="form-field">
+              <label class="field-label" for="asset-field-codename">Codename</label>
+              <input id="asset-field-codename" class="input-control mono" type="text" maxlength="256">
+            </div>
+            <div class="form-field">
+              <label class="field-label" for="asset-field-organization">Organization</label>
+              <input id="asset-field-organization" class="input-control mono" type="text" maxlength="256">
+            </div>
+            <div class="form-field">
+              <label class="field-label" for="asset-field-location">Location</label>
+              <input id="asset-field-location" class="input-control mono" type="text" maxlength="256">
+            </div>
+            <div class="form-field">
+              <label class="field-label" for="asset-field-environment">Environment</label>
+              <input id="asset-field-environment" class="input-control mono" type="text" maxlength="256" placeholder="production">
+            </div>
+            <div class="form-field">
+              <label class="field-label" for="asset-field-serial">Serial Override</label>
+              <input id="asset-field-serial" class="input-control mono" type="text" maxlength="256">
+            </div>
+            <div class="form-field">
+              <label class="field-label" for="asset-field-notes">Notes</label>
+              <textarea id="asset-field-notes" class="textarea-control" maxlength="256"></textarea>
+            </div>
+            <div class="drawer-actions">
+              <button id="btn-asset-cancel" type="button" class="btn btn-ghost">Cancel</button>
+              <button id="btn-asset-save" type="submit" class="btn btn-primary">Save Metadata</button>
+            </div>
+          </form>
+        </aside>
       </div>
 
-      <div class="table-scroll">
-        <table class="asset-table" aria-describedby="heading-assets">
-          <thead>
-            <tr>
-              <th scope="col">Node ID</th>
-              <th scope="col">Asset Name</th>
-              <th scope="col">Codename</th>
-              <th scope="col">Brand/Model</th>
-              <th scope="col">SN</th>
-              <th scope="col">Services</th>
-              <th scope="col">Domains</th>
-              <th scope="col">Actions</th>
-            </tr>
-          </thead>
-          <tbody id="asset-table-body"></tbody>
-        </table>
+      <div id="upload-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="upload-modal-title" hidden>
+        <div class="modal-card">
+          <div class="modal-head">
+            <div>
+              <div class="section-label">Baseline Import</div>
+              <h3 id="upload-modal-title" class="modal-title">Upload iTop Baseline CSV</h3>
+            </div>
+            <button id="btn-upload-close" type="button" class="icon-btn" aria-label="Close upload dialog">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></svg>
+            </button>
+          </div>
+          <p class="modal-sub">Strict RFC 4180 CSV, maximum 5 MB. Extra columns from the old iTop export are preserved on merged export.</p>
+          <input id="baseline-file" type="file" accept=".csv,text/csv" hidden>
+          <button id="btn-choose-baseline" type="button" class="dropzone">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4"/><path d="M7 9l5-5 5 5"/><path d="M4 20h16"/></svg>
+            <span id="baseline-file-label">Choose a CSV file or drop it here</span>
+          </button>
+          <div class="modal-actions">
+            <button id="btn-upload-cancel" type="button" class="btn btn-ghost">Cancel</button>
+            <button id="btn-upload-confirm" type="button" class="btn btn-primary">Upload Baseline CSV</button>
+          </div>
+        </div>
       </div>
-
-      <form id="asset-edit-form" class="asset-edit-form" hidden>
-        <h3 class="section-header">Edit Asset Metadata: <span id="asset-edit-node" class="mono"></span></h3>
-        <div class="filter-field">
-          <label class="field-label" for="asset-field-name">Asset Name</label>
-          <input id="asset-field-name" class="input-control mono" type="text" maxlength="256">
-        </div>
-        <div class="filter-field">
-          <label class="field-label" for="asset-field-codename">Codename</label>
-          <input id="asset-field-codename" class="input-control mono" type="text" maxlength="256">
-        </div>
-        <div class="filter-field">
-          <label class="field-label" for="asset-field-organization">Organization</label>
-          <input id="asset-field-organization" class="input-control mono" type="text" maxlength="256">
-        </div>
-        <div class="filter-field">
-          <label class="field-label" for="asset-field-location">Location</label>
-          <input id="asset-field-location" class="input-control mono" type="text" maxlength="256">
-        </div>
-        <div class="filter-field">
-          <label class="field-label" for="asset-field-environment">Environment</label>
-          <input id="asset-field-environment" class="input-control mono" type="text" maxlength="256" placeholder="production">
-        </div>
-        <div class="filter-field">
-          <label class="field-label" for="asset-field-serial">Serial Override</label>
-          <input id="asset-field-serial" class="input-control mono" type="text" maxlength="256">
-        </div>
-        <div class="filter-field asset-notes-field">
-          <label class="field-label" for="asset-field-notes">Notes</label>
-          <textarea id="asset-field-notes" class="textarea-control" maxlength="256"></textarea>
-        </div>
-        <div class="action-bar">
-          <button id="btn-asset-save" type="submit" class="btn btn-primary">Save Metadata</button>
-          <button id="btn-asset-cancel" type="button" class="btn">Cancel</button>
-        </div>
-      </form>
     </section>
   </main>
+
+  <div id="auth-gate" class="auth-gate" role="dialog" aria-modal="true" aria-labelledby="auth-gate-title">
+    <div class="auth-card">
+      <div class="auth-brand">
+        <span class="logo-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 4v5c0 4.2-2.8 7.5-7 9-4.2-1.5-7-4.8-7-9V7l7-4z"/><path d="M9.5 12.5l1.8 1.8 3.4-3.6"/></svg>
+        </span>
+        <span class="app-title">Honjo</span>
+      </div>
+      <h2 id="auth-gate-title" class="auth-title">Connect to Hub</h2>
+      <p class="auth-sub">Enter the Admin Bearer Token to open the Operational Console.</p>
+      <form id="auth-form" class="auth-form">
+        <label class="field-label" for="admin-token-input">Admin Token</label>
+        <input id="admin-token-input" class="input-control mono" type="password" autocomplete="off" placeholder="Bearer token" required>
+        <button type="submit" class="btn btn-primary">Connect</button>
+      </form>
+      <p id="auth-error" class="auth-error" hidden></p>
+    </div>
+  </div>
 
   <script src="/app.js" defer></script>
 </body>

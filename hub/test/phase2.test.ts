@@ -707,7 +707,7 @@ describe("Phase 2: Deterministic Filter, PolicyEngine, Scoped Chat, ACC Signing 
     assert.equal(uiCss.statusCode, 200);
     assert.equal(uiJs.statusCode, 200);
     assert.ok(uiHtml.text.includes("acc-confirm-guard"));
-    assert.ok(uiCss.text.includes("--bg-canvas: #0b0e14"));
+    assert.ok(uiCss.text.includes("--bg-canvas: #09090b"));
     assert.equal(uiHtml.text.includes("\u2014"), false);
     assert.equal(uiCss.text.includes("\u2014"), false);
     assert.equal(uiJs.text.includes("\u2014"), false);
