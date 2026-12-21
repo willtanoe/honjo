@@ -469,6 +469,40 @@ describe("Multi-User RBAC & viewer Chat sandbox", () => {
       });
       assert.equal(uploadBaseline.status, 403);
 
+      // Admin uploads global baseline containing both node-a and node-b
+      const adminUpload = await fetch(`${baseUrl}/api/admin/itop/baseline?type=servers`, {
+        method: "POST",
+        headers: adminHeaders,
+        body: JSON.stringify({
+          filename: "servers-baseline.csv",
+          csv: "name,serialnumber,managementip\nnode-a,SN-NODE-A,10.0.1.10\nnode-b,SN-NODE-B-SECRET,10.0.2.20\n",
+        }),
+      });
+      assert.equal(adminUpload.status, 201);
+
+      // Scoped operator export must NOT leak node-b orphan baseline row
+      const exportRes = await fetch(`${baseUrl}/api/admin/itop/export?type=servers&mode=full`, {
+        headers: opHeaders,
+      });
+      assert.equal(exportRes.status, 200);
+      const exportCsv = await exportRes.text();
+      assert.ok(exportCsv.includes("node-a"));
+      assert.equal(exportCsv.includes("node-b"), false);
+      assert.equal(exportCsv.includes("SN-NODE-B-SECRET"), false);
+      assert.equal(exportCsv.includes("10.0.2.20"), false);
+
+      // Scoped operator diff must strip node-b orphan row and recompute summary.orphan === 0
+      const diffRes = await fetch(`${baseUrl}/api/admin/itop/diff?type=servers`, {
+        headers: opHeaders,
+      });
+      assert.equal(diffRes.status, 200);
+      const diffBody = (await diffRes.json()) as {
+        summary: { synced: number; drift: number; new: number; orphan: number };
+        items: { node_id: string | null; name: string }[];
+      };
+      assert.equal(diffBody.summary.orphan, 0);
+      assert.equal(diffBody.items.some((i) => i.node_id === "node-b" || i.name === "node-b"), false);
+
       // Reports require admin / all_access
       const reportsRes = await fetch(`${baseUrl}/api/admin/reports`, { headers: opHeaders });
       assert.equal(reportsRes.status, 403);

@@ -373,6 +373,20 @@ export async function handleUploadItopBaseline(
   };
 }
 
+function summarizeReconciledItems(items: readonly ReconciledItem[]) {
+  let synced = 0;
+  let drift = 0;
+  let newCount = 0;
+  let orphan = 0;
+  for (const item of items) {
+    if (item.status === "SYNCED") synced += 1;
+    else if (item.status === "DRIFT") drift += 1;
+    else if (item.status === "NEW") newCount += 1;
+    else if (item.status === "ORPHAN") orphan += 1;
+  }
+  return { synced, drift, new: newCount, orphan };
+}
+
 export async function handleItopDiff(
   rawType: string | null,
   repository: HubRepository,
@@ -413,14 +427,19 @@ export async function handleItopDiff(
     const result = reconcileAssets(type, assets, emptyBaseline);
     const items =
       restrictByScope && identity
-        ? result.items.filter((item) => Boolean(item.node_id && canAccessNode(identity, item.node_id)))
+        ? result.items.filter(
+            (item) =>
+              item.status !== "ORPHAN" &&
+              item.node_id !== null &&
+              canAccessNode(identity, item.node_id),
+          )
         : result.items;
     return {
       statusCode: 200,
       body: {
         asset_type: type,
         baseline: null,
-        summary: result.summary,
+        summary: restrictByScope ? summarizeReconciledItems(items) : result.summary,
         items: items.map(serializeReconciledItem),
       },
     };
@@ -428,14 +447,19 @@ export async function handleItopDiff(
   const result = reconcileAssets(type, assets, baseline);
   const items =
     restrictByScope && identity
-      ? result.items.filter((item) => Boolean(item.node_id && canAccessNode(identity, item.node_id)))
+      ? result.items.filter(
+          (item) =>
+            item.status !== "ORPHAN" &&
+            item.node_id !== null &&
+            canAccessNode(identity, item.node_id),
+        )
       : result.items;
   return {
     statusCode: 200,
     body: {
       asset_type: type,
       baseline: serializeBaselineImport(baseline.import),
-      summary: result.summary,
+      summary: restrictByScope ? summarizeReconciledItems(items) : result.summary,
       items: items.map(serializeReconciledItem),
     },
   };
@@ -543,7 +567,18 @@ export async function handleItopExport(
   let baselineUsed = false;
   let baselineImportId: string | null = null;
   if (baseline) {
-    const reconciliation = reconcileAssets(type, assets, baseline);
+    const rawReconciliation = reconcileAssets(type, assets, baseline);
+    const scopedItems = restrictByScope
+      ? rawReconciliation.items.filter(
+          (item) =>
+            item.status !== "ORPHAN" &&
+            item.node_id !== null &&
+            canAccessNode(admin, item.node_id),
+        )
+      : rawReconciliation.items;
+    const reconciliation = restrictByScope
+      ? { items: scopedItems, summary: summarizeReconciledItems(scopedItems) }
+      : rawReconciliation;
     csv = buildSmartMergedCsv(type, baseline, reconciliation, mode);
     baselineUsed = true;
     baselineImportId = baseline.import.id;
