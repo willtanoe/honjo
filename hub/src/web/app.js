@@ -2842,6 +2842,20 @@
     return Number(value).toFixed(digits);
   }
 
+  function formatCompactCount(value) {
+    if (value === null || value === undefined || Number.isNaN(Number(value))) {
+      return null;
+    }
+    const n = Number(value);
+    if (n >= 1_000_000) {
+      return `${(n / 1_000_000).toFixed(2).replace(/\.?0+$/, "")}M`;
+    }
+    if (n >= 1_000) {
+      return `${(n / 1_000).toFixed(1).replace(/\.0$/, "")}K`;
+    }
+    return String(Math.round(n));
+  }
+
   function healthProgressBar(pct, kind) {
     const bar = document.createElement("div");
     bar.className = "metric-bar";
@@ -2849,9 +2863,11 @@
     fill.className = "metric-bar-fill";
     const value = pct === null || pct === undefined ? 0 : Math.max(0, Math.min(100, Number(pct)));
     fill.style.width = `${value}%`;
-    if (value >= 95) {
+    const critAt = kind === "inode" ? 90 : 95;
+    const warnAt = kind === "inode" ? 75 : 85;
+    if (value >= critAt) {
       fill.classList.add("metric-crit");
-    } else if (value >= 85) {
+    } else if (value >= warnAt) {
       fill.classList.add("metric-warn");
     }
     if (kind === "inode") {
@@ -2967,6 +2983,42 @@
         seenEl.title = formatLocalTimestamp(seenAt);
       } else {
         seenEl.removeAttribute("title");
+      }
+    }
+
+    const storageSummary = el("services-storage-summary");
+    if (storageSummary) {
+      storageSummary.textContent = "";
+      const hasDisk = health.disk_total_gb != null;
+      const hasInode = health.inode_total != null && health.inode_used != null;
+      storageSummary.hidden = !hasDisk && !hasInode;
+      if (hasDisk || hasInode) {
+        const mount = health.inode_mount || "/";
+        const head = document.createElement("div");
+        head.className = "services-storage-head mono";
+        head.textContent = `Storage · ${mount}`;
+        storageSummary.appendChild(head);
+        const grid = document.createElement("div");
+        grid.className = "services-storage-grid mono";
+        if (hasDisk) {
+          const diskItem = document.createElement("div");
+          diskItem.className = "services-storage-item";
+          const diskPctText = health.disk_used_pct != null ? `${formatMetric(health.disk_used_pct, 1)}%` : DASH;
+          diskItem.textContent = `Disk: ${formatMetric(health.disk_used_gb, 1)} / ${formatMetric(health.disk_total_gb, 1)} GB (${diskPctText})`;
+          grid.appendChild(diskItem);
+        }
+        if (hasInode) {
+          const inodeUsed = Number(health.inode_used);
+          const inodeTotal = Number(health.inode_total);
+          const inodeFree = Math.max(0, inodeTotal - inodeUsed);
+          const inodePctText = health.inode_used_pct != null ? `${formatMetric(health.inode_used_pct, 1)}%` : DASH;
+          const inodeItem = document.createElement("div");
+          inodeItem.className = "services-storage-item";
+          inodeItem.textContent = `Inodes: ${formatCompactCount(inodeUsed)} / ${formatCompactCount(inodeTotal)} (${inodePctText}) · Free ${formatCompactCount(inodeFree)}`;
+          inodeItem.title = `${inodeUsed.toLocaleString()} / ${inodeTotal.toLocaleString()} inodes (${inodeFree.toLocaleString()} free) on ${mount}`;
+          grid.appendChild(inodeItem);
+        }
+        storageSummary.appendChild(grid);
       }
     }
 
@@ -3461,9 +3513,23 @@
       const inodePct = health.inode_used_pct;
       inodeWrap.appendChild(healthProgressBar(inodePct, "inode"));
       const inodeLabel = document.createElement("div");
-      inodeLabel.className = "metric-label mono";
+      const inodePctNum = inodePct === null || inodePct === undefined ? 0 : Number(inodePct);
+      inodeLabel.className = `metric-label mono${inodePctNum >= 90 ? " is-crit" : inodePctNum >= 75 ? " is-warn" : ""}`;
       inodeLabel.textContent = `${formatMetric(inodePct, 1)}%`;
-      inodeWrap.appendChild(inodeLabel);
+      const inodeSub = document.createElement("div");
+      inodeSub.className = "cell-sub mono";
+      if (health.inode_used != null && health.inode_total != null) {
+        const usedNum = Number(health.inode_used);
+        const totalNum = Number(health.inode_total);
+        const mount = health.inode_mount || "/";
+        inodeSub.textContent = `${formatCompactCount(usedNum)} / ${formatCompactCount(totalNum)}`;
+        const tip = `${usedNum.toLocaleString()} / ${totalNum.toLocaleString()} inodes on ${mount}`;
+        inodeWrap.title = tip;
+        inodeSub.title = tip;
+      } else {
+        inodeSub.textContent = DASH;
+      }
+      inodeWrap.append(inodeLabel, inodeSub);
       inodeTd.appendChild(inodeWrap);
       tr.appendChild(inodeTd);
 

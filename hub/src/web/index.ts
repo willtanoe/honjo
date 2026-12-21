@@ -236,6 +236,7 @@ export function renderOperationalConsoleHtml(): string {
                 <button id="services-filter-unknown" type="button" class="pill filter-pill" data-services-filter="unknown" aria-pressed="false">Unknown</button>
               </div>
             </div>
+            <div id="services-storage-summary" class="services-storage-summary" hidden></div>
             <div id="services-impact-note" class="services-impact-note" hidden></div>
             <ul id="services-drawer-list" class="services-drawer-list"></ul>
           </div>
