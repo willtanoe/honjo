@@ -123,15 +123,15 @@ describe("Persistent Chat History & Sessions API", () => {
         };
       };
       assert.ok(firstBody.session_id);
-      assert.equal(firstBody.max_tool_calls, 20);
-      assert.equal(firstBody.session.max_tool_calls, 20);
+      assert.equal(firstBody.max_tool_calls, 8);
+      assert.equal(firstBody.session.max_tool_calls, 8);
       assert.equal(firstBody.session.id, firstBody.session_id);
       assert.equal(firstBody.session.node_id, "webhost-chikara");
       assert.equal(firstBody.session.focus_domain, "site-a.example.test");
       assert.equal(firstBody.session.title, "cek versi php dan status situs ini");
       assert.equal(firstBody.session.messages.length, 2);
 
-      // 2) Second turn reuses session_id and receives history with fresh per-turn budget.
+      // 2) Second turn reuses session_id and env override is capped at 8.
       const prevBudgetEnv = process.env.HONJO_CHAT_MAX_TOOL_CALLS;
       process.env.HONJO_CHAT_MAX_TOOL_CALLS = "12";
       let secondBody: {
@@ -151,8 +151,8 @@ describe("Persistent Chat History & Sessions API", () => {
         assert.equal(secondRes.status, 200);
         secondBody = (await secondRes.json()) as typeof secondBody;
         assert.match(secondBody.reply, /history=2/);
-        assert.equal(secondBody.max_tool_calls, 12);
-        assert.equal(secondBody.session.max_tool_calls, 12);
+        assert.equal(secondBody.max_tool_calls, 8);
+        assert.equal(secondBody.session.max_tool_calls, 8);
         assert.equal(secondBody.session.messages.length, 4);
       } finally {
         if (prevBudgetEnv === undefined) {
@@ -183,7 +183,7 @@ describe("Persistent Chat History & Sessions API", () => {
       const detailBody = (await detailRes.json()) as {
         session: { max_tool_calls: number; messages: { role: string; content: string }[] };
       };
-      assert.equal(detailBody.session.max_tool_calls, 20);
+      assert.equal(detailBody.session.max_tool_calls, 8);
       assert.equal(detailBody.session.messages.length, 4);
       assert.equal(detailBody.session.messages[0]!.role, "user");
       assert.equal(detailBody.session.messages[1]!.role, "assistant");
@@ -399,5 +399,138 @@ describe("Persistent Chat History & Sessions API", () => {
     } finally {
       clearInterval(agentTimer);
     }
+  });
+
+  it("blocks same-turn report_calls after diagnostic calls, removes fuzzy domain match, and caps tool calls at 8", async () => {
+    const {
+      MAX_DIAGNOSTIC_CALLS_PER_TURN,
+      executeScopedChatTurn,
+      resolveChatMaxToolCalls,
+      startWebhostChatSession,
+    } = await import("../src/engine/llm/scoped-chat.ts");
+    const prevEnv = process.env["HONJO_CHAT_MAX_TOOL_CALLS"];
+    process.env["HONJO_CHAT_MAX_TOOL_CALLS"] = "99";
+    try {
+      assert.equal(MAX_DIAGNOSTIC_CALLS_PER_TURN, 8);
+      assert.equal(resolveChatMaxToolCalls(), 8);
+    } finally {
+      if (prevEnv === undefined) {
+        delete process.env["HONJO_CHAT_MAX_TOOL_CALLS"];
+      } else {
+        process.env["HONJO_CHAT_MAX_TOOL_CALLS"] = prevEnv;
+      }
+    }
+
+    const repo = new InMemoryAgentRepository();
+    await repo.recordTelemetry(
+      { nodeId: "webhost-guard", certFingerprintSha256: "DD:44" },
+      {
+        schema_version: "1.0.0",
+        collected_at: new Date().toISOString(),
+        agent_version: "0.2.12",
+        os_info: {
+          hostname: "webhost-guard",
+          distro: "AlmaLinux",
+          version: "9.4",
+          kernel: "5.14.0",
+          arch: "x86_64",
+          uptime_seconds: 100,
+        },
+        domains: [
+          {
+            domain: "portal.example.test",
+            docroot: "/home/portal.example.test/public_html",
+            web_server: "lsws",
+            runtime_version: "lsphp83",
+            vhost_config_path: "/usr/local/lsws/conf/vhosts/portal.example.test/vhconf.conf",
+          },
+        ],
+        os_packages: [],
+        webroot_deltas: [],
+        persistence: { cron_entries: [], systemd_units: [] },
+        collector_warnings: [],
+      },
+    );
+
+    const guardLlm: LlmProviderClient = {
+      async triageTelemetry() {
+        throw new Error("unused");
+      },
+      async runScopedChatTurn() {
+        return {
+          reply: "Running diagnostics and trying report",
+          diagnostic_calls: [
+            { tool: "inspect_site_config", args: { vhost: "portal.example.test" } },
+          ],
+          proposed_plan: null,
+          report_calls: [
+            {
+              period_start: "2026-10-01",
+              period_end: "2026-12-31",
+              title: "Injected Report",
+            },
+          ],
+        };
+      },
+    };
+
+    const webhostSession = await startWebhostChatSession(repo, "webhost-guard", null, "admin");
+    // Fuzzy match "portal" (label only) must NOT authorize site-scoped tool call.
+    const fuzzyTurn = await executeScopedChatTurn(
+      repo,
+      guardLlm,
+      webhostSession.id,
+      "cek laporan portal dong",
+      "admin",
+      new Date(),
+      { diagnosticWaitMs: 0 },
+    );
+    assert.equal(fuzzyTurn.queuedDiagnostics.length, 0);
+    assert.ok(fuzzyTurn.rejectedDiagnostics.some((r) => r.includes("focus_domain")));
+
+    // Explicit full domain matches, queues diagnostic, and blocks same-turn report_calls.
+    const exactTurn = await executeScopedChatTurn(
+      repo,
+      guardLlm,
+      webhostSession.id,
+      "cek laporan portal.example.test",
+      "admin",
+      new Date(),
+      { diagnosticWaitMs: 0 },
+    );
+    assert.equal(exactTurn.queuedDiagnostics.length, 1);
+    assert.equal(exactTurn.reportArtifacts.length, 0);
+    assert.ok(exactTurn.rejectedDiagnostics.some((r) => r.includes("same turn")));
+
+    // Reject >8 diagnostic tool calls in one turn.
+    const tooManyLlm: LlmProviderClient = {
+      async triageTelemetry() {
+        throw new Error("unused");
+      },
+      async runScopedChatTurn() {
+        return {
+          reply: "Too many calls",
+          diagnostic_calls: Array.from({ length: 9 }, () => ({
+            tool: "check_node_services" as const,
+            args: {},
+          })),
+          proposed_plan: null,
+          report_calls: [],
+        };
+      },
+    };
+    await assert.rejects(
+      () =>
+        executeScopedChatTurn(
+          repo,
+          tooManyLlm,
+          webhostSession.id,
+          "check everything",
+          "admin",
+          new Date(),
+          { diagnosticWaitMs: 0 },
+        ),
+      /Diagnostic tool call limit exceeded \(9 > 8 max per turn\)/,
+    );
   });
 });

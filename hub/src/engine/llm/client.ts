@@ -92,7 +92,7 @@ const SCOPED_CHAT_RESPONSE_SCHEMA = {
     reply: { type: "string", minLength: 1, maxLength: 4000 },
     diagnostic_calls: {
       type: "array",
-      maxItems: 40,
+      maxItems: 8,
       items: {
         type: "object",
         additionalProperties: false,
@@ -219,7 +219,7 @@ export function validateScopedChatOutput(parsed: unknown): ScopedChatLlmOutput {
   ) {
     throw new Error("Malformed Structured Output from LLM scoped chat: invalid reply");
   }
-  if (!Array.isArray(obj["diagnostic_calls"]) || obj["diagnostic_calls"].length > 40) {
+  if (!Array.isArray(obj["diagnostic_calls"]) || obj["diagnostic_calls"].length > 8) {
     throw new Error(
       "Malformed Structured Output from LLM scoped chat: invalid diagnostic_calls",
     );

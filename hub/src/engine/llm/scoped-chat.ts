@@ -24,7 +24,9 @@ import {
 import { generateLaptriXlsx } from "../reports/service.ts";
 import type { LlmProviderClient } from "./client.ts";
 
-export const MAX_DIAGNOSTIC_CALLS_PER_TURN = 20;
+export const MAX_DIAGNOSTIC_CALLS_PER_TURN = 8;
+export const MAX_TOOL_CALLS_PER_SESSION = 40;
+export const MAX_USER_MESSAGE_CHARS = 4000;
 
 export function resolveChatMaxToolCalls(): number {
   const raw = process.env["HONJO_CHAT_MAX_TOOL_CALLS"]?.trim();
@@ -35,7 +37,16 @@ export function resolveChatMaxToolCalls(): number {
   if (!Number.isInteger(parsed)) {
     return MAX_DIAGNOSTIC_CALLS_PER_TURN;
   }
-  return Math.max(1, Math.min(40, parsed));
+  return Math.max(1, Math.min(MAX_DIAGNOSTIC_CALLS_PER_TURN, parsed));
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function matchesExactDomainBoundary(lowerMessage: string, lowerDomain: string): boolean {
+  const pattern = new RegExp(`(?:^|[^a-z0-9.-])${escapeRegExp(lowerDomain)}(?:[^a-z0-9.-]|$)`, "i");
+  return pattern.test(lowerMessage);
 }
 const DIAGNOSTIC_TASK_TTL_SECONDS = 300;
 const EXPLICIT_REPORT_REQUEST_RE = /\b(laptri|laporan|triwulan|quarter|xlsx|excel|report)\b/i;
@@ -215,8 +226,8 @@ export async function executeScopedChatTurn(
   }
 
   const trimmedMsg = userMessage.trim();
-  if (trimmedMsg.length === 0 || trimmedMsg.length > 4000) {
-    throw new Error("Message length must be between 1 and 4000 characters");
+  if (trimmedMsg.length === 0 || trimmedMsg.length > MAX_USER_MESSAGE_CHARS) {
+    throw new Error(`Message length must be between 1 and ${MAX_USER_MESSAGE_CHARS} characters`);
   }
 
   await repository.appendChatMessage(
@@ -281,6 +292,10 @@ export async function executeScopedChatTurn(
   });
 
   const maxToolCalls = resolveChatMaxToolCalls();
+  const priorToolCallsCount = session.messages.reduce(
+    (sum, m) => sum + (Array.isArray(m.toolCalls) ? m.toolCalls.length : 0),
+    0,
+  );
   if (llmOut.diagnostic_calls.length > maxToolCalls) {
     await repository.appendAuditLog(
       {
@@ -298,6 +313,26 @@ export async function executeScopedChatTurn(
     );
     throw new Error(
       `Diagnostic tool call limit exceeded (${llmOut.diagnostic_calls.length} > ${maxToolCalls} max per turn)`,
+    );
+  }
+  if (priorToolCallsCount + llmOut.diagnostic_calls.length > MAX_TOOL_CALLS_PER_SESSION) {
+    await repository.appendAuditLog(
+      {
+        actorType: "system",
+        actorId: "scoped_chat_guard",
+        action: "chat.session_tool_budget_exceeded",
+        nodeId: session.nodeId,
+        metadataJson: {
+          session_id: session.id,
+          prior_calls: priorToolCallsCount,
+          requested_calls: llmOut.diagnostic_calls.length,
+          max_session_calls: MAX_TOOL_CALLS_PER_SESSION,
+        },
+      },
+      now,
+    );
+    throw new Error(
+      `Diagnostic tool call limit exceeded (${priorToolCallsCount + llmOut.diagnostic_calls.length} > ${MAX_TOOL_CALLS_PER_SESSION} max per session)`,
     );
   }
 
@@ -319,14 +354,8 @@ export async function executeScopedChatTurn(
   const lowerMsg = trimmedMsg.toLowerCase();
   const matchedHostedDomain =
     isWebhostWideSession && asset
-      ? asset.domains.find((d) => {
-          const dom = d.domain.toLowerCase();
-          if (lowerMsg.includes(dom)) {
-            return true;
-          }
-          const label = dom.split(".")[0];
-          return Boolean(label && label.length >= 4 && lowerMsg.includes(label));
-        }) ?? null
+      ? asset.domains.find((d) => matchesExactDomainBoundary(lowerMsg, d.domain.toLowerCase())) ??
+        null
       : null;
 
   for (const call of isGeneralSession ? [] : llmOut.diagnostic_calls) {
@@ -546,62 +575,14 @@ export async function executeScopedChatTurn(
     }
   }
 
-  const reportArtifacts: ReportArtifactRecord[] = [];
-  const reportCalls = llmOut.report_calls ?? [];
-  const sawUntrustedToolResult = session.messages.some(
-    (m) => m.role === "tool_result",
-  );
-  const explicitReportRequest = EXPLICIT_REPORT_REQUEST_RE.test(trimmedMsg);
-  if (reportCalls.length > 0 && sawUntrustedToolResult && !explicitReportRequest) {
-    rejectedDiagnostics.push(
-      "generate_laptri_xlsx: skipped automatic report generation after untrusted tool_result without explicit user request",
-    );
-  } else if (reportCalls.length > 0) {
-    let drafter: LaptriNarrativeDrafter = createDeterministicNarrativeDrafter();
-    for (const call of reportCalls.slice(0, 2)) {
-      const title = call.title ?? undefined;
-      if (llmClient.draftLaptriNarrative) {
-        const draftNarrative = llmClient.draftLaptriNarrative.bind(llmClient);
-        drafter = createLlmNarrativeDrafter((input) =>
-          draftNarrative({
-            title: title ?? String(input.facts["period_start"] ?? ""),
-            periodStart: String(input.facts["period_start"] ?? ""),
-            periodEnd: String(input.facts["period_end"] ?? ""),
-            facts: input.facts,
-          }),
-        );
-      }
-      try {
-        const generated = await generateLaptriXlsx(
-          repository,
-          {
-            periodStart: call.period_start,
-            periodEnd: call.period_end,
-            ...(call.title ? { title: call.title } : {}),
-            chatSessionId: session.id,
-            chatMessageId: null,
-            actor: adminActor,
-          },
-          drafter,
-          now,
-        );
-        reportArtifacts.push(generated.artifact);
-      } catch (err) {
-        rejectedDiagnostics.push(
-          `generate_laptri_xlsx: ${err instanceof Error ? err.message : "generation failed"}`,
-        );
-      }
-    }
-  }
-
   const diagnosticWaitMs = options?.diagnosticWaitMs ?? Number(process.env["HONJO_DIAGNOSTIC_WAIT_MS"] ?? 15_000);
   const pollIntervalMs = options?.pollIntervalMs ?? 400;
   let finalReply = llmOut.reply;
-  // Wait briefly for newly queued read-only diagnostic jobs so the LLM can synthesize real server output.
+  const collectedResults: { role: "tool_result"; content: string }[] = [];
+  // Execute & collect diagnostic tool results first so report_calls guards see current-turn untrusted output.
   if (queuedDiagnostics.length > 0 && diagnosticWaitMs > 0) {
     const deadlineMs = Date.now() + diagnosticWaitMs;
     const pendingIds = new Set(queuedDiagnostics.map((t) => t.job_id));
-    const collectedResults: { role: "tool_result"; content: string }[] = [];
 
     while (pendingIds.size > 0 && Date.now() < deadlineMs) {
       for (const jobId of [...pendingIds]) {
@@ -655,6 +636,62 @@ export async function executeScopedChatTurn(
         }
       } catch {
         // Keep initial reply if synthesis call fails; tool outputs are already persisted.
+      }
+    }
+  }
+
+  const reportArtifacts: ReportArtifactRecord[] = [];
+  const reportCalls = llmOut.report_calls ?? [];
+  const sawCurrentTurnUntrustedTool =
+    queuedDiagnostics.length > 0 || collectedResults.length > 0;
+  const sawPriorUntrustedToolResult = session.messages.some(
+    (m) => m.role === "tool_result",
+  );
+  const sawUntrustedToolResult =
+    sawPriorUntrustedToolResult || sawCurrentTurnUntrustedTool;
+  const explicitReportRequest = EXPLICIT_REPORT_REQUEST_RE.test(trimmedMsg);
+  if (reportCalls.length > 0 && sawCurrentTurnUntrustedTool) {
+    rejectedDiagnostics.push(
+      "generate_laptri_xlsx: blocked report generation in the same turn as diagnostic tool execution/output",
+    );
+  } else if (reportCalls.length > 0 && sawUntrustedToolResult && !explicitReportRequest) {
+    rejectedDiagnostics.push(
+      "generate_laptri_xlsx: skipped automatic report generation after untrusted tool_result without explicit user request",
+    );
+  } else if (reportCalls.length > 0) {
+    let drafter: LaptriNarrativeDrafter = createDeterministicNarrativeDrafter();
+    for (const call of reportCalls.slice(0, 2)) {
+      const title = call.title ?? undefined;
+      if (llmClient.draftLaptriNarrative) {
+        const draftNarrative = llmClient.draftLaptriNarrative.bind(llmClient);
+        drafter = createLlmNarrativeDrafter((input) =>
+          draftNarrative({
+            title: title ?? String(input.facts["period_start"] ?? ""),
+            periodStart: String(input.facts["period_start"] ?? ""),
+            periodEnd: String(input.facts["period_end"] ?? ""),
+            facts: input.facts,
+          }),
+        );
+      }
+      try {
+        const generated = await generateLaptriXlsx(
+          repository,
+          {
+            periodStart: call.period_start,
+            periodEnd: call.period_end,
+            ...(call.title ? { title: call.title } : {}),
+            chatSessionId: session.id,
+            chatMessageId: null,
+            actor: adminActor,
+          },
+          drafter,
+          now,
+        );
+        reportArtifacts.push(generated.artifact);
+      } catch (err) {
+        rejectedDiagnostics.push(
+          `generate_laptri_xlsx: ${err instanceof Error ? err.message : "generation failed"}`,
+        );
       }
     }
   }

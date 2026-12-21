@@ -335,7 +335,7 @@ describe("IBM watsonx.ai LLM provider", () => {
         repo,
         client,
         session.id,
-        "coba cek site-a pake php berapa dan cek error log",
+        "coba cek site-a.example.test pake php berapa dan cek error log",
         "admin",
         new Date(),
         { diagnosticWaitMs: 0 },
