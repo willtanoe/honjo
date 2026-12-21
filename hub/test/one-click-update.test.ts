@@ -82,7 +82,8 @@ describe("One-Click Agent Update rollout", () => {
       assert.equal(statusRes.status, 200);
       const statusBody = (await statusRes.json()) as Record<string, unknown>;
       assert.equal(statusBody["can_sign_updates"], false);
-      assert.equal(statusBody["latest_version"], "0.2.3");
+      // Passive status endpoint must never call GitHub API (stays local-only).
+      assert.equal(statusBody["latest_version"], null);
 
       const noConfirm = await fetch(`${baseUrl}/api/admin/updates/rollout`, {
         method: "POST",
@@ -212,7 +213,8 @@ describe("One-Click Agent Update rollout", () => {
         body: JSON.stringify({ node_ids: ["webhost-01"], confirm: true, auto_sync: true }),
       });
       assert.equal(rolloutRes.status, 200);
-      const rollout = (await rolloutRes.json()) as { version: string; synced: boolean; sha256: string };
+      const rollout = (await rolloutRes.json()) as { status: string; version: string; synced: boolean; sha256: string };
+      assert.equal(rollout.status, "queued");
       assert.equal(rollout.version, "0.2.3");
       assert.equal(rollout.synced, true);
       assert.equal(rollout.sha256, sha256(binBytes));
@@ -246,6 +248,50 @@ describe("One-Click Agent Update rollout", () => {
         appJs,
         /apiCall\("\/api\/admin\/updates\/rollout",\s*\{\s*method:\s*"POST",\s*body:\s*JSON\.stringify\(/,
       );
+
+      // On-demand check when node already runs latest version returns up_to_date ("This is latest").
+      await repo.recordHealthHeartbeat(
+        { nodeId: "webhost-01", certFingerprintSha256: "AA:BB" },
+        {
+          schema_version: "1.0.0",
+          node_id: "webhost-01",
+          agent_version: "0.2.3",
+          timestamp: new Date().toISOString(),
+          uptime_secs: 3600,
+          load_avg: { m1: 0.1, m5: 0.1, m15: 0.1 },
+          cpu_usage_pct: 5,
+          ram_total_mb: 2048,
+          ram_available_mb: 1536,
+          ram_used_pct: 25,
+          swap_total_mb: 0,
+          swap_used_mb: 0,
+          disk_total_gb: 50,
+          disk_used_gb: 10,
+          disk_used_pct: 20,
+          inode_total: 10000,
+          inode_used: 500,
+          inode_used_pct: 5,
+          service_states: [],
+          triggers: [],
+        },
+      );
+      const upToDateRes = await fetch(`${baseUrl}/api/admin/updates/rollout`, {
+        method: "POST",
+        headers: {
+          authorization: "Bearer super-secret-admin-token-1234",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ node_ids: ["webhost-01"], confirm: true, auto_sync: true }),
+      });
+      assert.equal(upToDateRes.status, 200);
+      const upToDateBody = (await upToDateRes.json()) as {
+        status: string;
+        message: string;
+        queued_count: number;
+      };
+      assert.equal(upToDateBody.status, "up_to_date");
+      assert.equal(upToDateBody.message, "This is latest");
+      assert.equal(upToDateBody.queued_count, 0);
     } finally {
       await close(server);
       rmSync(releasesDir, { recursive: true, force: true });

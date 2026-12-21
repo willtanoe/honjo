@@ -1,6 +1,6 @@
 import type { HubRepository } from "../../db/repository.ts";
 import {
-  fetchLatestReleaseVersion,
+  type fetchLatestReleaseVersion,
   getReleaseMirrorStatus,
   syncReleaseFromGitHub,
 } from "../../release-sync.ts";
@@ -22,19 +22,14 @@ export async function handleGetReleaseMirrorStatus(
   options: ReleasesApiOptions,
   canSignUpdates?: boolean,
 ): Promise<AdminHttpResponse> {
+  // Strictly local mirror status — never perform passive GitHub API calls on Health page load.
   const status = getReleaseMirrorStatus(options.releasesDir, options.repo);
-  const latestFn = options.latestVersionFn ?? fetchLatestReleaseVersion;
-  const fetchedLatest = await latestFn({
-    ...(options.repo ? { repo: options.repo } : {}),
-    ...(options.githubToken ? { githubToken: options.githubToken } : {}),
-  });
-  const latestVersion = fetchedLatest ?? status.version;
   return {
     statusCode: 200,
     body: {
       ...status,
       mirrored_version: status.version,
-      latest_version: latestVersion,
+      latest_version: status.version,
       can_sign_updates: canSignUpdates ?? options.canSignUpdates ?? false,
     },
   };

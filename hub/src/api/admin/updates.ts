@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import type { HubRepository, UpdateReleaseRecord } from "../../db/repository.ts";
+import { compareSemver, type HubRepository, type UpdateReleaseRecord } from "../../db/repository.ts";
 import type { Ed25519BundleSigner } from "../../engine/signer/ed25519.ts";
 import {
   AGENT_BINARY_NAME,
@@ -170,18 +170,62 @@ export async function handleRolloutAgentUpdate(
 
   let mirror = getReleaseMirrorStatus(releasesOptions.releasesDir, releasesOptions.repo);
   let synced = false;
-  let version = mirror.version;
+  let checkedLatest: string | null = null;
 
   if (autoSync) {
     const latestFn = releasesOptions.latestVersionFn ?? fetchLatestReleaseVersion;
-    const latestVersion = await latestFn({
+    checkedLatest = await latestFn({
       ...(releasesOptions.repo ? { repo: releasesOptions.repo } : {}),
       ...(releasesOptions.githubToken ? { githubToken: releasesOptions.githubToken } : {}),
+      bypassCache: true,
     });
+  }
+
+  let version = checkedLatest ?? mirror.version;
+  if (!version || !SEMVER_REGEX.test(version)) {
+    return {
+      statusCode: 502,
+      body: {
+        error: "release_version_unavailable",
+        message: "Unable to determine latest release from GitHub or local mirror (may be rate-limited).",
+      },
+    };
+  }
+
+  // Compare target version against current agent_version of each requested node.
+  const assets = await repository.listAssetNodes();
+  const versionByNode = new Map(
+    assets.map((a) => [a.node.id, a.node.agentVersion || ""]),
+  );
+  const outdatedNodeIds = targetNodeIds.filter((id) => {
+    const currentVer = versionByNode.get(id) ?? "";
+    return currentVer.length === 0 || compareSemver(version!, currentVer) > 0;
+  });
+  const upToDateCount = targetNodeIds.length - outdatedNodeIds.length;
+
+  if (outdatedNodeIds.length === 0) {
+    const firstCurrent = versionByNode.get(targetNodeIds[0]!) || version;
+    return {
+      statusCode: 200,
+      body: {
+        status: "up_to_date",
+        message: "This is latest",
+        current_version: firstCurrent,
+        latest_version: version,
+        target_version: version,
+        queued_count: 0,
+        up_to_date_count: upToDateCount,
+        node_ids: [],
+        synced: false,
+      },
+    };
+  }
+
+  if (autoSync) {
     const needsSync =
       !mirror.ready ||
       !mirror.version ||
-      (latestVersion !== null && latestVersion !== mirror.version);
+      (checkedLatest !== null && checkedLatest !== mirror.version);
     if (needsSync) {
       try {
         const syncImpl = releasesOptions.syncFn ?? syncReleaseFromGitHub;
@@ -198,13 +242,16 @@ export async function handleRolloutAgentUpdate(
         version = syncRes.version;
         mirror = getReleaseMirrorStatus(releasesOptions.releasesDir, releasesOptions.repo);
       } catch (err) {
-        return {
-          statusCode: 502,
-          body: {
-            error: "release_sync_failed",
-            message: err instanceof Error ? err.message : "Failed to sync release from GitHub",
-          },
-        };
+        if (!mirror.ready || !mirror.version) {
+          return {
+            statusCode: 502,
+            body: {
+              error: "release_sync_failed",
+              message: err instanceof Error ? err.message : "Failed to sync release from GitHub",
+            },
+          };
+        }
+        version = mirror.version;
       }
     }
   }
@@ -236,7 +283,7 @@ export async function handleRolloutAgentUpdate(
   const existingReleases = await repository.listUpdateReleases();
   const sameVersion = existingReleases.find((r) => r.version === version);
   const canaryNodeIds = [
-    ...new Set([...(sameVersion?.canaryNodeIds ?? []), ...targetNodeIds]),
+    ...new Set([...(sameVersion?.canaryNodeIds ?? []), ...outdatedNodeIds]),
   ];
 
   const published = await repository.publishUpdateRelease({
@@ -252,7 +299,8 @@ export async function handleRolloutAgentUpdate(
     metadataJson: {
       version: published.version,
       sha256: published.sha256,
-      node_ids: targetNodeIds,
+      node_ids: outdatedNodeIds,
+      up_to_date_count: upToDateCount,
       synced,
     },
   });
@@ -260,9 +308,14 @@ export async function handleRolloutAgentUpdate(
   return {
     statusCode: 200,
     body: {
+      status: "queued",
+      message: `Queued v${published.version}`,
       version: published.version,
+      target_version: published.version,
       sha256: published.sha256,
-      node_ids: targetNodeIds,
+      queued_count: outdatedNodeIds.length,
+      up_to_date_count: upToDateCount,
+      node_ids: outdatedNodeIds,
       synced,
       release: serializeRelease(published),
     },
