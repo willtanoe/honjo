@@ -1,4 +1,7 @@
-import { lookup as dnsLookupDefault } from "node:dns/promises";
+import { resolve4, resolve6 } from "node:dns/promises";
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
+import { isIP } from "node:net";
 import { canAccessDomain, getEffectiveScope } from "../../auth/rbac.ts";
 import type { HubRepository } from "../../db/repository.ts";
 import type { VerifiedAdminIdentity } from "../../security/admin-auth.ts";
@@ -56,6 +59,20 @@ export function resetVisibilityCache(): void {
   visibilityCache.clear();
 }
 
+const RFC1123_HOSTNAME_RE =
+  /^(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+(?:[a-zA-Z]{2,63}|xn--[a-zA-Z0-9-]{2,59})$/;
+
+export function isValidHostname(domain: string): boolean {
+  const clean = domain.trim();
+  if (clean.length === 0 || clean.length > 253) {
+    return false;
+  }
+  if (isIP(clean) !== 0) {
+    return false;
+  }
+  return RFC1123_HOSTNAME_RE.test(clean);
+}
+
 export function isLocalPlaceholderDomain(domain: string): boolean {
   const lower = domain.trim().toLowerCase().replace(/\.$/, "");
   return (
@@ -65,44 +82,225 @@ export function isLocalPlaceholderDomain(domain: string): boolean {
   );
 }
 
-export function isPrivateIp(ip: string): boolean {
-  const clean = ip.trim().toLowerCase();
-  // IPv4-mapped IPv6 (e.g., ::ffff:10.0.0.1)
-  const v4 = clean.startsWith("::ffff:") ? clean.slice(7) : clean;
-  const parts = v4.split(".");
-  if (parts.length === 4 && parts.every((p) => /^\d+$/.test(p))) {
-    const [a, b, c, d] = parts.map((p) => Number(p));
-    if ([a, b, c, d].some((n) => n === undefined || n < 0 || n > 255)) {
-      return false;
-    }
-    if (a === 10) return true; // 10.0.0.0/8
-    if (a === 127) return true; // 127.0.0.0/8
-    if (a === 172 && b !== undefined && b >= 16 && b <= 31) return true; // 172.16.0.0/12
-    if (a === 192 && b === 168) return true; // 192.168.0.0/16
-    if (a === 100 && b !== undefined && b >= 64 && b <= 127) return true; // 100.64.0.0/10
-    return false;
+function isPrivateIpv4(ip: string): boolean {
+  const parts = ip.split(".");
+  if (parts.length !== 4 || !parts.every((p) => /^\d+$/.test(p))) {
+    return true;
   }
-  if (clean === "::1" || clean.startsWith("fc") || clean.startsWith("fd") || clean.startsWith("fe80:")) {
+  const nums = parts.map((p) => Number(p));
+  const [a, b, c, d] = nums;
+  if ([a, b, c, d].some((n) => n === undefined || n < 0 || n > 255)) {
+    return true;
+  }
+  if (a === 0) return true; // 0.0.0.0/8 (unspecified / "this host")
+  if (a === 10) return true; // 10.0.0.0/8
+  if (a === 100 && b !== undefined && b >= 64 && b <= 127) return true; // 100.64.0.0/10 (CGNAT)
+  if (a === 127) return true; // 127.0.0.0/8 (loopback)
+  if (a === 169 && b === 254) return true; // 169.254.0.0/16 (link-local / cloud metadata)
+  if (a === 172 && b !== undefined && b >= 16 && b <= 31) return true; // 172.16.0.0/12
+  if (a === 192 && b === 168) return true; // 192.168.0.0/16
+  if (a === 198 && b !== undefined && (b === 18 || b === 19)) return true; // 198.18.0.0/15 (benchmarking)
+  if (a !== undefined && a >= 224 && a <= 239) return true; // 224.0.0.0/4 (multicast)
+  if (a !== undefined && a >= 240) return true; // 240.0.0.0/4 (reserved/broadcast)
+  return false;
+}
+
+function expandIpv6(ip: string): number[] | null {
+  const withoutZone = ip.split("%")[0] ?? ip;
+  const halves = withoutZone.split("::");
+  if (halves.length > 2) {
+    return null;
+  }
+  const parseSide = (side: string): number[] | null => {
+    if (!side) return [];
+    const tokens = side.split(":");
+    const out: number[] = [];
+    for (let i = 0; i < tokens.length; i += 1) {
+      const tok = tokens[i]!;
+      if (tok.includes(".")) {
+        if (i !== tokens.length - 1) return null;
+        const octets = tok.split(".");
+        if (octets.length !== 4 || !octets.every((o) => /^\d+$/.test(o))) return null;
+        const [a, b, c, d] = octets.map((o) => Number(o));
+        if ([a, b, c, d].some((n) => n === undefined || n < 0 || n > 255)) return null;
+        out.push((a! << 8) | b!, (c! << 8) | d!);
+      } else {
+        if (!/^[0-9a-f]{1,4}$/i.test(tok)) return null;
+        out.push(Number.parseInt(tok, 16));
+      }
+    }
+    return out;
+  };
+  const left = parseSide(halves[0] ?? "");
+  if (!left) return null;
+  if (halves.length === 1) {
+    return left.length === 8 ? left : null;
+  }
+  const right = parseSide(halves[1] ?? "");
+  if (!right) return null;
+  const missing = 8 - left.length - right.length;
+  if (missing < 0) return null;
+  return [...left, ...new Array<number>(missing).fill(0), ...right];
+}
+
+export function isPrivateIp(ip: string): boolean {
+  const clean = ip.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (clean.length === 0) {
+    return true;
+  }
+  const ipVersion = isIP(clean);
+  if (ipVersion === 4) {
+    return isPrivateIpv4(clean);
+  }
+  if (ipVersion !== 6) {
+    // Unknown/unparseable IP literal: fail closed.
+    return true;
+  }
+  const groups = expandIpv6(clean);
+  if (!groups) {
+    return true;
+  }
+  const [g0, g1, g2, g3, g4, g5, g6, g7] = groups as [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ];
+  const allZeroPrefix = g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0;
+  // :: (unspecified) or ::1 (loopback)
+  if (allZeroPrefix && g5 === 0 && g6 === 0 && (g7 === 0 || g7 === 1)) {
+    return true;
+  }
+  // ::ffff:0:0/96 (IPv4-mapped IPv6)
+  if (allZeroPrefix && g5 === 0xffff) {
+    const a = (g6 >> 8) & 0xff;
+    const b = g6 & 0xff;
+    const c = (g7 >> 8) & 0xff;
+    const d = g7 & 0xff;
+    return isPrivateIpv4(`${a}.${b}.${c}.${d}`);
+  }
+  // fc00::/7 (unique local addresses)
+  if ((g0 & 0xfe00) === 0xfc00) {
+    return true;
+  }
+  // fe80::/10 (link-local)
+  if ((g0 & 0xffc0) === 0xfe80) {
+    return true;
+  }
+  // ff00::/8 (multicast)
+  if ((g0 & 0xff00) === 0xff00) {
     return true;
   }
   return false;
 }
 
-function defaultDnsLookup(domain: string): Promise<{ address: string; family: number }> {
-  return dnsLookupDefault(domain, { verbatim: true });
+async function resolveAllIps(
+  domain: string,
+  dnsLookup?: DnsLookupFn,
+): Promise<Array<{ address: string; family: number }>> {
+  if (dnsLookup) {
+    const single = await dnsLookup(domain);
+    return [single];
+  }
+  const [v4Result, v6Result] = await Promise.allSettled([
+    resolve4(domain),
+    resolve6(domain),
+  ]);
+  const records: Array<{ address: string; family: number }> = [];
+  if (v4Result.status === "fulfilled") {
+    for (const addr of v4Result.value) {
+      records.push({ address: addr, family: 4 });
+    }
+  }
+  if (v6Result.status === "fulfilled") {
+    for (const addr of v6Result.value) {
+      records.push({ address: addr, family: 6 });
+    }
+  }
+  if (records.length > 0) {
+    return records;
+  }
+  if (v4Result.status === "rejected") {
+    throw v4Result.reason;
+  }
+  if (v6Result.status === "rejected") {
+    throw v6Result.reason;
+  }
+  const err = new Error(`No DNS records found for ${domain}`) as Error & { code?: string };
+  err.code = "ENOTFOUND";
+  throw err;
 }
 
-function defaultFetch(
-  url: string,
-  init: RequestInit,
-): Promise<{ status: number; headers: { get(name: string): string | null } }> {
-  return fetch(url, init);
+function pinnedHttpProbeOnce(
+  scheme: "http" | "https",
+  domain: string,
+  pinnedIp: string,
+  family: number,
+  method: "HEAD" | "GET",
+): Promise<{ status: number; redirectTo: string | null }> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const reqFn = scheme === "https" ? httpsRequest : httpRequest;
+    const port = scheme === "https" ? 443 : 80;
+    const req = reqFn(
+      {
+        host: pinnedIp,
+        port,
+        path: "/",
+        method,
+        family: family === 6 ? 6 : 4,
+        headers: {
+          Host: domain,
+          "User-Agent": "Honjo-Hub-Probe/1.0",
+        },
+        ...(scheme === "https" ? { servername: domain } : {}),
+        timeout: PROBE_TIMEOUT_MS,
+      },
+      (res) => {
+        const status = res.statusCode ?? 0;
+        const rawLoc = res.headers["location"];
+        const location = typeof rawLoc === "string" ? rawLoc : null;
+        const isRedirect =
+          status === 301 ||
+          status === 302 ||
+          status === 303 ||
+          status === 307 ||
+          status === 308;
+        res.resume();
+        resolvePromise({
+          status,
+          redirectTo: isRedirect && location ? location : null,
+        });
+      },
+    );
+    req.on("timeout", () => {
+      const err = new Error("HTTP probe timed out (4s)");
+      err.name = "TimeoutError";
+      req.destroy(err);
+    });
+    req.on("error", rejectPromise);
+    req.end();
+  });
 }
 
 async function runHttpProbeOnce(
-  url: string,
-  fetchFn: ProbeFetchFn,
+  scheme: "http" | "https",
+  domain: string,
+  pinnedIp: string,
+  family: number,
+  fetchFn?: ProbeFetchFn,
 ): Promise<{ status: number; redirectTo: string | null }> {
+  if (!fetchFn) {
+    const headRes = await pinnedHttpProbeOnce(scheme, domain, pinnedIp, family, "HEAD");
+    if (headRes.status === 405) {
+      return pinnedHttpProbeOnce(scheme, domain, pinnedIp, family, "GET");
+    }
+    return headRes;
+  }
+  const url = `${scheme}://${domain}`;
   const headRes = await fetchFn(url, {
     method: "HEAD",
     redirect: "manual",
@@ -117,7 +315,12 @@ async function runHttpProbeOnce(
     });
   }
   const location = res.headers.get("location");
-  const isRedirect = res.status === 301 || res.status === 302 || res.status === 303 || res.status === 307 || res.status === 308;
+  const isRedirect =
+    res.status === 301 ||
+    res.status === 302 ||
+    res.status === 303 ||
+    res.status === 307 ||
+    res.status === 308;
   return {
     status: res.status,
     redirectTo: isRedirect && location ? location : null,
@@ -165,11 +368,20 @@ export async function probeWebsiteVisibility(
     });
   }
 
-  const dnsLookup = options?.dnsLookup ?? defaultDnsLookup;
-  let resolvedIp: string;
+  if (!isValidHostname(key)) {
+    return save({
+      visibility: "error",
+      resolved_ip: null,
+      http_status: null,
+      redirect_to: null,
+      visibility_reason: "Invalid hostname (rejected before DNS lookup)",
+      probed_at: probedAt,
+    });
+  }
+
+  let resolvedRecords: Array<{ address: string; family: number }>;
   try {
-    const record = await dnsLookup(key);
-    resolvedIp = record.address;
+    resolvedRecords = await resolveAllIps(key, options?.dnsLookup);
   } catch (err) {
     const code = (err as { code?: string } | null)?.code;
     if (code === "ENOTFOUND" || code === "ENODATA" || code === "NXDOMAIN") {
@@ -192,32 +404,38 @@ export async function probeWebsiteVisibility(
     });
   }
 
-  const privateIp = isPrivateIp(resolvedIp);
-  const fetchFn = options?.fetchFn ?? defaultFetch;
+  // Block SSRF before issuing any HTTP request: if any resolved address is non-public, abort immediately.
+  const privateRecord = resolvedRecords.find((r) => isPrivateIp(r.address));
+  if (privateRecord) {
+    return save({
+      visibility: "internal",
+      resolved_ip: privateRecord.address,
+      http_status: null,
+      redirect_to: null,
+      visibility_reason: `Non-public IP ${privateRecord.address} (probe blocked)`,
+      probed_at: probedAt,
+    });
+  }
+
+  const target = resolvedRecords[0]!;
+  const resolvedIp = target.address;
   const schemes = sslEnabled ? (["https", "http"] as const) : (["http"] as const);
 
   let probeResult: { status: number; redirectTo: string | null } | null = null;
   let lastError: unknown = null;
   for (const scheme of schemes) {
     try {
-      probeResult = await runHttpProbeOnce(`${scheme}://${key}`, fetchFn);
+      probeResult = await runHttpProbeOnce(
+        scheme,
+        key,
+        target.address,
+        target.family,
+        options?.fetchFn,
+      );
       break;
     } catch (err) {
       lastError = err;
     }
-  }
-
-  if (privateIp) {
-    return save({
-      visibility: "internal",
-      resolved_ip: resolvedIp,
-      http_status: probeResult?.status ?? null,
-      redirect_to: probeResult?.redirectTo ?? null,
-      visibility_reason: probeResult
-        ? `Private IP ${resolvedIp} (HTTP ${probeResult.status})`
-        : `Private IP ${resolvedIp} (not reachable from Hub)`,
-      probed_at: probedAt,
-    });
   }
 
   if (!probeResult) {
@@ -304,7 +522,7 @@ export async function handleListWebsites(
 
   const effectiveScope = identity ? getEffectiveScope(identity) : null;
   const restrictByScope = Boolean(
-    effectiveScope && effectiveScope.role === "viewer" && !effectiveScope.allAccess,
+    effectiveScope && effectiveScope.role !== "admin" && !effectiveScope.allAccess,
   );
 
   for (const asset of assets) {

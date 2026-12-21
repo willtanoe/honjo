@@ -4,6 +4,7 @@ import {
   handleListWebsites,
   isLocalPlaceholderDomain,
   isPrivateIp,
+  isValidHostname,
   probeWebsiteVisibility,
   resetVisibilityCache,
 } from "../src/api/admin/websites.ts";
@@ -26,7 +27,28 @@ describe("Website DNS & HTTP visibility probe", () => {
     assert.equal(isPrivateIp("192.168.1.10"), true);
     assert.equal(isPrivateIp("100.64.0.1"), true);
     assert.equal(isPrivateIp("127.0.0.1"), true);
+    assert.equal(isPrivateIp("169.254.169.254"), true);
+    assert.equal(isPrivateIp("0.0.0.0"), true);
+    assert.equal(isPrivateIp("198.18.0.1"), true);
+    assert.equal(isPrivateIp("224.0.0.1"), true);
+    assert.equal(isPrivateIp("240.0.0.1"), true);
+    assert.equal(isPrivateIp("::1"), true);
+    assert.equal(isPrivateIp("::"), true);
+    assert.equal(isPrivateIp("fe80::1"), true);
+    assert.equal(isPrivateIp("fc00::1"), true);
+    assert.equal(isPrivateIp("::ffff:127.0.0.1"), true);
+    assert.equal(isPrivateIp("::ffff:169.254.169.254"), true);
     assert.equal(isPrivateIp("203.0.113.10"), false);
+
+    assert.equal(isValidHostname("example.com"), true);
+    assert.equal(isValidHostname("sub.site-a.example.test"), true);
+    assert.equal(isValidHostname("127.0.0.1"), false);
+    assert.equal(isValidHostname("169.254.169.254"), false);
+    assert.equal(isValidHostname("[::1]"), false);
+    assert.equal(isValidHostname("user@example.com"), false);
+    assert.equal(isValidHostname("example.com/path"), false);
+    assert.equal(isValidHostname("example.com:8080"), false);
+    assert.equal(isValidHostname("bad host.com"), false);
   });
 
   it("classifies public (200), redirect (301), public_auth (403), internal (10.x), unpointed, and error", async () => {
@@ -93,11 +115,34 @@ describe("Website DNS & HTTP visibility probe", () => {
 
     const internal = await probeWebsiteVisibility("int.example.test", true, {
       dnsLookup: mockDns,
-      fetchFn: mockFetch,
+      fetchFn: async () => {
+        throw new Error("SSRF guard: must not issue HTTP probe for private IP");
+      },
     });
     assert.equal(internal.visibility, "internal");
     assert.equal(internal.resolved_ip, "10.20.30.40");
-    assert.equal(internal.http_status, 200);
+    assert.equal(internal.http_status, null);
+
+    const metadataIp = await probeWebsiteVisibility("meta.example.test", false, {
+      dnsLookup: async () => ({ address: "169.254.169.254", family: 4 }),
+      fetchFn: async () => {
+        throw new Error("SSRF guard: must not probe cloud metadata IP");
+      },
+    });
+    assert.equal(metadataIp.visibility, "internal");
+    assert.equal(metadataIp.resolved_ip, "169.254.169.254");
+    assert.equal(metadataIp.http_status, null);
+
+    const invalidHost = await probeWebsiteVisibility("user@127.0.0.1:8080/x", false, {
+      dnsLookup: async () => {
+        throw new Error("must not call DNS for invalid hostname");
+      },
+      fetchFn: async () => {
+        throw new Error("must not call HTTP for invalid hostname");
+      },
+    });
+    assert.equal(invalidHost.visibility, "error");
+    assert.match(invalidHost.visibility_reason, /Invalid hostname/i);
 
     const nx = await probeWebsiteVisibility("nx.example.test", true, {
       dnsLookup: mockDns,
@@ -255,5 +300,69 @@ describe("Website DNS & HTTP visibility probe", () => {
     const boom = body.websites.find((w) => w.domain === "boom.example.test");
     assert.equal(good?.visibility, "public");
     assert.equal(boom?.visibility, "error");
+  });
+
+  it("filters scoped operator by allowedDomains in handleListWebsites", async () => {
+    const repo = new InMemoryAgentRepository();
+    await repo.recordTelemetry(
+      { nodeId: "webhost-op", certFingerprintSha256: "BB:22" },
+      {
+        schema_version: "1.0.0",
+        collected_at: new Date().toISOString(),
+        agent_version: "0.2.12",
+        os_info: {
+          hostname: "webhost-op",
+          distro: "AlmaLinux",
+          version: "9.4",
+          kernel: "5.14.0",
+          arch: "x86_64",
+          uptime_seconds: 100,
+        },
+        domains: [
+          {
+            domain: "allowed.example.test",
+            docroot: "/home/allowed.example.test/public_html",
+            web_server: "lsws",
+            runtime_version: "lsphp83",
+            vhost_config_path: "/usr/local/lsws/conf/vhosts/allowed.example.test/vhconf.conf",
+          },
+          {
+            domain: "secret.example.test",
+            docroot: "/home/secret.example.test/public_html",
+            web_server: "lsws",
+            runtime_version: "lsphp83",
+            vhost_config_path: "/usr/local/lsws/conf/vhosts/secret.example.test/vhconf.conf",
+          },
+        ],
+        os_packages: [],
+        webroot_deltas: [],
+        persistence: { cron_entries: [], systemd_units: [] },
+        collector_warnings: [],
+      },
+    );
+
+    const opRes = await handleListWebsites(
+      repo,
+      {
+        adminId: "op-1",
+        userId: "op-1",
+        username: "op-1",
+        role: "operator",
+        allAccess: false,
+        allowedNodeIds: [],
+        allowedDomains: ["allowed.example.test"],
+        authMethod: "session",
+      },
+      {
+        dnsLookup: async () => ({ address: "203.0.113.10", family: 4 }),
+        fetchFn: async () => ({ status: 200, headers: { get: () => null } }),
+      },
+    );
+    assert.equal(opRes.statusCode, 200);
+    const body = opRes.body as { websites: { domain: string }[] };
+    assert.deepEqual(
+      body.websites.map((w) => w.domain),
+      ["allowed.example.test"],
+    );
   });
 });
