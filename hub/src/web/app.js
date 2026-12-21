@@ -2266,12 +2266,14 @@
       const pendingTarget = host.pending_update && host.pending_update.target_version
         ? String(host.pending_update.target_version).replace(/^v/, "")
         : "";
-      if (pendingTarget) {
+      const hasActivePending = pendingTarget && (!nodeVer || compareSemver(pendingTarget, nodeVer) > 0);
+      const hasNewerRelease = latestVer && (!nodeVer || compareSemver(latestVer, nodeVer) > 0);
+      if (hasActivePending) {
         const queuedBadge = document.createElement("span");
         queuedBadge.className = "pill badge-new mono";
         queuedBadge.textContent = `Queued v${pendingTarget}`;
         actionsWrap.appendChild(queuedBadge);
-      } else if (latestVer && (!nodeVer || nodeVer !== latestVer)) {
+      } else if (hasNewerRelease) {
         const updateBtn = document.createElement("button");
         updateBtn.type = "button";
         updateBtn.className = "btn btn-ghost btn-sm";
@@ -2301,8 +2303,11 @@
         ? webhosts
             .filter((h) => {
               const v = h.agent_version ? String(h.agent_version).replace(/^v/, "") : "";
-              const pending = h.pending_update && h.pending_update.target_version;
-              return !pending && (!v || v !== latestVer);
+              const pending = h.pending_update && h.pending_update.target_version
+                ? String(h.pending_update.target_version).replace(/^v/, "")
+                : "";
+              const hasActivePending = pending && (!v || compareSemver(pending, v) > 0);
+              return !hasActivePending && (!v || compareSemver(latestVer, v) > 0);
             })
             .map((h) => h.node_id)
         : [];
@@ -2319,6 +2324,19 @@
     if (drawer && !drawer.hidden && state.servicesDrawer) {
       renderServicesDrawer();
     }
+  }
+
+  function compareSemver(a, b) {
+    const pa = String(a || "").replace(/^v/, "").split(".").map((n) => Number.parseInt(n, 10));
+    const pb = String(b || "").replace(/^v/, "").split(".").map((n) => Number.parseInt(n, 10));
+    for (let i = 0; i < 3; i += 1) {
+      const av = Number.isFinite(pa[i]) ? pa[i] : 0;
+      const bv = Number.isFinite(pb[i]) ? pb[i] : 0;
+      if (av !== bv) {
+        return av < bv ? -1 : 1;
+      }
+    }
+    return 0;
   }
 
   async function triggerOneClickUpdate(nodeIds, button) {
