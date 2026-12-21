@@ -154,7 +154,7 @@ export function renderOperationalConsoleHtml(cspNonce?: string): string {
       <button id="btn-theme-login" type="button" class="icon-btn theme-toggle-login" aria-label="Toggle theme" title="Toggle light/dark theme">
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="M4.9 4.9l1.4 1.4"/><path d="M17.7 17.7l1.4 1.4"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="M4.9 19.1l1.4-1.4"/><path d="M17.7 6.3l1.4-1.4"/></svg>
       </button>
-      <form id="login-form" class="login-form" novalidate>
+      <form id="login-form" method="post" class="login-form" novalidate>
         <div class="form-field">
           <label class="field-label" for="login-username">Username</label>
           <input id="login-username" class="input-control" type="text" name="username" autocomplete="username" placeholder="admin" required>

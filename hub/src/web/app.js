@@ -4473,6 +4473,14 @@
     }
   }
 
+  function sanitizeLoginQueryString() {
+    if (!window.location.search) {
+      return;
+    }
+    const cleanUrl = `${window.location.pathname}${window.location.hash || "#/overview"}`;
+    window.history.replaceState(null, "", cleanUrl);
+  }
+
   async function submitLogin(ev) {
     if (ev) {
       ev.preventDefault();
@@ -4498,6 +4506,7 @@
         return;
       }
       el("login-password").value = "";
+      sanitizeLoginQueryString();
       showAppShell(payload.username || username);
       await enterApp();
     } catch {
@@ -4600,6 +4609,7 @@
   window.addEventListener("DOMContentLoaded", () => {
     setupKeyboardA11y();
     el("login-form").addEventListener("submit", (ev) => {
+      ev.preventDefault();
       void submitLogin(ev);
     });
     el("btn-toggle-password").addEventListener("click", togglePasswordVisibility);
@@ -5009,6 +5019,7 @@
       }
     });
 
+    sanitizeLoginQueryString();
     initTheme();
     const initialRoute = parseHashRoute();
     state.activeTab = initialRoute.tab;
