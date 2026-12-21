@@ -32,6 +32,27 @@ async function loadChatSessionContext(
   };
 }
 
+function deriveSessionTitle(session: ChatSessionRecord): string {
+  const firstUser = session.messages.find((m) => m.role === "user");
+  if (!firstUser) {
+    return session.domain.length > 0
+      ? session.domain
+      : session.nodeId.length > 0
+        ? `Session · ${session.nodeId}`
+        : "New chat";
+  }
+  const clean = firstUser.content.replace(/\s+/g, " ").trim();
+  if (clean.length <= 48) {
+    return clean;
+  }
+  return `${clean.slice(0, 47).trimEnd()}\u2026`;
+}
+
+function deriveSessionUpdatedAt(session: ChatSessionRecord): Date {
+  const last = session.messages[session.messages.length - 1];
+  return last ? last.createdAt : session.createdAt;
+}
+
 async function serializeChatSession(
   repository: HubRepository,
   session: ChatSessionRecord,
@@ -41,8 +62,10 @@ async function serializeChatSession(
   const hasFocusDomain = session.domain.length > 0;
   const general = !hasNode;
   const mode = general ? "general" : hasFocusDomain ? "scoped" : "webhost";
+  const updatedAt = deriveSessionUpdatedAt(session);
   return {
     id: session.id,
+    title: deriveSessionTitle(session),
     mode,
     scope: general ? "general" : hasFocusDomain ? "domain" : "webhost",
     domain: hasFocusDomain ? session.domain : null,
@@ -53,9 +76,11 @@ async function serializeChatSession(
     vhost_config_path: hasFocusDomain ? session.vhostConfigPath : null,
     site_count: context.siteCount,
     php_runtimes: [...context.phpRuntimes],
+    message_count: session.messages.length,
     max_calls_per_turn: MAX_DIAGNOSTIC_CALLS_PER_TURN,
     created_by: session.createdBy,
     created_at: session.createdAt.toISOString(),
+    updated_at: updatedAt.toISOString(),
     messages: session.messages.map((m) => ({
       id: m.id,
       role: m.role,
@@ -66,6 +91,100 @@ async function serializeChatSession(
         : null,
       created_at: m.createdAt.toISOString(),
     })),
+  };
+}
+
+export async function handleListChatSessions(
+  repository: HubRepository,
+  limitParam: number = 50,
+): Promise<AdminHttpResponse> {
+  if (!repository.listChatSessions) {
+    return { statusCode: 200, body: { sessions: [] } };
+  }
+  const all = await repository.listChatSessions(limitParam);
+  // Keep general Laptri sessions out of the webhost investigation sidebar.
+  const sessions = all
+    .filter((s) => s.nodeId.length > 0)
+    .map((s) => ({
+      id: s.id,
+      title: deriveSessionTitle(s),
+      node_id: s.nodeId || null,
+      focus_domain: s.domain || null,
+      site_domain: s.domain || null,
+      message_count: s.messages.length,
+      created_at: s.createdAt.toISOString(),
+      updated_at: deriveSessionUpdatedAt(s).toISOString(),
+    }));
+  return {
+    statusCode: 200,
+    body: { sessions },
+  };
+}
+
+export async function handleDeleteChatSession(
+  sessionId: string,
+  repository: HubRepository,
+): Promise<AdminHttpResponse> {
+  if (!repository.deleteChatSession) {
+    return { statusCode: 501, body: { error: "delete_chat_session_unsupported" } };
+  }
+  const deleted = await repository.deleteChatSession(sessionId);
+  if (!deleted) {
+    return { statusCode: 404, body: { error: "chat_session_not_found" } };
+  }
+  return {
+    statusCode: 200,
+    body: { deleted: true, id: sessionId },
+  };
+}
+
+export async function handleDirectChat(
+  admin: VerifiedAdminIdentity,
+  rawBody: unknown,
+  repository: HubRepository,
+  llmClient: LlmProviderClient,
+): Promise<AdminHttpResponse> {
+  const bodyObj =
+    typeof rawBody === "object" && rawBody !== null
+      ? (rawBody as Record<string, unknown>)
+      : {};
+  const message =
+    typeof bodyObj["message"] === "string" ? bodyObj["message"] : "";
+  if (message.trim().length === 0) {
+    return { statusCode: 400, body: { error: "empty_message" } };
+  }
+  const existingSessionId =
+    typeof bodyObj["session_id"] === "string" ? bodyObj["session_id"].trim() : "";
+
+  let sessionId = existingSessionId;
+  if (!sessionId) {
+    const created = await handleCreateChatSession(admin, bodyObj, repository);
+    if (created.statusCode >= 400) {
+      return created;
+    }
+    const createdSession = created.body["session"] as { id?: string } | undefined;
+    if (!createdSession?.id) {
+      return { statusCode: 500, body: { error: "failed_to_create_session" } };
+    }
+    sessionId = createdSession.id;
+  }
+
+  const res = await handlePostChatMessage(
+    admin,
+    sessionId,
+    { message },
+    repository,
+    llmClient,
+  );
+  if (res.statusCode >= 400) {
+    return res;
+  }
+  return {
+    ...res,
+    body: {
+      session_id: sessionId,
+      ...res.body,
+    },
   };
 }
 

@@ -10,7 +10,10 @@ import {
 } from "./acc.ts";
 import {
   handleCreateChatSession,
+  handleDeleteChatSession,
+  handleDirectChat,
   handleGetChatSession,
+  handleListChatSessions,
   handlePostChatMessage,
 } from "./chat.ts";
 import {
@@ -234,6 +237,16 @@ export async function routeAdminApiRequest(
     );
   }
 
+  if (pathname === "/api/admin/chat" && method === "POST") {
+    return handleDirectChat(admin, parsedBody, deps.repository, deps.llmClient);
+  }
+
+  if (pathname === "/api/admin/chat/sessions" && method === "GET") {
+    const rawLimit = Number.parseInt(url.searchParams.get("limit") ?? "50", 10);
+    const limit = Number.isFinite(rawLimit) ? rawLimit : 50;
+    return handleListChatSessions(deps.repository, limit);
+  }
+
   if (pathname === "/api/admin/chat/sessions" && method === "POST") {
     return handleCreateChatSession(admin, parsedBody, deps.repository);
   }
@@ -241,6 +254,10 @@ export async function routeAdminApiRequest(
   const getSessionMatch = CHAT_SESSION_REGEX.exec(pathname);
   if (getSessionMatch?.[1] && method === "GET") {
     return handleGetChatSession(getSessionMatch[1], deps.repository);
+  }
+
+  if (getSessionMatch?.[1] && method === "DELETE") {
+    return handleDeleteChatSession(getSessionMatch[1], deps.repository);
   }
 
   const postMsgMatch = CHAT_MESSAGES_REGEX.exec(pathname);

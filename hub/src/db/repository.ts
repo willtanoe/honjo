@@ -545,6 +545,8 @@ export interface HubRepository extends AgentRepository {
     now?: Date,
   ): Promise<ChatSessionRecord>;
   getChatSession(sessionId: string): Promise<ChatSessionRecord | null>;
+  listChatSessions?(limit?: number): Promise<readonly ChatSessionRecord[]>;
+  deleteChatSession?(sessionId: string): Promise<boolean>;
   appendChatMessage(
     input: {
       readonly sessionId: string;
@@ -656,6 +658,7 @@ export interface PrismaDelegate {
     where?: Record<string, unknown>;
     orderBy?: Record<string, unknown>;
     take?: number;
+    include?: Record<string, unknown>;
   }): Promise<unknown[]>;
   update(args: {
     where: Record<string, unknown>;
@@ -665,6 +668,7 @@ export interface PrismaDelegate {
     where: Record<string, unknown>;
     data: Record<string, unknown>;
   }): Promise<{ count: number }>;
+  delete?(args: { where: Record<string, unknown> }): Promise<unknown>;
   count(args?: { where?: Record<string, unknown> }): Promise<number>;
 }
 
@@ -2420,6 +2424,44 @@ export class PrismaAgentRepository implements HubRepository {
     });
   }
 
+  public async listChatSessions(limit: number = 50): Promise<readonly ChatSessionRecord[]> {
+    const safeLimit = Math.max(1, Math.min(200, Math.trunc(limit)));
+    return this.prisma.$transaction(async (tx) => {
+      const rows = await tx.chatSession.findMany({
+        orderBy: { createdAt: "desc" },
+        take: safeLimit,
+        include: {
+          messages: {
+            orderBy: { createdAt: "asc" },
+            include: { reportArtifacts: true },
+          },
+        },
+      });
+      return rows
+        .map(mapChatSessionRow)
+        .sort((a, b) => {
+          const aTime = (a.messages[a.messages.length - 1]?.createdAt ?? a.createdAt).getTime();
+          const bTime = (b.messages[b.messages.length - 1]?.createdAt ?? b.createdAt).getTime();
+          return bTime - aTime;
+        })
+        .slice(0, safeLimit);
+    });
+  }
+
+  public async deleteChatSession(sessionId: string): Promise<boolean> {
+    return this.prisma.$transaction(async (tx) => {
+      const existing = await tx.chatSession.findUnique({ where: { id: sessionId } });
+      if (!existing) {
+        return false;
+      }
+      if (!tx.chatSession.delete) {
+        throw new Error("Prisma chatSession.delete delegate is not available");
+      }
+      await tx.chatSession.delete({ where: { id: sessionId } });
+      return true;
+    });
+  }
+
   public async appendChatMessage(
     input: {
       readonly sessionId: string;
@@ -3895,6 +3937,23 @@ export class InMemoryAgentRepository implements HubRepository {
     sessionId: string,
   ): Promise<ChatSessionRecord | null> {
     return this.chatSessions.get(sessionId) ?? null;
+  }
+
+  public async listChatSessions(
+    limit: number = 50,
+  ): Promise<readonly ChatSessionRecord[]> {
+    const safeLimit = Math.max(1, Math.min(200, Math.trunc(limit)));
+    return [...this.chatSessions.values()]
+      .sort((a, b) => {
+        const aTime = (a.messages[a.messages.length - 1]?.createdAt ?? a.createdAt).getTime();
+        const bTime = (b.messages[b.messages.length - 1]?.createdAt ?? b.createdAt).getTime();
+        return bTime - aTime;
+      })
+      .slice(0, safeLimit);
+  }
+
+  public async deleteChatSession(sessionId: string): Promise<boolean> {
+    return this.chatSessions.delete(sessionId);
   }
 
   public async appendChatMessage(
