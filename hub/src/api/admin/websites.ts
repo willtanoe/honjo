@@ -14,6 +14,7 @@ export interface WebsiteInventoryEntry {
   readonly docroot: string;
   readonly web_server: string;
   readonly ssl_enabled: boolean;
+  readonly cert_file: string | null;
 }
 
 export async function handleListWebsites(
@@ -77,6 +78,7 @@ export async function handleListWebsites(
         docroot: expandedDocroot,
         web_server: d.webServer,
         ssl_enabled: sslEnabled,
+        cert_file: certFile,
       });
     }
     if (visibleCount > 0) {
