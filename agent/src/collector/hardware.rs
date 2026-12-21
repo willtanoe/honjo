@@ -153,6 +153,11 @@ fn read_cpu_cores(root: &Path, warnings: &mut Vec<CollectorWarning>) -> Option<u
                 path: path.display().to_string(),
                 reason: format!("failed to read /proc/cpuinfo: {err}"),
             });
+            if root == Path::new("/") {
+                return std::thread::available_parallelism()
+                    .ok()
+                    .map(|n| n.get().min(4096) as u32);
+            }
             return None;
         }
     };
@@ -165,6 +170,11 @@ fn read_cpu_cores(root: &Path, warnings: &mut Vec<CollectorWarning>) -> Option<u
         })
         .count();
     if count == 0 {
+        if root == Path::new("/") {
+            return std::thread::available_parallelism()
+                .ok()
+                .map(|n| n.get().min(4096) as u32);
+        }
         return None;
     }
     Some(count.min(4096) as u32)
@@ -850,6 +860,30 @@ mod tests {
             (total_gb - 150.0).abs() < 0.1,
             "expected ~150.0 GB, got {total_gb}"
         );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn reads_dmi_vendor_and_model_independently_when_serial_unreadable() {
+        let root = temp_root("dmi-partial");
+        let dmi = root.join("sys/class/dmi/id");
+        let proc_dir = root.join("proc");
+        fs::create_dir_all(&dmi).expect("dmi dir");
+        fs::create_dir_all(&proc_dir).expect("proc dir");
+        fs::write(dmi.join("sys_vendor"), "VMware, Inc.\n").expect("vendor");
+        fs::write(dmi.join("product_name"), "VMware20,1\n").expect("model");
+        // Omit product_serial to simulate unreadable/0400 DMI serial without failing other fields.
+        fs::write(proc_dir.join("cpuinfo"), "processor\t: 0\nprocessor\t: 1\n").expect("cpuinfo");
+        fs::write(proc_dir.join("meminfo"), "MemTotal:       4194304 kB\n").expect("meminfo");
+
+        let mut warnings = Vec::new();
+        let hw = collect_hardware_info(&root, &mut warnings);
+        assert_eq!(hw.brand.as_deref(), Some("VMware, Inc."));
+        assert_eq!(hw.model.as_deref(), Some("VMware20,1"));
+        assert_eq!(hw.serial_number, None);
+        assert_eq!(hw.cpu_cores, Some(2));
+        assert_eq!(hw.ram_total_mb, Some(4096));
+
         let _ = fs::remove_dir_all(&root);
     }
 }

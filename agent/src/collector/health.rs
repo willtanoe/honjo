@@ -152,31 +152,52 @@ impl HealthCollector {
 
         let auto_mode = self.monitored_services.is_empty()
             || self.monitored_services.iter().any(|s| s == "auto");
+        let litespeed_unit = detect_litespeed_unit_name(root);
+        let normalize_ls = |raw: String| -> String {
+            if raw == "lsws" || raw == "lshttpd" {
+                if let Some(actual) = litespeed_unit {
+                    return String::from(actual);
+                }
+            }
+            raw
+        };
         let mut names: BTreeSet<String> = BTreeSet::new();
         if auto_mode {
             let enabled = detect_enabled_services(root);
-            names.extend(enabled);
-            names.extend(active.iter().cloned());
+            for svc in enabled {
+                names.insert(normalize_ls(svc));
+            }
+            for svc in &active {
+                names.insert(normalize_ls(svc.clone()));
+            }
         }
         for extra in explicit_includes {
-            names.insert(extra);
+            names.insert(normalize_ls(extra));
         }
         for excluded in &excludes {
             names.remove(excluded);
+            if excluded == "lsws" || excluded == "lshttpd" {
+                names.remove("lsws");
+                names.remove("lshttpd");
+            }
         }
 
+        let litespeed_active = active.contains("lsws") || active.contains("lshttpd");
         names
             .into_iter()
             .map(|name| {
                 let is_php = name.starts_with("lsphp")
                     || name.starts_with("php-fpm")
                     || name.starts_with("php ");
+                let is_litespeed = name == "lsws" || name == "lshttpd";
                 let active_now = if is_php {
                     active_php.contains(&name)
                         || active_php.iter().any(|a| {
                             name.starts_with("php-fpm")
                                 && (a.starts_with("php-fpm") || a == "php-fpm")
                         })
+                } else if is_litespeed {
+                    litespeed_active
                 } else {
                     active.contains(&name)
                 };
@@ -607,6 +628,18 @@ fn unit_file_exists(root: &Path, unit_filename: &str) -> bool {
     })
 }
 
+fn detect_litespeed_unit_name(root: &Path) -> Option<&'static str> {
+    let has_lshttpd = unit_file_exists(root, "lshttpd.service");
+    let has_lsws = unit_file_exists(root, "lsws.service");
+    if has_lshttpd && !has_lsws {
+        Some("lshttpd")
+    } else if has_lsws {
+        Some("lsws")
+    } else {
+        None
+    }
+}
+
 fn detect_enabled_services(root: &Path) -> BTreeSet<String> {
     let mut enabled = BTreeSet::new();
     // Read-only discovery: inspect systemd *.wants/ symlinks instead of invoking systemctl.
@@ -965,6 +998,31 @@ bluetooth.service enabled enabled
         assert!(reboot.contains(&String::from("reboot_detected")));
         svc.clear();
         let _ = hardware::collect_php_runtimes(&root);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolves_lsws_monitor_to_lshttpd_unit_and_detects_active_process() {
+        let root = temp_root("lshttpd-alias");
+        let unit_dir = root.join("usr/lib/systemd/system");
+        fs::create_dir_all(&unit_dir).expect("unit dir");
+        fs::write(unit_dir.join("lshttpd.service"), "[Unit]\n").expect("lshttpd unit");
+
+        let proc_dir = root.join("proc/404");
+        fs::create_dir_all(&proc_dir).expect("proc dir");
+        fs::write(proc_dir.join("comm"), "lshttpd\n").expect("comm");
+
+        let mut collector = HealthCollector::new(vec![String::from("lsws")], 300);
+        let payload = collector.collect(&root, "webhost-student", "0.2.10", 2_000);
+        let states: BTreeMap<_, _> = payload
+            .service_states
+            .iter()
+            .map(|s| (s.name.as_str(), s.state))
+            .collect();
+
+        assert_eq!(states.get("lshttpd"), Some(&HealthServiceStateKind::Active));
+        assert!(!states.contains_key("lsws"));
+
         let _ = fs::remove_dir_all(&root);
     }
 }
