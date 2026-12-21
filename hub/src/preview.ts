@@ -943,11 +943,17 @@ async function main(): Promise<void> {
     adminPassword: PREVIEW_PASSWORD,
     repository,
     signer,
+    releaseSigner: signer,
     llmClient,
     enrollment: {
       publicUrl: `http://127.0.0.1:${PORT}`,
       agentPublicUrl: "https://hub-preview.local:8443",
       releasesDir: join(reportDir, "releases"),
+    },
+    releases: {
+      releasesDir: join(reportDir, "releases"),
+      canSignUpdates: true,
+      latestVersionFn: async () => "0.2.3",
     },
   });
   if (ADMIN_TOKEN !== RAW_ADMIN_TOKEN) {

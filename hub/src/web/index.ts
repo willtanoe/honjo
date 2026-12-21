@@ -158,6 +158,7 @@ export function renderOperationalConsoleHtml(): string {
             <p class="view-sub">Operational health, 3-tier heartbeats, and live alerting per webhost</p>
           </div>
           <div class="health-head-actions">
+            <button id="btn-health-update-all" type="button" class="btn btn-ghost btn-sm" hidden>Update All</button>
             <button id="btn-health-add-webhost" type="button" class="btn btn-primary btn-sm">+ Add Webhost</button>
             <span id="health-live-pill" class="pill mono"><span class="status-dot status-dot-online" aria-hidden="true"></span>Live · 30s</span>
             <button id="btn-health-refresh" type="button" class="icon-btn" aria-label="Refresh health" title="Refresh health">

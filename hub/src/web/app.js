@@ -2110,6 +2110,13 @@
       const name = document.createElement("div");
       name.className = "mono";
       name.textContent = host.node_id;
+      const agentVer = host.agent_version ? String(host.agent_version).replace(/^v/, "") : "";
+      if (agentVer) {
+        const verBadge = document.createElement("span");
+        verBadge.className = "pill health-cert-badge mono";
+        verBadge.textContent = `v${agentVer}`;
+        name.appendChild(verBadge);
+      }
       const certDays =
         typeof host.cert_days_remaining === "number"
           ? host.cert_days_remaining
@@ -2229,6 +2236,27 @@
       tr.appendChild(seenTd);
 
       const actionTd = document.createElement("td");
+      const releaseStatus = state.releaseStatus || {};
+      const latestVer = releaseStatus.latest_version
+        ? String(releaseStatus.latest_version).replace(/^v/, "")
+        : "";
+      const nodeVer = host.agent_version ? String(host.agent_version).replace(/^v/, "") : "";
+      const pendingTarget = host.pending_update && host.pending_update.target_version
+        ? String(host.pending_update.target_version).replace(/^v/, "")
+        : "";
+      if (pendingTarget) {
+        const queuedBadge = document.createElement("span");
+        queuedBadge.className = "pill badge-new mono";
+        queuedBadge.textContent = `Queued v${pendingTarget}`;
+        actionTd.appendChild(queuedBadge);
+      } else if (latestVer && (!nodeVer || nodeVer !== latestVer)) {
+        const updateBtn = document.createElement("button");
+        updateBtn.type = "button";
+        updateBtn.className = "btn btn-primary btn-sm";
+        updateBtn.textContent = `Update to v${latestVer}`;
+        updateBtn.addEventListener("click", () => void triggerOneClickUpdate([host.node_id], updateBtn));
+        actionTd.appendChild(updateBtn);
+      }
       const inspectBtn = document.createElement("button");
       inspectBtn.type = "button";
       inspectBtn.className = "btn btn-ghost btn-sm";
@@ -2239,9 +2267,65 @@
 
       tbody.appendChild(tr);
     }
+    const updateAllBtn = el("btn-health-update-all");
+    if (updateAllBtn) {
+      const releaseStatus = state.releaseStatus || {};
+      const latestVer = releaseStatus.latest_version
+        ? String(releaseStatus.latest_version).replace(/^v/, "")
+        : "";
+      const outdatedIds = latestVer
+        ? webhosts
+            .filter((h) => {
+              const v = h.agent_version ? String(h.agent_version).replace(/^v/, "") : "";
+              const pending = h.pending_update && h.pending_update.target_version;
+              return !pending && (!v || v !== latestVer);
+            })
+            .map((h) => h.node_id)
+        : [];
+      if (outdatedIds.length > 0) {
+        updateAllBtn.hidden = false;
+        updateAllBtn.textContent = `Update All (${outdatedIds.length})`;
+        updateAllBtn.dataset.nodeIds = JSON.stringify(outdatedIds);
+      } else {
+        updateAllBtn.hidden = true;
+        updateAllBtn.dataset.nodeIds = "[]";
+      }
+    }
     const drawer = el("health-services-drawer");
     if (drawer && !drawer.hidden && state.servicesDrawer) {
       renderServicesDrawer();
+    }
+  }
+
+  async function triggerOneClickUpdate(nodeIds, button) {
+    if (!Array.isArray(nodeIds) || nodeIds.length === 0) {
+      return;
+    }
+    const status = state.releaseStatus || {};
+    if (status.can_sign_updates === false) {
+      setError("HONJO_RELEASE_SIGNING_PRIVATE_KEY_FILE is not configured on this Hub.");
+      return;
+    }
+    const prevText = button ? button.textContent : "";
+    if (button) {
+      button.disabled = true;
+      button.textContent = "Syncing…";
+    }
+    try {
+      const result = await apiCall("/api/admin/updates/rollout", {
+        method: "POST",
+        body: { node_ids: nodeIds, confirm: true, auto_sync: true },
+      });
+      if (button) {
+        button.textContent = `Queued v${result.version}`;
+      }
+      await loadHealth();
+    } catch (err) {
+      if (button) {
+        button.disabled = false;
+        button.textContent = prevText;
+      }
+      setError(err instanceof Error ? err.message : "Failed to queue agent update");
     }
   }
 
@@ -2250,8 +2334,14 @@
       return;
     }
     try {
-      const data = await apiCall("/api/admin/health");
+      const [data, releaseStatus] = await Promise.all([
+        apiCall("/api/admin/health"),
+        apiCall("/api/admin/releases/status").catch(() => null),
+      ]);
       state.healthData = data;
+      if (releaseStatus) {
+        state.releaseStatus = releaseStatus;
+      }
       renderHealth();
     } catch (err) {
       if (err instanceof Error && err.message === "unauthorized_admin") {
@@ -2533,6 +2623,18 @@
         if (nodeId) {
           void investigateWebhost(nodeId);
         }
+      });
+    }
+    if (el("btn-health-update-all")) {
+      el("btn-health-update-all").addEventListener("click", (evt) => {
+        const btn = evt.currentTarget;
+        let ids = [];
+        try {
+          ids = JSON.parse(btn.dataset.nodeIds || "[]");
+        } catch {
+          ids = [];
+        }
+        void triggerOneClickUpdate(ids, btn);
       });
     }
     if (el("btn-health-add-webhost")) {
