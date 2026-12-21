@@ -124,6 +124,14 @@ export interface AdminRouterDeps {
   readonly releases?: ReleasesApiOptions;
 }
 
+function safeDecodeURIComponent(raw: string): string | null {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+}
+
 export async function routeAdminApiRequest(
   method: string | undefined,
   url: URL,
@@ -157,18 +165,26 @@ export async function routeAdminApiRequest(
   }
   const userMatch = USER_ID_REGEX.exec(pathname);
   if (userMatch?.[1] && method === "PATCH") {
+    const userId = safeDecodeURIComponent(userMatch[1]);
+    if (userId === null) {
+      return { statusCode: 400, body: { error: "invalid_path_encoding" } };
+    }
     return handleUpdateUser(
       admin,
-      decodeURIComponent(userMatch[1]),
+      userId,
       parsedBody,
       deps.repository,
       deps.sessions,
     );
   }
   if (userMatch?.[1] && method === "DELETE") {
+    const userId = safeDecodeURIComponent(userMatch[1]);
+    if (userId === null) {
+      return { statusCode: 400, body: { error: "invalid_path_encoding" } };
+    }
     return handleDeleteUser(
       admin,
-      decodeURIComponent(userMatch[1]),
+      userId,
       deps.repository,
       deps.sessions,
     );
@@ -315,10 +331,14 @@ export async function routeAdminApiRequest(
 
   const itopAssetMatch = ITOP_ASSET_NODE_REGEX.exec(pathname);
   if (itopAssetMatch?.[1] && method === "PATCH") {
+    const nodeId = safeDecodeURIComponent(itopAssetMatch[1]);
+    if (nodeId === null) {
+      return { statusCode: 400, body: { error: "invalid_path_encoding" } };
+    }
     if (!isOperatorOrAdmin(admin)) return forbiddenResponse();
     return handlePatchItopAsset(
       admin,
-      decodeURIComponent(itopAssetMatch[1]),
+      nodeId,
       parsedBody,
       deps.repository,
     );
@@ -367,10 +387,14 @@ export async function routeAdminApiRequest(
 
   const reportDownloadMatch = REPORT_DOWNLOAD_REGEX.exec(pathname);
   if (reportDownloadMatch?.[1] && method === "GET") {
+    const reportId = safeDecodeURIComponent(reportDownloadMatch[1]);
+    if (reportId === null) {
+      return { statusCode: 400, body: { error: "invalid_path_encoding" } };
+    }
     if (!isOperatorOrAdmin(admin)) return forbiddenResponse();
     return handleDownloadReport(
       admin,
-      decodeURIComponent(reportDownloadMatch[1]),
+      reportId,
       deps.repository,
     );
   }

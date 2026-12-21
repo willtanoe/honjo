@@ -136,20 +136,44 @@ export function isValidCsrPem(pem: string): boolean {
   );
 }
 
+export const ENROLLMENT_RATE_LIMIT_MAX_ENTRIES = 2048;
+
 export class EnrollmentRateLimiter {
   private readonly hits = new Map<string, { count: number; windowStart: number }>();
   private readonly maxRequests: number;
   private readonly windowMs: number;
+  private readonly maxEntries: number;
 
-  public constructor(maxRequests = 30, windowMs = 60_000) {
+  public constructor(
+    maxRequests = 30,
+    windowMs = 60_000,
+    maxEntries = ENROLLMENT_RATE_LIMIT_MAX_ENTRIES,
+  ) {
     this.maxRequests = maxRequests;
     this.windowMs = windowMs;
+    this.maxEntries = maxEntries;
+  }
+
+  public get size(): number {
+    return this.hits.size;
   }
 
   public checkAndRecord(ip: string, nowMs: number = Date.now()): boolean {
     const key = ip || "unknown";
     const entry = this.hits.get(key);
     if (!entry || nowMs - entry.windowStart >= this.windowMs) {
+      if (!entry && this.hits.size >= this.maxEntries) {
+        for (const [k, v] of this.hits) {
+          if (nowMs - v.windowStart >= this.windowMs) {
+            this.hits.delete(k);
+          }
+        }
+        while (this.hits.size >= this.maxEntries) {
+          const oldestKey = this.hits.keys().next().value;
+          if (oldestKey === undefined) break;
+          this.hits.delete(oldestKey);
+        }
+      }
       this.hits.set(key, { count: 1, windowStart: nowMs });
       return true;
     }
@@ -357,6 +381,12 @@ BIN_SHA="$(sha256sum "$WORKDIR/$BINARY_NAME" | awk '{print $1}')"
 MANIFEST_SHA="$(sed -n 's/.*"sha256"[[:space:]]*:[[:space:]]*"\\([0-9a-fA-F]\\{64\\}\\)".*/\\1/p' "$WORKDIR/manifest.json" | head -n1 | tr 'A-F' 'a-f')"
 if [ -z "$MANIFEST_SHA" ] || [ "$BIN_SHA" != "$MANIFEST_SHA" ]; then
   echo "error: manifest.json sha256 mismatch (binary=$BIN_SHA manifest=$MANIFEST_SHA)" >&2
+  exit 1
+fi
+SERVICE_SHA="$(sha256sum "$WORKDIR/honjo-agent.service" | awk '{print $1}')"
+MANIFEST_SERVICE_SHA="$(sed -n 's/.*"service_sha256"[[:space:]]*:[[:space:]]*"\\([0-9a-fA-F]\\{64\\}\\)".*/\\1/p' "$WORKDIR/manifest.json" | head -n1 | tr 'A-F' 'a-f')"
+if [ -z "$MANIFEST_SERVICE_SHA" ] || [ "$SERVICE_SHA" != "$MANIFEST_SERVICE_SHA" ]; then
+  echo "error: honjo-agent.service sha256 mismatch against signed manifest.json (unit=$SERVICE_SHA manifest=$MANIFEST_SERVICE_SHA)" >&2
   exit 1
 fi`
     : "";

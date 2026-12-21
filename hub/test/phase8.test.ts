@@ -337,6 +337,13 @@ describe("Phase 8: standalone admin session auth", () => {
     const notFoundRes = await callAdmin(server, "GET", "/tidak-ada");
     assert.equal(notFoundRes.statusCode, 404);
 
+    // Malformed URI encoding returns 400 invalid_path_encoding (not 500).
+    const malformedRes = await callAdmin(server, "DELETE", "/api/admin/users/%E0%A4%A", {
+      headers: { authorization: `Bearer ${ADMIN_TOKEN}` },
+    });
+    assert.equal(malformedRes.statusCode, 400);
+    assert.equal(malformedRes.json["error"], "invalid_path_encoding");
+
     server.close();
   });
 });

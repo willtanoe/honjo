@@ -5,6 +5,7 @@ import {
   type Server as HttpServer,
   type ServerResponse,
 } from "node:http";
+import { isIP } from "node:net";
 import {
   ensureInitialAdminUser,
   handleAdminLogin,
@@ -119,6 +120,36 @@ function writeJsonWithHeaders(
     ...(response.headers ?? {}),
   });
   res.end(serialized);
+}
+
+export function resolveClientIp(
+  req: {
+    readonly headers: Record<string, string | string[] | undefined>;
+    readonly socket: { readonly remoteAddress?: string | undefined };
+  },
+  trustProxy: boolean,
+): string {
+  if (trustProxy) {
+    const rawForwarded = req.headers["x-forwarded-for"];
+    const first =
+      typeof rawForwarded === "string"
+        ? rawForwarded.split(",")[0]?.trim()
+        : Array.isArray(rawForwarded)
+          ? rawForwarded[0]?.split(",")[0]?.trim()
+          : undefined;
+    if (first && isIP(first) !== 0) {
+      return first;
+    }
+  }
+  return (typeof req.socket.remoteAddress === "string" && req.socket.remoteAddress) || "unknown";
+}
+
+function safeDecodeURIComponent(raw: string): string | null {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
 }
 
 function writeStaticAsset(
@@ -236,9 +267,7 @@ export function createAdminServer(config: AdminServerConfig): HttpServer {
       }
 
       if (pathname.startsWith("/enroll/")) {
-        const clientIp =
-          (typeof req.socket.remoteAddress === "string" && req.socket.remoteAddress) ||
-          "unknown";
+        const clientIp = resolveClientIp(req, trustProxy);
         if (!enrollLimiter.checkAndRecord(clientIp)) {
           writeJson(res, 429, { error: "rate_limited" });
           return;
@@ -251,12 +280,9 @@ export function createAdminServer(config: AdminServerConfig): HttpServer {
 
         const releaseMatch = enrollmentReleaseRegex.exec(pathname);
         if (releaseMatch?.[1] && req.method === "GET") {
-          const rawFilename = releaseMatch[1];
-          let decoded = rawFilename;
-          try {
-            decoded = decodeURIComponent(rawFilename);
-          } catch {
-            writeJson(res, 400, { error: "invalid_filename" });
+          const decoded = safeDecodeURIComponent(releaseMatch[1]);
+          if (decoded === null) {
+            writeJson(res, 400, { error: "invalid_path_encoding" });
             return;
           }
           const resolved = resolveReleaseArtifact(
@@ -304,7 +330,24 @@ export function createAdminServer(config: AdminServerConfig): HttpServer {
           }
           const releaseSource = enrollConfig.releaseSource ?? "github";
           let expectedServiceSha256: string | undefined;
-          if (releaseSource === "hub") {
+          const resolvedManifest = resolveReleaseArtifact(
+            "manifest.json",
+            enrollConfig.releasesDir,
+          );
+          if (!("error" in resolvedManifest)) {
+            try {
+              const parsedManifest = JSON.parse(
+                readFileSync(resolvedManifest.path, "utf8"),
+              ) as Record<string, unknown>;
+              const svcSha = parsedManifest["service_sha256"];
+              if (typeof svcSha === "string" && /^[0-9a-fA-F]{64}$/.test(svcSha.trim())) {
+                expectedServiceSha256 = svcSha.trim().toLowerCase();
+              }
+            } catch {
+              // ignore malformed manifest here; installer verifies signed manifest.json
+            }
+          }
+          if (!expectedServiceSha256 && releaseSource === "hub") {
             const resolvedService = resolveReleaseArtifact(
               "honjo-agent.service",
               enrollConfig.releasesDir,
@@ -413,9 +456,7 @@ export function createAdminServer(config: AdminServerConfig): HttpServer {
 
       const sessionToken = getAdminSessionToken(req);
       const secure = isSecure;
-      const clientIp =
-        (typeof req.socket.remoteAddress === "string" && req.socket.remoteAddress) ||
-        "unknown";
+      const clientIp = resolveClientIp(req, trustProxy);
       const csrfValid = validateCsrfRequest(req);
 
       if (pathname === "/api/admin/auth/login" && req.method === "POST") {

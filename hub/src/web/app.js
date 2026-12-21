@@ -350,14 +350,24 @@
       : `/${tabName}`;
   }
 
+  function safeDecodeSegment(raw) {
+    try {
+      return decodeURIComponent(raw);
+    } catch {
+      return null;
+    }
+  }
+
   function parseHashRoute() {
     const rawHash = String(window.location.hash || "").replace(/^#\/?/, "");
     if (rawHash) {
       const parts = rawHash.split("/").filter(Boolean);
       const tab = parts[0] && VALID_TABS.has(parts[0]) ? parts[0] : "overview";
-      const sessionId =
-        tab === "chat" && parts[1] ? decodeURIComponent(parts[1]) : null;
-      return { tab, sessionId, fromLegacyHash: true };
+      const decodedSession = tab === "chat" && parts[1] ? safeDecodeSegment(parts[1]) : null;
+      if (tab === "chat" && parts[1] && decodedSession === null) {
+        return { tab: "overview", sessionId: null, fromLegacyHash: true };
+      }
+      return { tab, sessionId: decodedSession, fromLegacyHash: true };
     }
     const rawPath = String(window.location.pathname || "/").replace(/^\/+|\/+$/g, "");
     if (!rawPath) {
@@ -365,9 +375,11 @@
     }
     const parts = rawPath.split("/").filter(Boolean);
     const tab = parts[0] && VALID_TABS.has(parts[0]) ? parts[0] : "overview";
-    const sessionId =
-      tab === "chat" && parts[1] ? decodeURIComponent(parts[1]) : null;
-    return { tab, sessionId, fromLegacyHash: false };
+    const decodedSession = tab === "chat" && parts[1] ? safeDecodeSegment(parts[1]) : null;
+    if (tab === "chat" && parts[1] && decodedSession === null) {
+      return { tab: "overview", sessionId: null, fromLegacyHash: false };
+    }
+    return { tab, sessionId: decodedSession, fromLegacyHash: false };
   }
 
   function updateHash(tabName, sessionId, opts) {
