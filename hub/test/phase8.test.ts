@@ -249,6 +249,8 @@ describe("Phase 8: standalone admin session auth", () => {
     const server = buildServer({ adminPassword: ADMIN_PASSWORD });
     const html = await callAdmin(server, "GET", "/");
     assert.equal(html.statusCode, 200);
+    assert.match(html.text, /<title>Honjo<\/title>/);
+    assert.match(html.text, /<link rel="icon" type="image\/svg\+xml" href="\/favicon\.svg">/);
     assert.match(html.text, /id="login-page"/);
     assert.match(html.text, /id="login-form"/);
     assert.match(html.text, /id="login-username"/);
@@ -257,6 +259,12 @@ describe("Phase 8: standalone admin session auth", () => {
     assert.match(html.text, /Sign in/);
     assert.match(html.text, /id="app-shell" hidden/);
     assert.equal(html.text.includes("admin-token-input"), false);
+
+    const favicon = await callAdmin(server, "GET", "/favicon.svg");
+    assert.equal(favicon.statusCode, 200);
+    assert.match(String(favicon.headers["content-type"] ?? ""), /^image\/svg\+xml/);
+    assert.equal(favicon.headers["cache-control"], "public, max-age=86400");
+    assert.match(favicon.text, /<svg[\s\S]*#0f172a[\s\S]*#f8fafc[\s\S]*#10b981[\s\S]*<\/svg>/);
 
     const js = await callAdmin(server, "GET", "/app.js");
     assert.match(js.text, /\/api\/admin\/auth\/me/);

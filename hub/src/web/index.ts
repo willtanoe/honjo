@@ -6,6 +6,13 @@ const WEB_DIR = dirname(fileURLToPath(import.meta.url));
 const STYLES_CSS = readFileSync(resolve(WEB_DIR, "styles.css"), "utf8");
 const APP_JS = readFileSync(resolve(WEB_DIR, "app.js"), "utf8");
 
+const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <rect x="1.5" y="1.5" width="29" height="29" rx="7" fill="#0f172a" stroke="#334155" stroke-width="1.5"/>
+  <path d="M9.5 8.5h3.5v6h6v-6h3.5v15h-3.5v-6h-6v6H9.5z" fill="#f8fafc"/>
+  <circle cx="24.5" cy="7.5" r="3" fill="#10b981"/>
+</svg>
+`;
+
 export function getConsoleStylesCss(): string {
   return STYLES_CSS;
 }
@@ -14,13 +21,18 @@ export function getConsoleAppJs(): string {
   return APP_JS;
 }
 
+export function getConsoleFaviconSvg(): string {
+  return FAVICON_SVG;
+}
+
 export function renderOperationalConsoleHtml(): string {
   return `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Honjo Operational Console</title>
+  <title>Honjo</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="stylesheet" href="/styles.css">
   <script>
     try {

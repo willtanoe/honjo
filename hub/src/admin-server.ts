@@ -42,6 +42,7 @@ import {
 } from "./server.ts";
 import {
   getConsoleAppJs,
+  getConsoleFaviconSvg,
   getConsoleStylesCss,
   renderOperationalConsoleHtml,
 } from "./web/index.ts";
@@ -88,12 +89,14 @@ function writeStaticAsset(
   res: ServerResponse,
   contentType: string,
   content: string,
+  cacheControl?: string,
 ): void {
   res.writeHead(200, {
     "content-type": contentType,
     "content-length": Buffer.byteLength(content, "utf8"),
     "x-content-type-options": "nosniff",
     "x-frame-options": "DENY",
+    ...(cacheControl ? { "cache-control": cacheControl } : {}),
   });
   res.end(content);
 }
@@ -158,6 +161,15 @@ export function createAdminServer(config: AdminServerConfig): HttpServer {
           res,
           "application/javascript; charset=utf-8",
           getConsoleAppJs(),
+        );
+        return;
+      }
+      if (req.method === "GET" && pathname === "/favicon.svg") {
+        writeStaticAsset(
+          res,
+          "image/svg+xml; charset=utf-8",
+          getConsoleFaviconSvg(),
+          "public, max-age=86400",
         );
         return;
       }

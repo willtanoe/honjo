@@ -71,9 +71,27 @@
     err.textContent = message || "";
   }
 
+  const TAB_TITLES = {
+    health: "Health",
+    inbox: "Inbox",
+    chat: "Chat",
+    laptri: "Laptri",
+    assets: "Assets",
+  };
+
+  function updateDocumentTitle(tabName) {
+    if (!state.authenticated) {
+      document.title = "Sign In · Honjo";
+      return;
+    }
+    const label = TAB_TITLES[tabName] || "";
+    document.title = label ? `${label} · Honjo` : "Honjo";
+  }
+
   function showLoginPage(message) {
     state.authenticated = false;
     state.username = "";
+    document.title = "Sign In · Honjo";
     const loginPage = el("login-page");
     const appShell = el("app-shell");
     if (loginPage) {
@@ -121,6 +139,7 @@
   function showAppShell(username) {
     state.authenticated = true;
     state.username = username || "admin";
+    updateDocumentTitle(state.activeTab || "health");
     const loginPage = el("login-page");
     const appShell = el("app-shell");
     if (loginPage) {
@@ -298,6 +317,9 @@
 
   function switchTab(tabName) {
     state.activeTab = tabName;
+    if (state.authenticated) {
+      updateDocumentTitle(tabName);
+    }
     for (const name of ["health", "inbox", "chat", "laptri", "assets"]) {
       const btn = el(`tab-${name}`);
       if (btn) {
