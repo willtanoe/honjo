@@ -133,6 +133,23 @@ impl HealthCollector {
         let active = detect_active_services(root);
         let active_php = detect_active_php_runtimes(root);
 
+        let mut excludes: BTreeSet<String> = BTreeSet::new();
+        let mut explicit_includes: Vec<String> = Vec::new();
+        for item in &self.monitored_services {
+            let trimmed = item.trim();
+            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+                continue;
+            }
+            if let Some(excluded) = trimmed.strip_prefix('-') {
+                let name = excluded.trim().to_ascii_lowercase();
+                if !name.is_empty() {
+                    excludes.insert(name);
+                }
+            } else {
+                explicit_includes.push(trimmed.to_ascii_lowercase());
+            }
+        }
+
         let auto_mode = self.monitored_services.is_empty()
             || self.monitored_services.iter().any(|s| s == "auto");
         let mut names: BTreeSet<String> = BTreeSet::new();
@@ -140,13 +157,12 @@ impl HealthCollector {
             let enabled = detect_enabled_services(root);
             names.extend(enabled);
             names.extend(active.iter().cloned());
-            names.extend(self.prev_services.keys().cloned());
         }
-        for extra in &self.monitored_services {
-            let trimmed = extra.trim();
-            if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("auto") {
-                names.insert(trimmed.to_ascii_lowercase());
-            }
+        for extra in explicit_includes {
+            names.insert(extra);
+        }
+        for excluded in &excludes {
+            names.remove(excluded);
         }
 
         names
@@ -477,7 +493,26 @@ pub fn is_webhost_stack_service(raw: &str) -> Option<String> {
         }
     }
     if let Some(canonical) = hardware::canonical_service_name(stem) {
-        return Some(String::from(canonical));
+        if matches!(
+            canonical,
+            "lsws"
+                | "nginx"
+                | "apache2"
+                | "httpd"
+                | "caddy"
+                | "php-fpm"
+                | "mariadb"
+                | "mysql"
+                | "mysqld"
+                | "postgresql"
+                | "cron"
+                | "crond"
+                | "sshd"
+                | "ssh"
+        ) {
+            return Some(String::from(canonical));
+        }
+        return None;
     }
     const STACK_EXACT: &[&str] = &[
         "lsws",
@@ -490,16 +525,6 @@ pub fn is_webhost_stack_service(raw: &str) -> Option<String> {
         "mysql",
         "mysqld",
         "postgresql",
-        "redis",
-        "redis-server",
-        "memcached",
-        "postfix",
-        "exim4",
-        "dovecot",
-        "pure-ftpd",
-        "proftpd",
-        "vsftpd",
-        "fail2ban",
         "cron",
         "crond",
         "sshd",
@@ -568,6 +593,20 @@ pub fn parse_enabled_unit_files(raw: &str) -> BTreeSet<String> {
     enabled
 }
 
+fn unit_file_exists(root: &Path, unit_filename: &str) -> bool {
+    [
+        "etc/systemd/system",
+        "run/systemd/system",
+        "usr/lib/systemd/system",
+        "lib/systemd/system",
+    ]
+    .iter()
+    .any(|dir| {
+        let candidate = root.join(dir).join(unit_filename);
+        !is_masked_unit(&candidate) && candidate.is_file()
+    })
+}
+
 fn detect_enabled_services(root: &Path) -> BTreeSet<String> {
     let mut enabled = BTreeSet::new();
     // Read-only discovery: inspect systemd *.wants/ symlinks instead of invoking systemctl.
@@ -597,6 +636,10 @@ fn detect_enabled_services(root: &Path) -> BTreeSet<String> {
                     continue;
                 };
                 if is_masked_unit(&entry_path) || is_masked_unit(&base_dir.join(name_str)) {
+                    continue;
+                }
+                // Ignore dangling .wants symlinks whose target unit file does not exist on disk.
+                if !unit_file_exists(root, name_str) {
                     continue;
                 }
                 if let Some(svc) = is_webhost_stack_service(stem) {
@@ -730,10 +773,13 @@ mod tests {
         fs::create_dir_all(proc_dir.join("202")).expect("proc");
         fs::write(proc_dir.join("202/comm"), "lsphp83\n").expect("comm");
         fs::write(proc_dir.join("202/cmdline"), "lsphp83\0").expect("cmdline");
-        let units = root.join("etc/systemd/system/multi-user.target.wants");
-        fs::create_dir_all(&units).expect("units");
-        fs::write(units.join("nginx.service"), "").expect("unit");
-        fs::write(units.join("mariadb.service"), "").expect("unit");
+        let units = root.join("etc/systemd/system");
+        let wants = units.join("multi-user.target.wants");
+        fs::create_dir_all(&wants).expect("wants");
+        fs::write(units.join("nginx.service"), "").expect("nginx unit");
+        fs::write(units.join("mariadb.service"), "").expect("mariadb unit");
+        fs::write(wants.join("nginx.service"), "").expect("nginx");
+        fs::write(wants.join("mariadb.service"), "").expect("mariadb");
         fs::create_dir_all(root.join("usr/local/lsws/lsphp83")).expect("lsphp dir");
 
         let mut collector = HealthCollector::new(vec![], 300);
@@ -771,40 +817,65 @@ mod tests {
 
         let root = temp_root("autodiscover");
         let units = root.join("etc/systemd/system");
+        let lib_units = root.join("usr/lib/systemd/system");
         let wants = units.join("multi-user.target.wants");
         fs::create_dir_all(&wants).expect("wants");
-        fs::write(wants.join("nginx.service"), "").expect("nginx");
+        fs::create_dir_all(&lib_units).expect("lib units");
+        fs::write(lib_units.join("php8.3-fpm.service"), "").expect("php83 unit");
+        fs::write(lib_units.join("mariadb.service"), "").expect("mariadb unit");
+        fs::write(lib_units.join("postfix.service"), "").expect("postfix unit");
+        fs::write(lib_units.join("redis.service"), "").expect("redis unit");
         fs::write(wants.join("php8.3-fpm.service"), "").expect("php83");
-        fs::write(wants.join("fail2ban.service"), "").expect("fail2ban");
+        fs::write(wants.join("mariadb.service"), "").expect("mariadb");
+        // Optional daemons enabled in .wants must NOT be auto-monitored.
+        fs::write(wants.join("postfix.service"), "").expect("postfix");
+        fs::write(wants.join("redis.service"), "").expect("redis");
         fs::write(wants.join("bluetooth.service"), "").expect("bluetooth");
         fs::write(wants.join("lsphp74.service"), "").expect("lsphp74");
         fs::write(wants.join("lsphp83.service"), "").expect("lsphp83");
+        // Dangling symlink in .wants with no target unit file on disk must be ignored.
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("/nonexistent/nginx.service", wants.join("nginx.service"))
+            .expect("dangling nginx");
         // Present in /etc/systemd/system (not in *.wants) => disabled, must be ignored.
         fs::write(units.join("mysql.service"), "").expect("mysql disabled");
-        fs::write(units.join("redis.service"), "").expect("redis disabled");
-        #[cfg(unix)]
-        std::os::unix::fs::symlink("/dev/null", units.join("postfix.service")).expect("masked");
 
-        // auto + extra explicit service (redis)
-        let mut auto_collector =
-            HealthCollector::new(parse_monitored_services_env(Some("auto,redis")), 300);
+        // auto + explicit postfix/redis - exclude mariadb
+        let mut auto_collector = HealthCollector::new(
+            parse_monitored_services_env(Some("auto,postfix,redis,-mariadb")),
+            300,
+        );
         let auto_hb = auto_collector.collect(&root, "node-01", "0.2.0", 1_797_591_600);
         let auto_names: BTreeSet<String> = auto_hb
             .service_states
             .iter()
             .map(|s| s.name.clone())
             .collect();
-        assert!(auto_names.contains("nginx"));
         assert!(auto_names.contains("php8.3-fpm"));
-        assert!(auto_names.contains("fail2ban"));
+        assert!(auto_names.contains("postfix"));
         assert!(auto_names.contains("redis"));
+        assert!(!auto_names.contains("mariadb"));
+        assert!(!auto_names.contains("nginx"));
         assert!(!auto_names.contains("auto"));
         assert!(!auto_names.contains("bluetooth"));
-        assert!(!auto_names.contains("postfix"));
         assert!(!auto_names.contains("mysql"));
         assert!(!auto_names.contains("lsphp74"));
         assert!(!auto_names.contains("lsphp83"));
         assert!(!auto_names.contains("lsws"));
+
+        // Pure auto mode excludes postfix and redis even when enabled.
+        let mut pure_auto = HealthCollector::new(parse_monitored_services_env(Some("auto")), 300);
+        let pure_names: BTreeSet<String> = pure_auto
+            .collect(&root, "node-01", "0.2.0", 1_797_591_600)
+            .service_states
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        assert!(pure_names.contains("php8.3-fpm"));
+        assert!(pure_names.contains("mariadb"));
+        assert!(!pure_names.contains("postfix"));
+        assert!(!pure_names.contains("redis"));
+        assert!(!pure_names.contains("nginx"));
 
         // Verify systemctl list-unit-files style parser keeps only enabled core daemons.
         let sample_unit_files = "\
@@ -813,8 +884,10 @@ lsphp74.service enabled enabled
 lsphp83.service enabled enabled
 nginx.service enabled-runtime enabled
 mysql.service disabled disabled
-postfix.service disabled disabled
-redis.service disabled disabled
+postfix.service enabled enabled
+redis.service enabled enabled
+exim4.service enabled enabled
+dovecot.service enabled enabled
 fail2ban.service static -
 bluetooth.service enabled enabled
 ";
@@ -826,6 +899,8 @@ bluetooth.service enabled enabled
         assert!(!parsed.contains("mysql"));
         assert!(!parsed.contains("postfix"));
         assert!(!parsed.contains("redis"));
+        assert!(!parsed.contains("exim4"));
+        assert!(!parsed.contains("dovecot"));
         assert!(!parsed.contains("fail2ban"));
         assert!(!parsed.contains("bluetooth"));
 
