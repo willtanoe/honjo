@@ -40,6 +40,7 @@ import { handleAdminRunTriage } from "./triage.ts";
 import {
   handleListUpdateReleases,
   handlePublishUpdateRelease,
+  handleRolloutAgentUpdate,
 } from "./updates.ts";
 
 const APPROVE_JOB_REGEX = /^\/api\/admin\/acc\/jobs\/([^/]+)\/approve$/;
@@ -53,6 +54,7 @@ const REPORT_DOWNLOAD_REGEX = /^\/api\/admin\/reports\/([^/]+)\/download$/;
 export interface AdminRouterDeps {
   readonly repository: HubRepository;
   readonly signer: Ed25519BundleSigner;
+  readonly releaseSigner?: Ed25519BundleSigner;
   readonly llmClient: LlmProviderClient;
   readonly enrollmentPublicUrl?: string;
   readonly releases?: ReleasesApiOptions;
@@ -79,10 +81,29 @@ export async function routeAdminApiRequest(
     if (!deps.releases) {
       return {
         statusCode: 200,
-        body: { ready: false, version: null, sha256: null, updated_at: null, repo: "willtanoe/honjo" },
+        body: {
+          ready: false,
+          version: null,
+          mirrored_version: null,
+          latest_version: null,
+          sha256: null,
+          updated_at: null,
+          repo: "willtanoe/honjo",
+          can_sign_updates: Boolean(deps.releaseSigner),
+        },
       };
     }
-    return handleGetReleaseMirrorStatus(deps.releases);
+    return handleGetReleaseMirrorStatus(deps.releases, Boolean(deps.releaseSigner));
+  }
+
+  if (pathname === "/api/admin/updates/rollout" && method === "POST") {
+    return handleRolloutAgentUpdate(
+      admin,
+      parsedBody,
+      deps.repository,
+      deps.releaseSigner,
+      deps.releases,
+    );
   }
 
   if (pathname === "/api/admin/releases/sync" && method === "POST") {

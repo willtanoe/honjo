@@ -24,6 +24,50 @@ const syncLocks = new Map<string, Promise<unknown>>();
 
 const REPO_PATTERN = /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/;
 const TAG_PATTERN = /^[a-zA-Z0-9._-]{1,64}$/;
+const LATEST_CACHE_TTL_MS = 60_000;
+const latestVersionCache = new Map<string, { version: string | null; expiresAt: number }>();
+
+export async function fetchLatestReleaseVersion(options?: {
+  readonly repo?: string;
+  readonly githubToken?: string;
+  readonly fetchImpl?: typeof fetch;
+  readonly bypassCache?: boolean;
+}): Promise<string | null> {
+  const repo = (options?.repo ?? process.env["HONJO_GITHUB_REPO"] ?? DEFAULT_GITHUB_REPO).trim();
+  if (!REPO_PATTERN.test(repo)) {
+    return null;
+  }
+  const now = Date.now();
+  if (!options?.bypassCache) {
+    const cached = latestVersionCache.get(repo);
+    if (cached && cached.expiresAt > now) {
+      return cached.version;
+    }
+  }
+  const fetchFn = options?.fetchImpl ?? globalThis.fetch;
+  if (!fetchFn) {
+    return null;
+  }
+  const token = options?.githubToken ?? process.env["HONJO_GITHUB_TOKEN"];
+  try {
+    const res = await fetchFn(`https://api.github.com/repos/${repo}/releases/latest`, {
+      headers: buildHeaders(token, "application/vnd.github+json"),
+    });
+    if (!res.ok) {
+      latestVersionCache.set(repo, { version: null, expiresAt: now + LATEST_CACHE_TTL_MS });
+      return null;
+    }
+    const body = (await res.json()) as GitHubReleaseResponse;
+    const version =
+      typeof body.tag_name === "string" && body.tag_name.trim().length > 0
+        ? body.tag_name.trim().replace(/^v/, "")
+        : null;
+    latestVersionCache.set(repo, { version, expiresAt: now + LATEST_CACHE_TTL_MS });
+    return version;
+  } catch {
+    return null;
+  }
+}
 
 export interface ReleaseMirrorStatus {
   readonly ready: boolean;

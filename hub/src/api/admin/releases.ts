@@ -1,5 +1,6 @@
 import type { HubRepository } from "../../db/repository.ts";
 import {
+  fetchLatestReleaseVersion,
   getReleaseMirrorStatus,
   syncReleaseFromGitHub,
 } from "../../release-sync.ts";
@@ -12,16 +13,30 @@ export interface ReleasesApiOptions {
   readonly githubToken?: string;
   readonly releasePubkey?: string;
   readonly allowUnsigned?: boolean;
+  readonly canSignUpdates?: boolean;
   readonly syncFn?: typeof syncReleaseFromGitHub;
+  readonly latestVersionFn?: typeof fetchLatestReleaseVersion;
 }
 
-export function handleGetReleaseMirrorStatus(
+export async function handleGetReleaseMirrorStatus(
   options: ReleasesApiOptions,
-): AdminHttpResponse {
+  canSignUpdates?: boolean,
+): Promise<AdminHttpResponse> {
   const status = getReleaseMirrorStatus(options.releasesDir, options.repo);
+  const latestFn = options.latestVersionFn ?? fetchLatestReleaseVersion;
+  const fetchedLatest = await latestFn({
+    ...(options.repo ? { repo: options.repo } : {}),
+    ...(options.githubToken ? { githubToken: options.githubToken } : {}),
+  });
+  const latestVersion = fetchedLatest ?? status.version;
   return {
     statusCode: 200,
-    body: { ...status },
+    body: {
+      ...status,
+      mirrored_version: status.version,
+      latest_version: latestVersion,
+      can_sign_updates: canSignUpdates ?? options.canSignUpdates ?? false,
+    },
   };
 }
 

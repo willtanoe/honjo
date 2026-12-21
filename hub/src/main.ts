@@ -233,6 +233,7 @@ async function main(): Promise<void> {
     ...(adminPassword !== undefined && adminPassword.length > 0 ? { adminPassword } : {}),
     repository,
     signer: jobSigner,
+    ...(releaseSigner ? { releaseSigner } : {}),
     llmClient,
     enrollment: {
       publicUrl,

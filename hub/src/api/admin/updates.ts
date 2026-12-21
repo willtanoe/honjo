@@ -1,8 +1,19 @@
+import { readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import type { HubRepository, UpdateReleaseRecord } from "../../db/repository.ts";
+import type { Ed25519BundleSigner } from "../../engine/signer/ed25519.ts";
+import {
+  AGENT_BINARY_NAME,
+  fetchLatestReleaseVersion,
+  getReleaseMirrorStatus,
+  syncReleaseFromGitHub,
+} from "../../release-sync.ts";
+import type { VerifiedAdminIdentity } from "../../security/admin-auth.ts";
 import type { AdminHttpResponse } from "./acc.ts";
+import type { ReleasesApiOptions } from "./releases.ts";
 
 const SEMVER_REGEX = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
-const NODE_ID_REGEX = /^[a-zA-Z0-9._-]{1,128}$/;
+const NODE_ID_REGEX = /^[a-zA-Z0-9._-]{1,64}$/;
 const BASE64_REGEX = /^[A-Za-z0-9+/]+={0,2}$/;
 const MAX_ARTIFACT_BYTES = 8 * 1024 * 1024;
 
@@ -93,6 +104,167 @@ export async function handleListUpdateReleases(
     statusCode: 200,
     body: {
       releases: releases.map(serializeRelease),
+    },
+  };
+}
+
+export async function handleRolloutAgentUpdate(
+  admin: VerifiedAdminIdentity,
+  rawBody: unknown,
+  repository: HubRepository,
+  releaseSigner: Ed25519BundleSigner | undefined,
+  releasesOptions: ReleasesApiOptions | undefined,
+): Promise<AdminHttpResponse> {
+  const bodyObj =
+    typeof rawBody === "object" && rawBody !== null
+      ? (rawBody as Record<string, unknown>)
+      : {};
+
+  if (bodyObj["confirm"] !== true) {
+    return {
+      statusCode: 400,
+      body: {
+        error: "confirmation_required",
+        message: "Agent update rollout requires { confirm: true }.",
+      },
+    };
+  }
+
+  if (!releaseSigner) {
+    return {
+      statusCode: 503,
+      body: {
+        error: "release_signer_not_configured",
+        message: "HONJO_RELEASE_SIGNING_PRIVATE_KEY_FILE is not configured on this Hub.",
+      },
+    };
+  }
+
+  if (!releasesOptions) {
+    return {
+      statusCode: 503,
+      body: {
+        error: "release_mirror_not_configured",
+        message: "HONJO_RELEASES_DIR is not configured on this Hub.",
+      },
+    };
+  }
+
+  const nodeIdsRaw = bodyObj["node_ids"];
+  if (
+    !Array.isArray(nodeIdsRaw) ||
+    nodeIdsRaw.length === 0 ||
+    nodeIdsRaw.length > 500 ||
+    !nodeIdsRaw.every((id) => typeof id === "string" && NODE_ID_REGEX.test(id))
+  ) {
+    return {
+      statusCode: 400,
+      body: {
+        error: "invalid_node_ids",
+        message: "node_ids must be a non-empty array of valid node IDs.",
+      },
+    };
+  }
+  const targetNodeIds = [...new Set(nodeIdsRaw as string[])];
+  const autoSync = bodyObj["auto_sync"] !== false;
+
+  let mirror = getReleaseMirrorStatus(releasesOptions.releasesDir, releasesOptions.repo);
+  let synced = false;
+  let version = mirror.version;
+
+  if (autoSync) {
+    const latestFn = releasesOptions.latestVersionFn ?? fetchLatestReleaseVersion;
+    const latestVersion = await latestFn({
+      ...(releasesOptions.repo ? { repo: releasesOptions.repo } : {}),
+      ...(releasesOptions.githubToken ? { githubToken: releasesOptions.githubToken } : {}),
+    });
+    const needsSync =
+      !mirror.ready ||
+      !mirror.version ||
+      (latestVersion !== null && latestVersion !== mirror.version);
+    if (needsSync) {
+      try {
+        const syncImpl = releasesOptions.syncFn ?? syncReleaseFromGitHub;
+        const syncRes = await syncImpl({
+          releasesDir: releasesOptions.releasesDir,
+          ...(releasesOptions.repo ? { repo: releasesOptions.repo } : {}),
+          ...(releasesOptions.githubToken ? { githubToken: releasesOptions.githubToken } : {}),
+          ...(releasesOptions.releasePubkey ? { releasePubkey: releasesOptions.releasePubkey } : {}),
+          ...(releasesOptions.allowUnsigned !== undefined
+            ? { allowUnsigned: releasesOptions.allowUnsigned }
+            : {}),
+        });
+        synced = true;
+        version = syncRes.version;
+        mirror = getReleaseMirrorStatus(releasesOptions.releasesDir, releasesOptions.repo);
+      } catch (err) {
+        return {
+          statusCode: 502,
+          body: {
+            error: "release_sync_failed",
+            message: err instanceof Error ? err.message : "Failed to sync release from GitHub",
+          },
+        };
+      }
+    }
+  }
+
+  if (!mirror.ready || !version || !SEMVER_REGEX.test(version)) {
+    return {
+      statusCode: 502,
+      body: {
+        error: "release_artifact_unavailable",
+        message: "No verified agent release binary is available to roll out.",
+      },
+    };
+  }
+
+  const binPath = join(resolve(releasesOptions.releasesDir), AGENT_BINARY_NAME);
+  let artifact: Buffer;
+  try {
+    artifact = readFileSync(binPath);
+  } catch (err) {
+    return {
+      statusCode: 502,
+      body: {
+        error: "release_artifact_unavailable",
+        message: err instanceof Error ? err.message : "Failed to read mirrored agent binary",
+      },
+    };
+  }
+
+  const existingReleases = await repository.listUpdateReleases();
+  const sameVersion = existingReleases.find((r) => r.version === version);
+  const canaryNodeIds = [
+    ...new Set([...(sameVersion?.canaryNodeIds ?? []), ...targetNodeIds]),
+  ];
+
+  const published = await repository.publishUpdateRelease({
+    version,
+    artifact,
+    canaryNodeIds,
+  });
+
+  await repository.appendAuditLog({
+    actorType: "admin",
+    actorId: admin.adminId,
+    action: "admin.updates.rollout",
+    metadataJson: {
+      version: published.version,
+      sha256: published.sha256,
+      node_ids: targetNodeIds,
+      synced,
+    },
+  });
+
+  return {
+    statusCode: 200,
+    body: {
+      version: published.version,
+      sha256: published.sha256,
+      node_ids: targetNodeIds,
+      synced,
+      release: serializeRelease(published),
     },
   };
 }

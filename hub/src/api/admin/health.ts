@@ -88,12 +88,12 @@ export async function handleGetHealth(
   const thresholds = resolveHealthThresholds();
   await syncStaleNodeOfflineAlerts(repository, now, thresholds);
 
-  const [states, openAlerts, assets] = await Promise.all([
+  const [states, openAlerts, assets, releases] = await Promise.all([
     repository.listNodeHealthStates(),
     repository.listHealthAlerts({ status: "open" }),
     repository.listAssetNodes(),
+    repository.listUpdateReleases().catch(() => []),
   ]);
-  const assetByNode = new Map(assets.map((asset) => [asset.node.id, asset]));
   const stateByNode = new Map(states.map((state) => [state.nodeId, state]));
 
   const webhosts = assets.map((asset) => {
@@ -106,9 +106,17 @@ export async function handleGetHealth(
         thresholds.offlineThresholdSecs * 1000;
     const derivedStatus = stale ? "offline" : state?.status ?? "offline";
     const certExpiresAt = state?.certExpiresAt ?? null;
+    const agentVersion = asset.node.agentVersion || null;
+    const pendingRelease = releases.find(
+      (r) => r.canaryNodeIds.includes(asset.node.id) && r.version !== agentVersion,
+    );
     return {
       node_id: asset.node.id,
       hostname: asset.node.hostname,
+      agent_version: agentVersion,
+      pending_update: pendingRelease
+        ? { target_version: pendingRelease.version, status: "queued" }
+        : null,
       status: derivedStatus,
       site_count: asset.domains.length,
       php_runtimes: hardware?.php_runtimes ?? [],

@@ -62,6 +62,7 @@ export interface AdminServerConfig {
   /** Defaults to the Prisma-backed repository when DATABASE_URL is set. */
   readonly repository?: HubRepository;
   readonly signer: Ed25519BundleSigner;
+  readonly releaseSigner?: Ed25519BundleSigner;
   readonly llmClient: LlmProviderClient;
   readonly enrollment?: EnrollmentConfig;
   readonly releases?: ReleasesApiOptions;
@@ -449,6 +450,7 @@ export function createAdminServer(config: AdminServerConfig): HttpServer {
         {
           repository,
           signer: config.signer,
+          ...(config.releaseSigner ? { releaseSigner: config.releaseSigner } : {}),
           llmClient: config.llmClient,
           ...(config.enrollment?.publicUrl ? { enrollmentPublicUrl: config.enrollment.publicUrl } : {}),
           ...(config.releases
