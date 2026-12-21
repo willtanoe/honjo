@@ -2949,6 +2949,87 @@ textarea:disabled {
   border-color: var(--border-focus);
 }
 
+.website-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.website-toolbar .segmented {
+  flex: 0 0 auto;
+  height: 36px;
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+}
+
+.website-toolbar .seg-btn {
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+}
+
+.website-filter-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-left: auto;
+}
+
+.website-filter-controls .select-control,
+.website-filter-controls .input-control {
+  height: 36px;
+  min-height: 36px;
+  padding-top: 0;
+  padding-bottom: 0;
+  border-radius: var(--radius-control, 8px);
+  box-sizing: border-box;
+}
+
+#website-filter-webhost {
+  width: auto;
+  min-width: 165px;
+}
+
+#website-filter-php {
+  width: auto;
+  min-width: 130px;
+}
+
+#website-filter-search {
+  width: 260px;
+  max-width: 100%;
+}
+
+@media (max-width: 768px) {
+  .website-toolbar {
+    align-items: stretch;
+  }
+
+  .website-toolbar .segmented {
+    width: 100%;
+    height: auto;
+    flex-wrap: wrap;
+  }
+
+  .website-filter-controls {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  #website-filter-webhost,
+  #website-filter-php,
+  #website-filter-search {
+    width: 100%;
+    min-width: 0;
+  }
+}
+
 .vis-pill {
   font-size: 10.5px;
   font-weight: 500;

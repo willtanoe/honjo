@@ -525,7 +525,7 @@ export function renderOperationalConsoleHtml(cspNonce?: string): string {
           </div>
         </div>
 
-        <div class="toolbar">
+        <div class="website-toolbar">
           <div class="segmented" role="group" aria-label="Filter website visibility">
             <button id="website-filter-all" type="button" class="seg-btn" aria-pressed="true">All (0)</button>
             <button id="website-filter-public" type="button" class="seg-btn" aria-pressed="false">Public (0)</button>
@@ -533,13 +533,15 @@ export function renderOperationalConsoleHtml(cspNonce?: string): string {
             <button id="website-filter-unpointed" type="button" class="seg-btn" aria-pressed="false">Unpointed (0)</button>
             <button id="website-filter-error" type="button" class="seg-btn" aria-pressed="false">Error (0)</button>
           </div>
-          <select id="website-filter-webhost" class="select-control mono" aria-label="Filter by webhost">
-            <option value="">All Webhosts</option>
-          </select>
-          <select id="website-filter-php" class="select-control mono" aria-label="Filter by PHP version">
-            <option value="">All PHP</option>
-          </select>
-          <input id="website-filter-search" type="search" class="input-control" placeholder="Search domain or docroot..." aria-label="Search websites">
+          <div class="website-filter-controls">
+            <select id="website-filter-webhost" class="select-control mono" aria-label="Filter by webhost">
+              <option value="">All Webhosts</option>
+            </select>
+            <select id="website-filter-php" class="select-control mono" aria-label="Filter by PHP version">
+              <option value="">All PHP</option>
+            </select>
+            <input id="website-filter-search" type="search" class="input-control" placeholder="Search domain or docroot..." aria-label="Search websites">
+          </div>
         </div>
 
         <div class="table-wrap">
