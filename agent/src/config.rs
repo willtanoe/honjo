@@ -14,7 +14,7 @@ pub struct AgentConfig {
     pub telemetry_interval: Duration,
     pub poll_interval: Duration,
     pub run_once: bool,
-    pub node_id: Option<String>,
+    pub node_id: String,
     pub install_dir: PathBuf,
     pub monitored_services: Vec<String>,
     pub alert_cooldown_secs: u64,
@@ -61,10 +61,7 @@ impl AgentConfig {
         let run_once = env::var("HONJO_RUN_ONCE")
             .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
             || env::args().any(|arg| arg == "--once");
-        let node_id = env::var("HONJO_NODE_ID")
-            .ok()
-            .filter(|v| !v.trim().is_empty())
-            .map(|v| v.trim().to_string());
+        let node_id = parse_node_id(env::var("HONJO_NODE_ID").ok().as_deref())?;
         let install_dir = env::var("HONJO_INSTALL_DIR")
             .map(PathBuf::from)
             .or_else(|_| {
@@ -92,6 +89,27 @@ impl AgentConfig {
             alert_cooldown_secs,
         })
     }
+}
+
+fn parse_node_id(raw: Option<&str>) -> Result<String, String> {
+    let value = raw
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| String::from("HONJO_NODE_ID is required (fail-closed)"))?;
+    if !is_valid_node_id(value) {
+        return Err(String::from(
+            "HONJO_NODE_ID must match ^[a-zA-Z0-9._-]{1,64}$",
+        ));
+    }
+    Ok(value.to_string())
+}
+
+pub fn is_valid_node_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
 fn parse_u64_env(key: &str, default_val: u64) -> Result<u64, String> {
@@ -129,11 +147,26 @@ mod tests {
             telemetry_interval: Duration::from_secs(1800),
             poll_interval: Duration::from_secs(5),
             run_once: true,
-            node_id: Some(String::from("node-01")),
+            node_id: String::from("node-01"),
             install_dir: PathBuf::from("."),
             monitored_services: Vec::new(),
             alert_cooldown_secs: 300,
         };
         assert!(!cfg.hub_base_url.starts_with("https://"));
+    }
+
+    #[test]
+    fn validates_required_node_id() {
+        assert_eq!(
+            parse_node_id(Some(" webhost-01.prod ")).unwrap(),
+            "webhost-01.prod"
+        );
+        assert!(parse_node_id(None).is_err());
+        assert!(parse_node_id(Some("")).is_err());
+        assert!(parse_node_id(Some("   ")).is_err());
+        assert!(parse_node_id(Some("node/01")).is_err());
+        assert!(parse_node_id(Some("node 01")).is_err());
+        let long = "a".repeat(65);
+        assert!(parse_node_id(Some(&long)).is_err());
     }
 }

@@ -1,6 +1,7 @@
 //! Deterministic service configuration digests reported to the Hub for reload_svc preconditions.
 
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use crate::contracts::ServiceConfigDigest;
@@ -43,22 +44,33 @@ pub fn service_config_digest(root: &Path, service: &str) -> Result<String, Strin
         if entries.len() >= MAX_CONFIG_FILES {
             break;
         }
-        let meta = match fs::symlink_metadata(&path) {
-            Ok(m) => m,
-            Err(_) => continue,
-        };
-        if !meta.file_type().is_file() || meta.len() > MAX_CONFIG_FILE_BYTES {
-            continue;
-        }
         let Ok(canon) = fs::canonicalize(&path) else {
             continue;
         };
         if !canon.starts_with(&root_canon) {
             continue;
         }
-        let Ok(content) = fs::read(&canon) else {
+        let meta = match fs::metadata(&canon) {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+        if !meta.is_file() || meta.len() > MAX_CONFIG_FILE_BYTES {
+            continue;
+        }
+        let Ok(file) = File::open(&canon) else {
             continue;
         };
+        let mut content = Vec::new();
+        if file
+            .take(MAX_CONFIG_FILE_BYTES + 1)
+            .read_to_end(&mut content)
+            .is_err()
+        {
+            continue;
+        }
+        if content.len() as u64 > MAX_CONFIG_FILE_BYTES {
+            continue;
+        }
         let rel = path
             .strip_prefix(root)
             .unwrap_or(&path)
@@ -202,5 +214,50 @@ mod tests {
         let root = temp_root("unknown");
         assert!(service_config_digest(&root, "sshd").is_err());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn includes_intra_root_symlinks_and_ignores_escaping_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let root = temp_root("symlink");
+        let outside = temp_root("symlink-outside");
+        let outside_file = outside.join("secret.conf");
+        fs::write(
+            &outside_file,
+            "server { server_name secret.example.com; }\n",
+        )
+        .expect("outside write");
+
+        let nginx = root.join("etc/nginx");
+        fs::create_dir_all(nginx.join("sites-available")).expect("sites-available");
+        fs::create_dir_all(nginx.join("sites-enabled")).expect("sites-enabled");
+        let target = nginx.join("sites-available/tenant.conf");
+        fs::write(&target, "server { server_name tenant.example.com; }\n").expect("target write");
+        symlink(
+            "../sites-available/tenant.conf",
+            nginx.join("sites-enabled/tenant.conf"),
+        )
+        .expect("intra-root symlink");
+
+        let digest_v1 = service_config_digest(&root, "nginx").expect("digest v1");
+
+        // Modifying the symlink target inside root must change the digest.
+        fs::write(
+            &target,
+            "server { server_name tenant.example.com; return 403; }\n",
+        )
+        .expect("target update");
+        let digest_v2 = service_config_digest(&root, "nginx").expect("digest v2");
+        assert_ne!(digest_v1, digest_v2);
+
+        // Adding a symlink that escapes root must be ignored.
+        symlink(&outside_file, nginx.join("sites-enabled/escape.conf")).expect("escaping symlink");
+        let digest_with_escape = service_config_digest(&root, "nginx").expect("digest with escape");
+        assert_eq!(digest_v2, digest_with_escape);
+
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&outside);
     }
 }

@@ -148,7 +148,7 @@ pub async fn execute_execution_bundle(
     fs_root: &Path,
     bundle: &ExecutionBundle,
     now_unix: u64,
-    expected_node_id: Option<&str>,
+    expected_node_id: &str,
 ) -> ExecutionResult {
     let key = match job_public_key() {
         Ok(k) => k,
@@ -171,7 +171,7 @@ pub async fn execute_execution_bundle_with_key(
     fs_root: &Path,
     bundle: &ExecutionBundle,
     now_unix: u64,
-    expected_node_id: Option<&str>,
+    expected_node_id: &str,
     key: &VerifyingKey,
     ops: &dyn SystemOps,
 ) -> ExecutionResult {
@@ -234,7 +234,7 @@ fn verify_bundle_signature_and_ttl(
     bundle: &ExecutionBundle,
     fs_root: &Path,
     now_unix: u64,
-    expected_node_id: Option<&str>,
+    expected_node_id: &str,
     key: &VerifyingKey,
 ) -> Result<(), String> {
     if bundle.schema_version != SCHEMA_VERSION {
@@ -249,13 +249,14 @@ fn verify_bundle_signature_and_ttl(
     if bundle.node_id.is_empty() || bundle.node_id.len() > 128 {
         return Err(String::from("invalid node_id"));
     }
-    if let Some(expected) = expected_node_id {
-        if !expected.eq_ignore_ascii_case(&bundle.node_id) {
-            return Err(format!(
-                "node_id mismatch: bundle targets '{}', agent is '{expected}'",
-                bundle.node_id
-            ));
-        }
+    if expected_node_id.trim().is_empty() {
+        return Err(String::from("invalid expected_node_id"));
+    }
+    if !expected_node_id.eq_ignore_ascii_case(&bundle.node_id) {
+        return Err(format!(
+            "node_id mismatch: bundle targets '{}', agent is '{expected_node_id}'",
+            bundle.node_id
+        ));
     }
     let issued_unix =
         parse_rfc3339_to_unix(&bundle.issued_at).map_err(|e| format!("expired-or-invalid: {e}"))?;
@@ -1284,7 +1285,7 @@ mod tests {
             &bundle,
             Path::new("/tmp"),
             1_797_591_600,
-            Some("node-01"),
+            "node-01",
             &key
         )
         .is_ok());
@@ -1292,7 +1293,7 @@ mod tests {
             &bundle,
             Path::new("/tmp"),
             1_797_591_600,
-            Some("node-02"),
+            "node-02",
             &key
         )
         .is_err());
@@ -1302,7 +1303,7 @@ mod tests {
             &tampered,
             Path::new("/tmp"),
             1_797_591_600,
-            Some("node-01"),
+            "node-01",
             &key
         )
         .is_err());
@@ -1361,7 +1362,7 @@ mod tests {
             &root,
             &signed,
             1_797_591_600,
-            None,
+            "node-01",
             &key.verifying_key(),
             &ops,
         )
@@ -1384,7 +1385,7 @@ mod tests {
             &root,
             &signed2,
             1_797_591_600,
-            None,
+            "node-01",
             &key.verifying_key(),
             &fail_ops,
         )
@@ -1425,7 +1426,7 @@ mod tests {
             &root,
             &bad_sig,
             1_797_591_600,
-            None,
+            "node-01",
             &key.verifying_key(),
             &FakeOps::default(),
         )
@@ -1438,7 +1439,7 @@ mod tests {
             &root,
             &signed,
             1_797_592_501,
-            None,
+            "node-01",
             &key.verifying_key(),
             &FakeOps::default(),
         )
@@ -1454,7 +1455,7 @@ mod tests {
             &root,
             &drifted,
             1_797_591_600,
-            None,
+            "node-01",
             &key.verifying_key(),
             &FakeOps::default(),
         )
@@ -1491,7 +1492,7 @@ mod tests {
             &root,
             &signed,
             1_797_591_600,
-            None,
+            "node-01",
             &key.verifying_key(),
             &FakeOps::default(),
         )
@@ -1521,7 +1522,7 @@ mod tests {
             &root,
             &signed_restore,
             1_797_591_600,
-            None,
+            "node-01",
             &key.verifying_key(),
             &FakeOps::default(),
         )
@@ -1562,7 +1563,7 @@ mod tests {
             &root,
             &signed,
             1_797_591_600,
-            None,
+            "node-01",
             &key.verifying_key(),
             &ok_ops,
         )
@@ -1581,7 +1582,7 @@ mod tests {
             &root,
             &signed,
             1_797_591_600,
-            None,
+            "node-01",
             &key.verifying_key(),
             &down_ops,
         )

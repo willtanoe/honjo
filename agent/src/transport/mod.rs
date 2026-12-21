@@ -335,7 +335,7 @@ mod tests {
             telemetry_interval: Duration::from_secs(1800),
             poll_interval: Duration::from_secs(5),
             run_once: true,
-            node_id: Some(String::from("node-01")),
+            node_id: String::from("node-01"),
             install_dir: PathBuf::from("."),
             monitored_services: Vec::new(),
             alert_cooldown_secs: 300,

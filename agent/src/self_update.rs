@@ -30,16 +30,17 @@ struct PendingUpdate {
 
 pub fn verify_manifest(
     manifest: &SelfUpdateManifest,
-    expected_node_id: Option<&str>,
+    expected_node_id: &str,
     now_unix: u64,
 ) -> Result<(), String> {
     if manifest.schema_version != "1.0.0" {
         return Err(String::from("unsupported self-update schema_version"));
     }
-    if let Some(expected) = expected_node_id {
-        if manifest.node_id != expected {
-            return Err(String::from("self-update manifest node_id mismatch"));
-        }
+    if expected_node_id.trim().is_empty() {
+        return Err(String::from("invalid expected_node_id"));
+    }
+    if manifest.node_id != expected_node_id {
+        return Err(String::from("self-update manifest node_id mismatch"));
     }
     if !is_valid_version(&manifest.version) {
         return Err(String::from("invalid self-update version"));
@@ -80,7 +81,7 @@ pub fn apply_signed_update<F>(
     manifest: &SelfUpdateManifest,
     artifact: &[u8],
     current_version: &str,
-    expected_node_id: Option<&str>,
+    expected_node_id: &str,
     now_unix: u64,
     install_dir: &Path,
     health_check: F,
@@ -348,11 +349,11 @@ mod tests {
     fn verifies_hub_signed_manifest_fixture_with_embedded_key() {
         let raw = r#"{"schema_version":"1.0.0","node_id":"node-01","version":"0.3.0","sha256":"2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824","download_path":"/api/agent/updates/0.3.0/download","issued_at":"2026-12-18T11:00:00Z","expires_at":"2026-12-18T11:15:00Z","signature":"DRqXtO4EUPvLSmbcniqiF8ZlV2MNkLiJiIKsbXCcL9NTnMLYgcELAFDvWplsucJ4v8x51DbqDDv/wANtoPrTDA=="}"#;
         let manifest: SelfUpdateManifest = serde_json::from_str(raw).expect("manifest");
-        assert!(verify_manifest(&manifest, Some("node-01"), 1_797_591_600).is_ok());
-        assert!(verify_manifest(&manifest, Some("node-02"), 1_797_591_600).is_err());
+        assert!(verify_manifest(&manifest, "node-01", 1_797_591_600).is_ok());
+        assert!(verify_manifest(&manifest, "node-02", 1_797_591_600).is_err());
         let mut tampered = manifest.clone();
         tampered.sha256 = "0".repeat(64);
-        assert!(verify_manifest(&tampered, Some("node-01"), 1_797_591_600).is_err());
+        assert!(verify_manifest(&tampered, "node-01", 1_797_591_600).is_err());
     }
 
     #[test]
@@ -367,7 +368,7 @@ mod tests {
             &manifest,
             new_bytes,
             "0.2.0",
-            Some("node-01"),
+            "node-01",
             base_time(),
             &dir,
             |_| true,
@@ -399,7 +400,7 @@ mod tests {
             &manifest,
             b"tampered",
             "0.2.0",
-            Some("node-01"),
+            "node-01",
             base_time(),
             &dir,
             |_| true,
@@ -413,7 +414,7 @@ mod tests {
             &bad_sig,
             new_bytes,
             "0.2.0",
-            Some("node-01"),
+            "node-01",
             base_time(),
             &dir,
             |_| true,
@@ -436,7 +437,7 @@ mod tests {
             &manifest,
             new_bytes,
             "0.2.0",
-            Some("node-01"),
+            "node-01",
             base_time(),
             &dir,
             |_| false,
@@ -460,7 +461,7 @@ mod tests {
             &manifest,
             new_bytes,
             "0.2.0",
-            Some("node-01"),
+            "node-01",
             base_time() + 1000,
             &dir,
             |_| true,
@@ -472,7 +473,7 @@ mod tests {
             &manifest,
             new_bytes,
             "0.3.0",
-            Some("node-01"),
+            "node-01",
             base_time(),
             &dir,
             |_| true,

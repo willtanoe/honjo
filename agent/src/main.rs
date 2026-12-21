@@ -62,10 +62,7 @@ async fn main() -> ExitCode {
         return run_single_cycle(&config, &client).await;
     }
 
-    let heartbeat_node_id = config
-        .node_id
-        .clone()
-        .unwrap_or_else(|| String::from("node-01"));
+    let heartbeat_node_id = config.node_id.clone();
     let mut health_collector = HealthCollector::new(
         config.monitored_services.clone(),
         config.alert_cooldown_secs,
@@ -148,10 +145,7 @@ async fn main() -> ExitCode {
 }
 
 async fn run_single_cycle(config: &AgentConfig, client: &MtlsHubClient) -> ExitCode {
-    let node_id = config
-        .node_id
-        .clone()
-        .unwrap_or_else(|| String::from("node-01"));
+    let node_id = config.node_id.clone();
     let mut collector = HealthCollector::new(
         config.monitored_services.clone(),
         config.alert_cooldown_secs,
@@ -194,7 +188,7 @@ async fn send_heartbeat_and_maybe_update(
         &manifest,
         &artifact,
         AGENT_VERSION,
-        config.node_id.as_deref(),
+        &config.node_id,
         now_unix_seconds(),
         &config.install_dir,
         run_health_check,
@@ -226,7 +220,7 @@ async fn poll_and_process_job(config: &AgentConfig, client: &MtlsHubClient) -> R
                 &config.fs_root,
                 &bundle,
                 now_unix_seconds(),
-                config.node_id.as_deref(),
+                &config.node_id,
             )
             .await;
             client
