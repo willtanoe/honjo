@@ -133,7 +133,28 @@ function callMtlsAgentServer(
     };
 
     const customAgent = new HttpAgent({ keepAlive: false });
-    customAgent.createConnection = () => tlsConnect(tlsOpts);
+    let settled = false;
+    let tlsSocket: ReturnType<typeof tlsConnect> | null = null;
+    const cleanup = (): void => {
+      tlsSocket?.destroy();
+      clientStream.destroy();
+      serverStream.destroy();
+      customAgent.destroy();
+    };
+    const finishError = (err: Error): void => {
+      if (!settled) {
+        settled = true;
+        cleanup();
+        rejectPromise(err);
+      }
+    };
+
+    customAgent.createConnection = () => {
+      const sock = tlsConnect(tlsOpts);
+      tlsSocket = sock;
+      sock.once("error", finishError);
+      return sock;
+    };
 
     const reqOpts: RequestOptions = {
       hostname: "localhost",
@@ -147,6 +168,10 @@ function callMtlsAgentServer(
       const chunks: Buffer[] = [];
       res.on("data", (c: Buffer) => chunks.push(c));
       res.on("end", () => {
+        if (settled) {
+          return;
+        }
+        settled = true;
         const text = Buffer.concat(chunks).toString("utf8");
         let json: Record<string, unknown> = {};
         try {
@@ -154,6 +179,7 @@ function callMtlsAgentServer(
         } catch {
           json = {};
         }
+        cleanup();
         resolvePromise({
           statusCode: res.statusCode ?? 0,
           text,
@@ -162,7 +188,7 @@ function callMtlsAgentServer(
       });
     });
 
-    req.on("error", rejectPromise);
+    req.on("error", finishError);
     req.end(rawBody);
   });
 }

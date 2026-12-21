@@ -100,12 +100,36 @@ function callMtlsAgentServer(
       rejectUnauthorized: true,
     };
     const customAgent = new HttpAgent({ keepAlive: false });
-    customAgent.createConnection = () => tlsConnect(tlsOpts);
+    let settled = false;
+    let tlsSocket: ReturnType<typeof tlsConnect> | null = null;
+    const cleanup = (): void => {
+      tlsSocket?.destroy();
+      clientStream.destroy();
+      serverStream.destroy();
+      customAgent.destroy();
+    };
+    const finishError = (err: Error): void => {
+      if (!settled) {
+        settled = true;
+        cleanup();
+        rejectPromise(err);
+      }
+    };
+    customAgent.createConnection = () => {
+      const sock = tlsConnect(tlsOpts);
+      tlsSocket = sock;
+      sock.once("error", finishError);
+      return sock;
+    };
     const reqOpts: RequestOptions = { hostname: "localhost", method, path, headers, agent: customAgent };
     const req = httpRequest(reqOpts, (res) => {
       const chunks: Buffer[] = [];
       res.on("data", (chunk: Buffer) => chunks.push(chunk));
       res.on("end", () => {
+        if (settled) {
+          return;
+        }
+        settled = true;
         const text = Buffer.concat(chunks).toString("utf8");
         let json: Record<string, unknown> = {};
         try {
@@ -113,10 +137,11 @@ function callMtlsAgentServer(
         } catch {
           json = {};
         }
+        cleanup();
         resolvePromise({ statusCode: res.statusCode ?? 0, text, json });
       });
     });
-    req.on("error", rejectPromise);
+    req.on("error", finishError);
     req.end(rawBody);
   });
 }
@@ -324,42 +349,44 @@ describe("Phase 8: hub heartbeat persistence, evaluator, and endpoints", () => {
       signer: new Ed25519BundleSigner(privateKeyPem, publicKeyPem),
       llmClient: dummyLlm(),
     });
+    try {
+      const health = await callPlainHttpServer(server, "GET", "/api/admin/health", {
+        token: ADMIN_TOKEN,
+      });
+      assert.equal(health.statusCode, 200);
+      const webhosts = health.json["webhosts"] as {
+        health: { service_states: { name: string; state: string }[] };
+      }[];
+      const states = webhosts[0]?.health.service_states ?? [];
+      assert.equal(states.length, manyServices.length, "all service states must be returned");
+      assert.ok(states.some((s) => s.name === "custom-daemon"));
 
-    const health = await callPlainHttpServer(server, "GET", "/api/admin/health", {
-      token: ADMIN_TOKEN,
-    });
-    assert.equal(health.statusCode, 200);
-    const webhosts = health.json["webhosts"] as {
-      health: { service_states: { name: string; state: string }[] };
-    }[];
-    const states = webhosts[0]?.health.service_states ?? [];
-    assert.equal(states.length, manyServices.length, "all service states must be returned");
-    assert.ok(states.some((s) => s.name === "custom-daemon"));
+      const html = await callPlainHttpServer(server, "GET", "/");
+      assert.match(html.text, /id="health-services-drawer"/);
+      assert.match(html.text, /id="services-drawer-list"/);
+      assert.match(html.text, /id="services-filter-input"/);
+      assert.match(html.text, /id="services-filter-all"/);
+      assert.match(html.text, /id="services-filter-down"/);
+      assert.match(html.text, /id="services-filter-active"/);
+      assert.match(html.text, /id="services-filter-unknown"/);
+      assert.match(html.text, /id="btn-services-close"/);
+      assert.match(html.text, /id="btn-services-inspect"/);
+      assert.match(html.text, /Inspect in Chat/);
 
-    const html = await callPlainHttpServer(server, "GET", "/");
-    assert.match(html.text, /id="health-services-drawer"/);
-    assert.match(html.text, /id="services-drawer-list"/);
-    assert.match(html.text, /id="services-filter-input"/);
-    assert.match(html.text, /id="services-filter-all"/);
-    assert.match(html.text, /id="services-filter-down"/);
-    assert.match(html.text, /id="services-filter-active"/);
-    assert.match(html.text, /id="services-filter-unknown"/);
-    assert.match(html.text, /id="btn-services-close"/);
-    assert.match(html.text, /id="btn-services-inspect"/);
-    assert.match(html.text, /Inspect in Chat/);
-
-    const js = await callPlainHttpServer(server, "GET", "/app.js");
-    assert.match(js.text, /SERVICE_STATE_PRIORITY = \{ failed: 0, inactive: 1, unknown: 2, active: 3 \}/);
-    assert.match(js.text, /Details/);
-    assert.match(js.text, /services-drawer-list/);
-    assert.match(js.text, /services-filter-input/);
-    assert.match(js.text, /data-services-filter/);
-    assert.match(js.text, /renderServicesDrawer/);
-    assert.match(js.text, /No services match the current filter or search\./);
-    assert.match(js.text, /for \(const svc of filtered\)/);
-    assert.equal(/filtered\.slice\(/.test(js.text), false);
-    assert.equal(/servicesDrawer[\s\S]{0,200}\.slice\(/.test(js.text), false);
-    server.close();
+      const js = await callPlainHttpServer(server, "GET", "/app.js");
+      assert.match(js.text, /SERVICE_STATE_PRIORITY = \{ failed: 0, inactive: 1, unknown: 2, active: 3 \}/);
+      assert.match(js.text, /Details/);
+      assert.match(js.text, /services-drawer-list/);
+      assert.match(js.text, /services-filter-input/);
+      assert.match(js.text, /data-services-filter/);
+      assert.match(js.text, /renderServicesDrawer/);
+      assert.match(js.text, /No services match the current filter or search\./);
+      assert.match(js.text, /for \(const svc of filtered\)/);
+      assert.equal(/filtered\.slice\(/.test(js.text), false);
+      assert.equal(/servicesDrawer[\s\S]{0,200}\.slice\(/.test(js.text), false);
+    } finally {
+      server.close();
+    }
   });
 
   it("serves authenticated admin health endpoints and requires admin auth", async () => {
@@ -372,41 +399,43 @@ describe("Phase 8: hub heartbeat persistence, evaluator, and endpoints", () => {
       signer: new Ed25519BundleSigner(privateKeyPem, publicKeyPem),
       llmClient: dummyLlm(),
     });
+    try {
+      const unauth = await callPlainHttpServer(server, "GET", "/api/admin/health");
+      assert.equal(unauth.statusCode, 401);
 
-    const unauth = await callPlainHttpServer(server, "GET", "/api/admin/health");
-    assert.equal(unauth.statusCode, 401);
+      const health = await callPlainHttpServer(server, "GET", "/api/admin/health", {
+        token: ADMIN_TOKEN,
+      });
+      assert.equal(health.statusCode, 200);
+      const summary = health.json["summary"] as Record<string, number>;
+      assert.equal(summary["online"], 1);
+      assert.equal(summary["degraded"], 0);
+      assert.equal(summary["offline"], 0);
+      const webhosts = health.json["webhosts"] as { node_id: string; health: Record<string, unknown> }[];
+      assert.equal(webhosts[0]?.node_id, "webhost-01");
+      assert.equal((webhosts[0]?.health as Record<string, unknown>)["disk_used_pct"], 42.9);
 
-    const health = await callPlainHttpServer(server, "GET", "/api/admin/health", {
-      token: ADMIN_TOKEN,
-    });
-    assert.equal(health.statusCode, 200);
-    const summary = health.json["summary"] as Record<string, number>;
-    assert.equal(summary["online"], 1);
-    assert.equal(summary["degraded"], 0);
-    assert.equal(summary["offline"], 0);
-    const webhosts = health.json["webhosts"] as { node_id: string; health: Record<string, unknown> }[];
-    assert.equal(webhosts[0]?.node_id, "webhost-01");
-    assert.equal((webhosts[0]?.health as Record<string, unknown>)["disk_used_pct"], 42.9);
+      const alerts = await callPlainHttpServer(server, "GET", "/api/admin/health/alerts?status=all", {
+        token: ADMIN_TOKEN,
+      });
+      assert.equal(alerts.statusCode, 200);
+      assert.ok(Array.isArray(alerts.json["alerts"]));
 
-    const alerts = await callPlainHttpServer(server, "GET", "/api/admin/health/alerts?status=all", {
-      token: ADMIN_TOKEN,
-    });
-    assert.equal(alerts.statusCode, 200);
-    assert.ok(Array.isArray(alerts.json["alerts"]));
+      const html = await callPlainHttpServer(server, "GET", "/");
+      assert.match(html.text, /id="tab-health"/);
+      assert.match(html.text, /id="view-health"/);
+      assert.match(html.text, /Webhosts Health|health-table-body/);
+      assert.match(html.text, /id="tab-inbox"/);
+      assert.match(html.text, /id="tab-chat"/);
+      assert.match(html.text, /id="tab-laptri"/);
+      assert.match(html.text, /id="tab-assets"/);
 
-    const html = await callPlainHttpServer(server, "GET", "/");
-    assert.match(html.text, /id="tab-health"/);
-    assert.match(html.text, /id="view-health"/);
-    assert.match(html.text, /Webhosts Health|health-table-body/);
-    assert.match(html.text, /id="tab-inbox"/);
-    assert.match(html.text, /id="tab-chat"/);
-    assert.match(html.text, /id="tab-laptri"/);
-    assert.match(html.text, /id="tab-assets"/);
-
-    const js = await callPlainHttpServer(server, "GET", "/app.js");
-    assert.match(js.text, /\/api\/admin\/health/);
-    assert.match(js.text, /setInterval/);
-    assert.match(js.text, /document\.hidden/);
-    server.close();
+      const js = await callPlainHttpServer(server, "GET", "/app.js");
+      assert.match(js.text, /\/api\/admin\/health/);
+      assert.match(js.text, /setInterval/);
+      assert.match(js.text, /document\.hidden/);
+    } finally {
+      server.close();
+    }
   });
 });

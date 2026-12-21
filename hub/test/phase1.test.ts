@@ -73,7 +73,6 @@ function sendMtlsJson(
     };
 
     const customAgent = new HttpAgent({ keepAlive: false });
-    customAgent.createConnection = () => tlsConnect(tlsOpts);
 
     const reqOpts: RequestOptions = {
       hostname: "localhost",
@@ -84,11 +83,26 @@ function sendMtlsJson(
     };
 
     let settled = false;
+    let tlsSocket: ReturnType<typeof tlsConnect> | null = null;
+    const cleanup = (): void => {
+      tlsSocket?.destroy();
+      clientStream.destroy();
+      serverStream.destroy();
+      customAgent.destroy();
+    };
     const finishError = (err: Error): void => {
       if (!settled) {
         settled = true;
+        cleanup();
         rejectPromise(err);
       }
+    };
+
+    customAgent.createConnection = () => {
+      const sock = tlsConnect(tlsOpts);
+      tlsSocket = sock;
+      sock.once("error", finishError);
+      return sock;
     };
 
     const req = httpRequest(reqOpts, (res) => {
@@ -104,6 +118,7 @@ function sendMtlsJson(
         if (text.length > 0) {
           parsed = JSON.parse(text) as Record<string, unknown>;
         }
+        cleanup();
         resolvePromise({
           statusCode: res.statusCode ?? 0,
           json: parsed,
