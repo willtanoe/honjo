@@ -329,7 +329,11 @@ extract_pem ca_cert_pem "$RESP_FILE" > "$CA_PATH"
 chmod 0644 "$CERT_PATH" "$CA_PATH"
 
 echo "[5/5] Installing Honjo Agent binary and systemd service..."
-install -m 0755 "$WORKDIR/$BINARY_NAME" /usr/local/bin/honjo-agent
+install -m 0755 "$WORKDIR/$BINARY_NAME" /usr/local/bin/honjo-agent.new
+if systemctl is-active --quiet honjo-agent; then
+  systemctl stop honjo-agent || true
+fi
+mv -f /usr/local/bin/honjo-agent.new /usr/local/bin/honjo-agent
 cat > /etc/honjo/agent.env <<EOF
 HONJO_HUB_URL=\${HUB_AGENT_URL}
 HONJO_CA_CERT=\${CA_PATH}
