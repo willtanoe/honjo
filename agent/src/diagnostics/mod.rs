@@ -125,7 +125,7 @@ async fn run_http_probe(
         .build()
         .map_err(|e| (DiagnosticStatus::Error, format!("probe client error: {e}")))?;
 
-    let resp = client
+    let mut resp = client
         .get(parsed)
         .send()
         .await
