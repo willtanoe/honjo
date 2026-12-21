@@ -2331,38 +2331,135 @@
       specsTd.appendChild(specs);
       tr.appendChild(specsTd);
 
-      // 4. STACK & PHP: web server + global PHP badges + DB service summary
+      // 4. STACK & PHP: 2-row layout (Core Stack on row 1, PHP version chips on row 2)
       const stackTd = document.createElement("td");
       const stack = document.createElement("div");
       stack.className = "stack-cell";
-      const badges = document.createElement("div");
-      badges.className = "stack-badges";
-      const services = asset.active_services || [];
-      const webServers = services.filter((svc) => ["lsws", "nginx", "apache2"].includes(svc));
-      for (const server of webServers) {
-        const tag = document.createElement("span");
-        tag.className = "pill mono";
-        tag.textContent = server;
-        badges.appendChild(tag);
+
+      const CORE_LABELS = {
+        lsws: "LSWS",
+        nginx: "Nginx",
+        apache2: "Apache",
+        httpd: "Apache",
+        caddy: "Caddy",
+        mariadb: "MariaDB",
+        mysql: "MySQL",
+        mysqld: "MySQL",
+        postgresql: "PostgreSQL",
+        redis: "Redis",
+        "redis-server": "Redis",
+        memcached: "Memcached",
+      };
+      const services = Array.isArray(asset.active_services) ? asset.active_services : [];
+      const coreServices = [];
+      const seenCore = new Set();
+      for (const svc of services) {
+        const key = String(svc || "").trim().toLowerCase();
+        if (!key || key === "php-fpm" || /^lsphp\d*$/.test(key) || /^php.*fpm/.test(key)) {
+          continue;
+        }
+        const label = CORE_LABELS[key] || svc;
+        if (!seenCore.has(label)) {
+          seenCore.add(label);
+          coreServices.push(label);
+        }
       }
-      for (const runtime of phpRuntimes) {
-        const tag = document.createElement("span");
-        tag.className = "pill mono badge-new";
-        tag.textContent = runtime;
-        badges.appendChild(tag);
+      const coreRow = document.createElement("div");
+      coreRow.className = "stack-core-row";
+      if (coreServices.length > 0) {
+        for (const label of coreServices) {
+          const tag = document.createElement("span");
+          tag.className = "stack-core-tag";
+          tag.textContent = label;
+          coreRow.appendChild(tag);
+        }
+      } else {
+        const emptyTag = document.createElement("span");
+        emptyTag.className = "cell-sub";
+        emptyTag.textContent = DASH;
+        coreRow.appendChild(emptyTag);
       }
-      if (badges.childElementCount === 0) {
-        const tag = document.createElement("span");
-        tag.className = "pill mono";
-        tag.textContent = "stack unknown";
-        badges.appendChild(tag);
+      stack.appendChild(coreRow);
+
+      const phpSiteCounts =
+        asset.php_site_counts && typeof asset.php_site_counts === "object"
+          ? { ...asset.php_site_counts }
+          : {};
+      if (Object.keys(phpSiteCounts).length === 0 && Array.isArray(asset.domains)) {
+        for (const d of asset.domains) {
+          const rt = String(d.php_runtime || d.runtime_version || "").trim();
+          if (rt) {
+            phpSiteCounts[rt] = (phpSiteCounts[rt] || 0) + 1;
+          }
+        }
       }
-      stack.appendChild(badges);
-      const dbServices = services.filter((svc) => !["lsws", "nginx", "apache2", "php-fpm"].includes(svc));
-      const dbLine = document.createElement("div");
-      dbLine.className = "cell-sub mono";
-      dbLine.textContent = dbServices.length > 0 ? dbServices.join(", ") : DASH;
-      stack.appendChild(dbLine);
+      const allPhpSet = new Set(phpRuntimes.map((r) => String(r || "").trim()).filter(Boolean));
+      for (const rt of Object.keys(phpSiteCounts)) {
+        if (rt) {
+          allPhpSet.add(rt);
+        }
+      }
+      const parsePhpVer = (rt) => {
+        const m1 = /lsphp(\d)(\d+)/i.exec(rt);
+        if (m1) {
+          const major = Number(m1[1]);
+          const minor = Number(m1[2]);
+          return { label: `${major}.${minor}`, numeric: major + minor / 100 };
+        }
+        const m2 = /php[^\d]*(\d+)\.(\d+)/i.exec(rt);
+        if (m2) {
+          const major = Number(m2[1]);
+          const minor = Number(m2[2]);
+          return { label: `${major}.${minor}`, numeric: major + minor / 100 };
+        }
+        return { label: rt, numeric: 999 };
+      };
+      const sortedPhp = Array.from(allPhpSet).sort((a, b) => {
+        const pa = parsePhpVer(a);
+        const pb = parsePhpVer(b);
+        if (pa.numeric !== pb.numeric) {
+          return pa.numeric - pb.numeric;
+        }
+        return pa.label.localeCompare(pb.label);
+      });
+
+      if (sortedPhp.length > 0) {
+        const phpRow = document.createElement("div");
+        phpRow.className = "stack-php-row";
+        const phpLabel = document.createElement("span");
+        phpLabel.className = "stack-php-label";
+        phpLabel.textContent = "PHP";
+        phpRow.appendChild(phpLabel);
+
+        for (const rt of sortedPhp) {
+          const ver = parsePhpVer(rt);
+          const count = Number(phpSiteCounts[rt] || 0);
+          const isEol = ver.numeric < 8.01;
+          if (count >= 1) {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = `php-chip is-active mono${isEol ? " is-eol" : ""}`;
+            btn.textContent = `${ver.label} · ${count}`;
+            btn.title = `${rt}: ${count} ${count === 1 ? "site" : "sites"}${isEol ? " (EOL < 8.1)" : ""} - filter in Website tab`;
+            btn.addEventListener("click", () => {
+              state.websiteFilterWebhost = asset.node_id;
+              state.websiteFilterPhp = rt;
+              state.websiteFilterStatus = "all";
+              state.websiteFilterSearch = "";
+              switchTab("website");
+            });
+            phpRow.appendChild(btn);
+          } else {
+            const chip = document.createElement("span");
+            chip.className = "php-chip is-idle mono";
+            chip.textContent = ver.label;
+            chip.title = "Installed on host (0 sites)";
+            phpRow.appendChild(chip);
+          }
+        }
+        stack.appendChild(phpRow);
+      }
+
       stackTd.appendChild(stack);
       tr.appendChild(stackTd);
 

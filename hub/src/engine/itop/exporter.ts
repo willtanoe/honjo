@@ -273,6 +273,12 @@ export function serializeAssetForApi(
     knownLiveFlags.length > 0
       ? knownLiveFlags.filter((d) => d.is_live === true).length
       : sitesTotal;
+  const phpSiteCounts: Record<string, number> = {};
+  for (const d of serializedDomains) {
+    const rt = typeof d.php_runtime === "string" ? d.php_runtime.trim() : "";
+    if (!rt) continue;
+    phpSiteCounts[rt] = (phpSiteCounts[rt] ?? 0) + 1;
+  }
   return {
     node_id: asset.node.id,
     hostname: asset.node.hostname,
@@ -280,6 +286,7 @@ export function serializeAssetForApi(
     last_seen_at: asset.node.lastSeenAt.toISOString(),
     hardware: mergedHw,
     php_runtimes: rawHw?.php_runtimes ?? [],
+    php_site_counts: phpSiteCounts,
     domain_count: sitesTotal,
     sites_total: sitesTotal,
     sites_live: sitesLive,

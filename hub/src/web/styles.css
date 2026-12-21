@@ -2296,6 +2296,92 @@ textarea:disabled {
   gap: 5px;
 }
 
+.stack-core-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.stack-core-tag {
+  display: inline-flex;
+  align-items: center;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-primary);
+  line-height: 1.3;
+}
+
+.stack-core-tag + .stack-core-tag::before {
+  content: "·";
+  margin-right: 6px;
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.stack-php-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.stack-php-label {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+  margin-right: 2px;
+}
+
+.php-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  line-height: 1;
+  white-space: nowrap;
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-muted);
+}
+
+.php-chip.is-idle {
+  opacity: 0.58;
+}
+
+.php-chip.is-active {
+  cursor: pointer;
+  color: var(--text-primary);
+  background: var(--bg-elevated);
+  border-color: var(--border-default);
+  transition: background 140ms var(--ease), border-color 140ms var(--ease);
+}
+
+.php-chip.is-active:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-focus);
+}
+
+.php-chip.is-active.is-eol {
+  color: #b45309;
+  background: rgba(245, 158, 11, 0.12);
+  border-color: rgba(245, 158, 11, 0.35);
+}
+
+[data-theme="dark"] .php-chip.is-active.is-eol {
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.32);
+}
+
+.php-chip.is-active.is-eol:hover {
+  background: rgba(245, 158, 11, 0.2);
+  border-color: rgba(245, 158, 11, 0.5);
+}
+
 .sites-pill {
   cursor: pointer;
   border: 1px solid var(--border-default);
