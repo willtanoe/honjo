@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { describe, it } from "node:test";
+import { InMemoryAgentRepository } from "../src/db/repository.ts";
+import { executeScopedChatTurn, startWebhostChatSession } from "../src/engine/llm/scoped-chat.ts";
 import { WatsonxLlmClient } from "../src/engine/llm/watsonx.ts";
 
 function listen(server: Server): Promise<string> {
@@ -204,6 +206,151 @@ describe("IBM watsonx.ai LLM provider", () => {
           return true;
         },
       );
+    } finally {
+      await close(server);
+    }
+  });
+
+  it("includes official tool catalog & hosted domains in prompt, retries invalid tool names, and runs webhost-wide site diagnostics", async () => {
+    const prompts: string[] = [];
+    let chatCallCount = 0;
+
+    const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+      const raw = await readBody(req);
+      if (req.url === "/identity/token") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ access_token: "tok-tools", expires_in: 3600 }));
+        return;
+      }
+      if (req.url?.startsWith("/ml/v1/text/chat?version=2024-05-31")) {
+        chatCallCount += 1;
+        const parsed = JSON.parse(raw) as {
+          messages: { role: string; content: string }[];
+        };
+        prompts.push(parsed.messages[0]?.content ?? "");
+        res.writeHead(200, { "content-type": "application/json" });
+        if (chatCallCount === 1) {
+          // Model hallucinates an unknown tool name -> WatsonxLlmClient must auto-retry.
+          res.end(
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    role: "assistant",
+                    content: JSON.stringify({
+                      reply: "Checking site...",
+                      diagnostic_calls: [{ tool: "list_all_files", args: {} }],
+                      proposed_plan: null,
+                      report_calls: [],
+                    }),
+                  },
+                },
+              ],
+            }),
+          );
+          return;
+        }
+        // Retry returns a valid read-only tool call.
+        res.end(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  role: "assistant",
+                  content: JSON.stringify({
+                    reply: "bobbyganteng.id memakai lsphp83.",
+                    diagnostic_calls: [
+                      { tool: "tail_error_log", args: { lines: 20 } },
+                    ],
+                    proposed_plan: null,
+                    report_calls: [],
+                  }),
+                },
+              },
+            ],
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end("not found");
+    });
+
+    const baseUrl = await listen(server);
+    try {
+      const repo = new InMemoryAgentRepository();
+      await repo.recordTelemetry(
+        { nodeId: "webhost-chikara", certFingerprintSha256: "AA:11" },
+        {
+          schema_version: "1.0.0",
+          collected_at: new Date().toISOString(),
+          agent_version: "0.2.5",
+          os_info: {
+            hostname: "webhost-chikara",
+            distro: "AlmaLinux",
+            version: "9.4",
+            kernel: "5.14.0",
+            arch: "x86_64",
+            uptime_seconds: 1000,
+          },
+          hardware_info: {
+            brand: "VMware",
+            model: "VMware Virtual Platform",
+            serial_number: null,
+            cpu_cores: 4,
+            ram_total_mb: 4096,
+            ip_addresses: ["10.0.0.10"],
+            php_runtimes: ["lsphp81", "lsphp83"],
+          },
+          domains: [
+            {
+              domain: "bobbyganteng.id",
+              docroot: "/home/bobbyganteng.id/public_html",
+              web_server: "lsws",
+              runtime_version: "lsphp83",
+              vhost_config_path: "/usr/local/lsws/conf/vhosts/bobbyganteng.id/vhconf.conf",
+            },
+          ],
+          os_packages: [],
+          webroot_deltas: [],
+          persistence: { cron_entries: [], systemd_units: [] },
+          collector_warnings: [],
+        },
+      );
+
+      const session = await startWebhostChatSession(
+        repo,
+        "webhost-chikara",
+        null,
+        "admin",
+      );
+      const client = new WatsonxLlmClient({
+        apiKey: "ibm-test-key",
+        projectId: "proj-test",
+        baseUrl,
+        iamUrl: `${baseUrl}/identity/token`,
+      });
+
+      const turn = await executeScopedChatTurn(
+        repo,
+        client,
+        session.id,
+        "coba cek bobbyganteng pake php berapa dan cek error log",
+        "admin",
+      );
+
+      // 1) System prompt contains exact tool catalog and hosted domain inventory.
+      assert.match(prompts[0] ?? "", /check_persistence/);
+      assert.match(prompts[0] ?? "", /tail_error_log/);
+      assert.match(prompts[0] ?? "", /bobbyganteng\.id/);
+      assert.match(prompts[0] ?? "", /lsphp83/);
+      // 2) Invalid tool triggered 1x retry instead of throwing Invalid diagnostic_call tool.
+      assert.equal(chatCallCount, 2);
+      assert.equal(turn.reply, "bobbyganteng.id memakai lsphp83.");
+      // 3) Valid site-level diagnostic queued against hosted domain from webhost-wide mode.
+      assert.equal(turn.queuedDiagnostics.length, 1);
+      assert.equal(turn.queuedDiagnostics[0]!.tool, "tail_error_log");
+      assert.equal(turn.queuedDiagnostics[0]!.domain, "bobbyganteng.id");
     } finally {
       await close(server);
     }
