@@ -64,3 +64,11 @@ These invariants are **non-negotiable** across all phases and components. Any ch
 - `HealthAlert` is operationally separate from `Finding`/`Job` and NEVER enters the `ACC & Sign` pipeline; it cannot be signed or dispatched to an Agent as an ExecutionBundle.
 - Agent health collection is read-only and fail-soft (no shell/subprocess, no `df`/`free`/`ps`/`systemctl`/`php -v`); missing/permission-denied procfs or `statvfs` data becomes `null`/`unknown`.
 - Alert hysteresis/cooldown prevents alert spam: disk/inode warn `>=85%`, crit `>=95%`, resolve `<80%`, per-key cooldown default `300s`.
+
+## 10. Phase 9 Zero-Trust Enrollment Invariants
+- Node private keys (`<node_id>.key`, mode `0600`) MUST be generated locally on the target webhost. The Hub MUST NEVER generate, receive, or store a node's private key.
+- Enrollment tokens are 32-byte cryptographically random values (`base64url`); only the SHA-256 `tokenHash` is persisted in PostgreSQL (`EnrollmentToken`). Raw tokens are returned once on creation and never listed again.
+- Token consumption on `POST /enroll/:token/exchange` MUST be atomic and single-use (`usedAt` guarded by `usedAt: null` and `expiresAt > now`). Replay attempts MUST fail with `410 Gone` / `401`.
+- `node_id` MUST match `^[a-zA-Z0-9._-]{1,64}$` in both backend validation and the generated `install.sh` script to prevent command injection.
+- When signing a node CSR via the Hub CA, the Hub MUST forcefully override Subject `CN` and `SAN=DNS:` to the enrollment token's bound `node_id`, ignoring whatever CN the client placed in the CSR.
+- Public `/enroll/*` endpoints MUST enforce per-IP rate limiting, and `/enroll/releases/:filename` MUST enforce a strict filename allowlist and reject path traversal.

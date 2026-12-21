@@ -32,9 +32,9 @@ Untuk menyesuaikan mode preview, Anda dapat mengatur `HONJO_PREVIEW_PORT` (defau
 
 ## 2. Deploy Hub di Linux x64
 
-Hub memisahkan dua server agar jalur Agent dan jalur operator tidak bercampur. Server mTLS (`createAgentMtlsServer`) hanya melayani `/api/agent/*` dengan TLS 1.3 dan sertifikat klien. Server Admin (`createAdminServer`) melayani `/api/admin/*` sekaligus antarmuka web di `/`, `/styles.css`, dan `/app.js`.
+Hub memisahkan dua server agar jalur Agent dan jalur operator tidak bercampur. Server mTLS (`createAgentMtlsServer`) hanya melayani `/api/agent/*` dengan TLS 1.3 dan sertifikat klien. Server Admin (`createAdminServer`) melayani `/api/admin/*`, endpoint enrollment satu baris (`/enroll/*`), sekaligus antarmuka web di `/`, `/styles.css`, dan `/app.js`.
 
-Repositori ini menyediakan factory server di `hub/src/index.ts`, bukan satu binary entrypoint. Di lingkungan produksi, Anda mengikat keduanya lewat sebuah runner script.
+Entrypoint produksi berada di `hub/src/main.ts` dan dikompilasi ke `hub/dist/main.js` lewat `npm run build`.
 
 Kebutuhan sistem: Node.js 22+, PostgreSQL 14+, dan `openssl`.
 
@@ -62,11 +62,15 @@ Isi variabel sesuai template di [deploy/.env.example](deploy/.env.example):
 | Admin auth | `HONJO_ADMIN_TOKEN` | Wajib, minimal 16 karakter; juga menjadi fallback password login |
 | | `HONJO_ADMIN_USER` | Default `admin` |
 | | `HONJO_ADMIN_PASSWORD` | Opsional; fallback ke `HONJO_ADMIN_TOKEN` |
-| mTLS server dan CA | `HONJO_AGENT_MTLS_BIND_ADDRESS` | `0.0.0.0:8443` |
-| | `HONJO_ADMIN_BIND_ADDRESS` | `127.0.0.1:8444` |
+| mTLS server dan CA | `HONJO_AGENT_HOST`, `HONJO_AGENT_PORT` | Default `0.0.0.0` dan `8443` |
+| | `HONJO_ADMIN_HOST`, `HONJO_ADMIN_PORT` | Default `127.0.0.1` dan `8080` |
 | | `HONJO_HUB_TLS_CERT_PATH` | `/etc/honjo/tls/hub.crt` |
 | | `HONJO_HUB_TLS_KEY_PATH` | `/etc/honjo/tls/hub.key` |
 | | `HONJO_AGENT_CA_CERT_PATH` | `/etc/honjo/tls/ca.crt` |
+| Enrollment dan mirror | `HONJO_PUBLIC_URL` | URL publik Admin dan endpoint `/enroll/*` (misal `https://honjo.example.com`) |
+| | `HONJO_AGENT_PUBLIC_URL` | URL mTLS Agent yang ditulis ke `agent.env` (misal `https://honjo.example.com:8443`) |
+| | `HONJO_CA_KEY` | Path private key CA Hub untuk menandatangani CSR node baru |
+| | `HONJO_RELEASES_DIR` | Default `./storage/releases` (tempat binary agent dan `SHA256SUMS`) |
 | Ed25519 signing | `HONJO_JOB_SIGNING_PRIVATE_KEY_PEM`, `HONJO_JOB_SIGNING_PUBLIC_KEY_PEM` | Simpan persisten di secret manager; jangan buat ulang tiap restart |
 | | `HONJO_RELEASE_SIGNING_PRIVATE_KEY_PEM`, `HONJO_RELEASE_SIGNING_PUBLIC_KEY_PEM` | Opsional bila memakai self-update lewat Hub |
 | Health dan laporan | `HONJO_OFFLINE_THRESHOLD_SECS` | Default `180` |
@@ -98,44 +102,60 @@ cd ..
 
 Untuk produksi, gunakan PKI internal Anda. Sertifikat server Hub harus ditandatangani CA pada `HONJO_AGENT_CA_CERT_PATH` dengan SAN sesuai hostname atau IP tujuan Agent. Sertifikat klien tiap webhost wajib memiliki `CN=<node_id>` dan `SAN=DNS:<node_id>` yang sama persis dengan `HONJO_NODE_ID`. Simpan seluruh private key dengan izin `0600` di dalam direktori `0700`.
 
-### Jalankan Hub dan atur firewall
+### Build, siapkan release mirror, dan jalankan Hub
 
-Berikut contoh runner di `/opt/honjo/hub-runner.mjs`:
+Build Hub dan salin artifact rilis Agent ke `HONJO_RELEASES_DIR` agar endpoint enrollment bisa menyajikan binary langsung ke node baru:
 
-```ts
-import { readFileSync } from "node:fs";
-import {
-  createAdminServer,
-  createAgentMtlsServer,
-  DirectHttpLlmClient,
-  Ed25519BundleSigner,
-  generateEd25519KeyPairPem,
-} from "./hub/src/index.ts";
+```bash
+cd /opt/honjo/hub
+npm ci
+npm run build
 
-const agentServer = createAgentMtlsServer({
-  caCertPem: readFileSync(process.env.HONJO_AGENT_CA_CERT_PATH!, "utf8"),
-  serverCertPem: readFileSync(process.env.HONJO_HUB_TLS_CERT_PATH!, "utf8"),
-  serverKeyPem: readFileSync(process.env.HONJO_HUB_TLS_KEY_PATH!, "utf8"),
-});
-agentServer.listen(8443, "0.0.0.0");
-
-// Di produksi, muat Ed25519 keypair persisten dari secret manager atau env.
-const { publicKeyPem, privateKeyPem } = generateEd25519KeyPairPem();
-const adminServer = createAdminServer({
-  adminToken: process.env.HONJO_ADMIN_TOKEN!,
-  adminUser: process.env.HONJO_ADMIN_USER,
-  adminPassword: process.env.HONJO_ADMIN_PASSWORD,
-  signer: new Ed25519BundleSigner(privateKeyPem, publicKeyPem),
-  llmClient: DirectHttpLlmClient.fromEnv(),
-});
-adminServer.listen(8444, "127.0.0.1");
+mkdir -p storage/releases
+# Opsi A (repo private atau operator laptop):
+gh release download --repo willtanoe/honjo --dir ./storage/releases
+# Opsi B (repo public):
+# BASE="https://github.com/willtanoe/honjo/releases/latest/download"
+# curl -fL -o storage/releases/honjo-agent-linux-x86_64-musl "${BASE}/honjo-agent-linux-x86_64-musl"
+# curl -fL -o storage/releases/SHA256SUMS "${BASE}/SHA256SUMS"
 ```
 
-Buka port `8443/tcp` (jalur Agent mTLS) hanya dari IP atau jaringan webhost. Biarkan server Admin terikat ke `127.0.0.1:8444` (atau interface privat) di belakang reverse proxy HTTPS seperti Nginx atau Caddy.
+Jalankan langsung untuk verifikasi:
+
+```bash
+set -a && source /etc/honjo/hub.env && set +a
+npm start
+```
+
+Untuk produksi, pasang unit systemd [deploy/honjo-hub.service](deploy/honjo-hub.service):
+
+```bash
+sudo cp /opt/honjo/deploy/honjo-hub.service /etc/systemd/system/honjo-hub.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now honjo-hub
+sudo systemctl status honjo-hub --no-pager
+```
+
+Buka port `8443/tcp` (jalur Agent mTLS) hanya dari IP atau jaringan webhost. Biarkan server Admin terikat ke `127.0.0.1:8080` (atau interface privat) di belakang reverse proxy HTTPS seperti Nginx atau Caddy.
 
 ---
 
 ## 3. Pasang Agent di Webhost Linux x64
+
+### Cara utama: One-Line Enrollment dari Web UI
+
+1. Buka Operational Console, lalu masuk ke tab Health atau Assets.
+2. Klik `+ Add Webhost` untuk membuka drawer enrollment.
+3. Isi `Node ID` (misal `webhost-04`), daftar `Monitored Services`, dan pilih `Token TTL` (`15 minutes` atau `1 hour`).
+4. Klik `Generate Install Command`, salin perintahnya, lalu jalankan di server target:
+
+```bash
+curl -fsSL https://honjo.example.com/enroll/<TOKEN>/install.sh | sudo bash
+```
+
+Skrip tersebut mengecek arsitektur `x86_64`, mengunduh binary static `musl` beserta `SHA256SUMS` dan `honjo-agent.service` dari Hub, memverifikasi checksum SHA-256, membuat private key lokal di `/etc/honjo/<node_id>.key` (`0600`), mengirim hanya CSR ke Hub untuk ditandatangani dengan `CN=<node_id>`, menulis `/etc/honjo/agent.env` (`0600`), dan mengaktifkan layanan `honjo-agent`. Private key node tidak pernah dikirim ke Hub, dan token otomatis hangus setelah satu kali penukaran CSR.
+
+### Cara sekunder: Instalasi manual atau air-gapped
 
 Pastikan server memakai arsitektur `x86_64`:
 

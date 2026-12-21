@@ -83,6 +83,13 @@ Admin routes are served by `admin-server.ts` behind `admin-auth.ts`: standalone 
 - `GET /api/admin/reports/:id/download` — download generated `.xlsx` with `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`, `Content-Disposition: attachment`, audit log.
 - `GET /api/admin/health` — fleet health summary + per-webhost `NodeHealthState` (global PHP, site count) + open `HealthAlert`s.
 - `GET /api/admin/health/alerts?status=open|resolved|all` — list health alerts.
+- `POST /api/admin/enrollments` — creates a single-use enrollment token (`{ node_id, ttl_minutes?, monitored_services? }`), stores only its SHA-256 hash in `EnrollmentToken`, writes an audit log, and returns the one-line `curl -fsSL <HONJO_PUBLIC_URL>/enroll/<TOKEN>/install.sh | sudo bash` command.
+- `GET /api/admin/enrollments` — lists recent enrollment token metadata (status `active` | `used` | `expired`, never raw tokens).
+
+Public token-scoped enrollment and release mirror endpoints on the Admin server (rate-limited per IP):
+- `GET /enroll/releases/:filename` — serves strictly allowlisted release artifacts (`honjo-agent-linux-x86_64-musl`, `.tar.gz`, `SHA256SUMS`, `manifest.json`, `manifest.sig`, `honjo-agent.service`) from `HONJO_RELEASES_DIR` (with `deploy/honjo-agent.service` fallback), rejecting path traversal.
+- `GET /enroll/:token/install.sh` — validates active (unused, unexpired) token without consuming it and renders the POSIX/Bash installer script.
+- `POST /enroll/:token/exchange` — atomically consumes the token (`usedAt`), validates the PEM CSR, signs it with the Hub CA while forcefully overriding Subject `CN=<token.nodeId>` and `SAN=DNS:<token.nodeId>`, and returns `{ node_id, agent_cert_pem, ca_cert_pem }`.
 
 ## 5. Strict Allowlists
 
@@ -157,4 +164,4 @@ Refined dark + light token console (`hub/src/web/`, `[data-theme="light"]`, `col
 - **Phase 6 (iTop Baseline, Diff & Smart Merged Export):** strict CSV parser, baseline imports, reconciliation SN→hostname→IP, auto-fill, smart merged delta/full exporter, diff UI.
 - **Phase 7 (Laptri via Chat & XLSX):** strict narrative schema, deterministic aggregator, LLM drafter, 3-sheet XLSX builder with sanitization, read-only `generate_laptri_xlsx` chat tool, report list/download endpoints + audit, chat attachment card.
 - **Phase 8 (Operational Health & 3-Tier Heartbeat):** strict heartbeat schema, read-only health collector with fail-soft procfs/statvfs, event-driven local alert watcher with hysteresis/cooldown, 3-tier scheduler (heartbeat/watch/inventory), `NodeHealthState` upsert persistence, `HealthAlert` evaluator isolated from ACC, offline detection, admin health endpoints, and 5th `Health` console tab with preview seeds.
-- **UI hardening pass:** local timestamp formatting, light-mode `color-scheme`/contrast, drawer sticky header/footer and z-index stacking, Health `Services` slide-over drawer (searchable, priority-sorted, filterable), diff priority sorting, composer/chat copy polish, and cron-persistence blast-radius warning in preview seed.
+- **Phase 9 (Zero-Trust One-Line Node Enrollment & Hub Production Entrypoint):** `hub/src/main.ts` production entrypoint (`npm run build && npm start`), `deploy/honjo-hub.service`, `EnrollmentToken` Prisma model, self-hosted release mirror (`/enroll/releases/:filename`), Admin enrollment API, one-time CSR exchange (`/enroll/:token/install.sh` and `/enroll/:token/exchange` with forced `CN=node_id`), and `+ Add Webhost` enrollment drawer in `Health` and `Assets`.
