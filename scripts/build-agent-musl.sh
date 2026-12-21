@@ -56,10 +56,23 @@ if [[ ! -f "$BUILT_BINARY" ]]; then
   echo "error: expected release binary missing: $BUILT_BINARY" >&2
   exit 1
 fi
-if ! file "$BUILT_BINARY" | grep -q "statically linked"; then
+FILE_INFO="$(file "$BUILT_BINARY")"
+if ! printf '%s\n' "$FILE_INFO" | grep -Eq "statically linked|static-pie linked"; then
   echo "error: build is not a static musl binary: $BUILT_BINARY" >&2
-  file "$BUILT_BINARY" >&2
+  echo "$FILE_INFO" >&2
   exit 1
+fi
+if command -v readelf >/dev/null 2>&1; then
+  if readelf -l "$BUILT_BINARY" | grep -qw "INTERP"; then
+    echo "error: build unexpectedly contains a dynamic interpreter (PT_INTERP): $BUILT_BINARY" >&2
+    readelf -l "$BUILT_BINARY" >&2
+    exit 1
+  fi
+  if readelf -d "$BUILT_BINARY" | grep -q "(NEEDED)"; then
+    echo "error: build unexpectedly links dynamic shared libraries (DT_NEEDED): $BUILT_BINARY" >&2
+    readelf -d "$BUILT_BINARY" >&2
+    exit 1
+  fi
 fi
 
 mkdir -p "$DIST_DIR"

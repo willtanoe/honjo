@@ -156,11 +156,25 @@ jobs:
             echo "::error::Expected release binary missing: $BUILT"
             exit 1
           fi
-          if ! file "$BUILT" | grep -q "statically linked"; then
+          FILE_INFO="$(file "$BUILT")"
+          if ! printf '%s\n' "$FILE_INFO" | grep -Eq "statically linked|static-pie linked"; then
             echo "::error::Release binary is not statically linked:"
-            file "$BUILT"
+            echo "$FILE_INFO"
             exit 1
           fi
+          if command -v readelf >/dev/null 2>&1; then
+            if readelf -l "$BUILT" | grep -qw "INTERP"; then
+              echo "::error::Release binary unexpectedly contains a dynamic interpreter (PT_INTERP):"
+              readelf -l "$BUILT"
+              exit 1
+            fi
+            if readelf -d "$BUILT" | grep -q "(NEEDED)"; then
+              echo "::error::Release binary unexpectedly links dynamic shared libraries (DT_NEEDED):"
+              readelf -d "$BUILT"
+              exit 1
+            fi
+          fi
+          echo "Static binary verified: $FILE_INFO"
 
       - name: Package release artifacts
         env:
