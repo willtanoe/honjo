@@ -110,6 +110,25 @@ export async function handleGetHealth(
     const pendingRelease = releases.find(
       (r) => r.canaryNodeIds.includes(asset.node.id) && r.version !== agentVersion,
     );
+    const domains = asset.domains.map((d) => {
+      const ext = d as unknown as {
+        isLive?: boolean | null;
+        liveReason?: string | null;
+        phpRuntime?: string | null;
+      };
+      return {
+        domain: d.domain,
+        docroot: d.docroot,
+        web_server: d.webServer,
+        runtime_version: d.runtimeVersion,
+        is_live: ext.isLive ?? null,
+        live_reason: ext.liveReason ?? null,
+        php_runtime: ext.phpRuntime ?? d.runtimeVersion ?? null,
+      };
+    });
+    const knownLive = domains.filter((d) => typeof d.is_live === "boolean");
+    const sitesLive =
+      knownLive.length > 0 ? knownLive.filter((d) => d.is_live === true).length : domains.length;
     return {
       node_id: asset.node.id,
       hostname: asset.node.hostname,
@@ -118,7 +137,10 @@ export async function handleGetHealth(
         ? { target_version: pendingRelease.version, status: "queued" }
         : null,
       status: derivedStatus,
-      site_count: asset.domains.length,
+      site_count: domains.length,
+      sites_total: domains.length,
+      sites_live: sitesLive,
+      domains,
       php_runtimes: hardware?.php_runtimes ?? [],
       cert_expires_at: certExpiresAt ? certExpiresAt.toISOString() : null,
       cert_days_remaining: computeCertDaysRemaining(certExpiresAt, now),

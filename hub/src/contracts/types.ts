@@ -71,6 +71,9 @@ export interface DomainInventoryItem {
   readonly web_server: WebServerKind;
   readonly runtime_version: string | null;
   readonly vhost_config_path: string;
+  readonly is_live?: boolean | null;
+  readonly live_reason?: string | null;
+  readonly php_runtime?: string | null;
 }
 
 export type PackageManagerKind = "dpkg" | "apk" | "rpm";

@@ -250,6 +250,29 @@ export function serializeAssetForApi(
           disk_used_gb: rawHw?.disk_used_gb ?? health?.diskUsedGb ?? null,
         }
       : null;
+  const serializedDomains = asset.domains.map((domain) => {
+    const ext = domain as unknown as {
+      isLive?: boolean | null;
+      liveReason?: string | null;
+      phpRuntime?: string | null;
+    };
+    return {
+      domain: domain.domain,
+      docroot: domain.docroot,
+      web_server: domain.webServer,
+      runtime_version: domain.runtimeVersion,
+      vhost_config_path: domain.vhostConfigPath,
+      is_live: ext.isLive ?? null,
+      live_reason: ext.liveReason ?? null,
+      php_runtime: ext.phpRuntime ?? domain.runtimeVersion ?? null,
+    };
+  });
+  const sitesTotal = serializedDomains.length;
+  const knownLiveFlags = serializedDomains.filter((d) => typeof d.is_live === "boolean");
+  const sitesLive =
+    knownLiveFlags.length > 0
+      ? knownLiveFlags.filter((d) => d.is_live === true).length
+      : sitesTotal;
   return {
     node_id: asset.node.id,
     hostname: asset.node.hostname,
@@ -257,15 +280,11 @@ export function serializeAssetForApi(
     last_seen_at: asset.node.lastSeenAt.toISOString(),
     hardware: mergedHw,
     php_runtimes: rawHw?.php_runtimes ?? [],
-    domain_count: asset.domains.length,
+    domain_count: sitesTotal,
+    sites_total: sitesTotal,
+    sites_live: sitesLive,
     active_services: asset.latestTelemetry?.activeServicesJson ?? [],
-    domains: asset.domains.map((domain) => ({
-      domain: domain.domain,
-      docroot: domain.docroot,
-      web_server: domain.webServer,
-      runtime_version: domain.runtimeVersion,
-      vhost_config_path: domain.vhostConfigPath,
-    })),
+    domains: serializedDomains,
     profile: asset.profile
       ? {
           asset_name: asset.profile.assetName,

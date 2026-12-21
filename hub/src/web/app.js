@@ -1424,8 +1424,14 @@
       const sitesBtn = document.createElement("button");
       sitesBtn.type = "button";
       sitesBtn.className = "pill sites-pill mono";
-      sitesBtn.textContent = `${sites} ${sites === 1 ? "site" : "sites"}`;
-      sitesBtn.setAttribute("aria-label", `View ${sites} hosted sites on ${asset.node_id}`);
+      const totalSites = typeof asset.sites_total === "number" ? asset.sites_total : sites;
+      const liveSites = typeof asset.sites_live === "number" ? asset.sites_live : null;
+      const hasLiveFlags = Array.isArray(asset.domains) && asset.domains.some((d) => typeof d.is_live === "boolean");
+      sitesBtn.textContent =
+        hasLiveFlags && liveSites !== null
+          ? `${liveSites} live / ${totalSites}`
+          : `${totalSites} ${totalSites === 1 ? "site" : "sites"}`;
+      sitesBtn.setAttribute("aria-label", `View ${totalSites} hosted sites on ${asset.node_id}`);
       sitesBtn.addEventListener("click", () => openAssetEditor(asset.node_id, true));
       sitesTd.appendChild(sitesBtn);
       tr.appendChild(sitesTd);
@@ -1480,10 +1486,24 @@
       const domain = document.createElement("div");
       domain.className = "hosted-site-domain";
       domain.textContent = entry.domain || "";
+      if (typeof entry.is_live === "boolean") {
+        const badge = document.createElement("span");
+        badge.className = `pill mono health-cert-badge ${entry.is_live ? "badge-safe" : "badge-orphan"}`;
+        badge.textContent = entry.is_live ? "LIVE" : "INACTIVE";
+        if (entry.live_reason) {
+          badge.title = entry.live_reason;
+        }
+        domain.appendChild(badge);
+      }
       li.appendChild(domain);
       const meta = document.createElement("div");
       meta.className = "hosted-site-meta";
-      meta.textContent = [entry.docroot, entry.web_server].filter(Boolean).join(" · ");
+      meta.textContent = [
+        entry.docroot,
+        entry.web_server,
+        entry.php_runtime || entry.runtime_version,
+        entry.live_reason,
+      ].filter(Boolean).join(" · ");
       li.appendChild(meta);
       list.appendChild(li);
     }
