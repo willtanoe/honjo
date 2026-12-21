@@ -5,11 +5,29 @@ use std::path::{Path, PathBuf};
 
 pub const FORBIDDEN_PREFIXES: &[&str] = &[
     "/etc/shadow",
+    "/etc/passwd",
+    "/etc/sudoers",
+    "/etc/honjo",
+    "/etc/hosting-agent",
+    "/var/lib/agent-vault",
+    "/var/lib/honjo-agent",
+    "/root",
+    "/proc",
+    "/sys",
+    "/dev",
+    "/run",
     "/boot",
     "/usr/bin",
-    "/var/lib/agent-vault",
-    "/etc/hosting-agent",
 ];
+
+fn check_forbidden_prefix(path_str: &str) -> Result<(), String> {
+    for forbidden in FORBIDDEN_PREFIXES {
+        if path_str == *forbidden || path_str.starts_with(&format!("{forbidden}/")) {
+            return Err(format!("path touches forbidden prefix '{forbidden}'"));
+        }
+    }
+    Ok(())
+}
 
 pub fn validate_strict_posix_path(raw: &str) -> Result<String, String> {
     if raw.is_empty() || raw.len() > 4096 {
@@ -40,11 +58,7 @@ pub fn validate_strict_posix_path(raw: &str) -> Result<String, String> {
         ));
     }
 
-    for forbidden in FORBIDDEN_PREFIXES {
-        if trimmed == *forbidden || trimmed.starts_with(&format!("{forbidden}/")) {
-            return Err(format!("path touches forbidden prefix '{forbidden}'"));
-        }
-    }
+    check_forbidden_prefix(trimmed)?;
 
     Ok(String::from(trimmed))
 }
@@ -68,6 +82,11 @@ pub fn resolve_scoped_file(
 
     let canonical_target = fs::canonicalize(map_onto_fs_root(fs_root, &clean_target))
         .map_err(|e| format!("failed to canonicalize target file: {e}"))?;
+    let canon_root = fs::canonicalize(fs_root).unwrap_or_else(|_| fs_root.to_path_buf());
+    if let Ok(rel) = canonical_target.strip_prefix(&canon_root) {
+        let logical = format!("/{}", rel.to_string_lossy().replace('\\', "/"));
+        check_forbidden_prefix(&logical)?;
+    }
 
     if canonical_target.starts_with(&canonical_docroot) {
         return Ok(canonical_target);
@@ -97,6 +116,11 @@ pub fn resolve_scoped_directory(
         .map_err(|e| format!("failed to canonicalize scoped docroot: {e}"))?;
     let canonical_dir = fs::canonicalize(map_onto_fs_root(fs_root, &clean_dir))
         .map_err(|e| format!("failed to canonicalize target directory: {e}"))?;
+    let canon_root = fs::canonicalize(fs_root).unwrap_or_else(|_| fs_root.to_path_buf());
+    if let Ok(rel) = canonical_dir.strip_prefix(&canon_root) {
+        let logical = format!("/{}", rel.to_string_lossy().replace('\\', "/"));
+        check_forbidden_prefix(&logical)?;
+    }
 
     if !canonical_dir.starts_with(&canonical_docroot) {
         return Err(format!(
@@ -130,6 +154,15 @@ mod tests {
         assert!(validate_strict_posix_path("../etc/passwd").is_err());
         assert!(validate_strict_posix_path("/var/www/a/../../etc/passwd").is_err());
         assert!(validate_strict_posix_path("/etc/shadow").is_err());
+        assert!(validate_strict_posix_path("/etc/passwd").is_err());
+        assert!(validate_strict_posix_path("/etc/sudoers").is_err());
+        assert!(validate_strict_posix_path("/etc/honjo/node-01.key").is_err());
+        assert!(validate_strict_posix_path("/var/lib/honjo-agent/webroot-baseline.json").is_err());
+        assert!(validate_strict_posix_path("/root/.ssh/id_rsa").is_err());
+        assert!(validate_strict_posix_path("/proc/self/environ").is_err());
+        assert!(validate_strict_posix_path("/sys/class/dmi/id").is_err());
+        assert!(validate_strict_posix_path("/dev/sda").is_err());
+        assert!(validate_strict_posix_path("/run/secrets/token").is_err());
         assert!(validate_strict_posix_path("/var/lib/agent-vault/job1/file").is_err());
         assert!(validate_strict_posix_path("/etc/hosting-agent/cert.key").is_err());
         assert!(validate_strict_posix_path("/var/www/tenant/index.php").is_ok());

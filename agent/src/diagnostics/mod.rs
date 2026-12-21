@@ -176,7 +176,19 @@ fn run_read_file_snippet(
     )
     .map_err(|reason| (DiagnosticStatus::DeniedPolicy, reason))?;
 
-    let meta = fs::metadata(&canonical_file)
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = opts
+        .open(&canonical_file)
+        .map_err(|e| (DiagnosticStatus::DeniedPolicy, format!("open failed: {e}")))?;
+
+    let meta = file
+        .metadata()
         .map_err(|e| (DiagnosticStatus::Error, format!("stat failed: {e}")))?;
     if !meta.is_file() {
         return Err((
@@ -203,8 +215,19 @@ fn run_read_file_snippet(
     let clamped_end = requested_end.min(max_end);
     let was_clamped = requested_end > max_end;
 
-    let content = fs::read_to_string(&canonical_file)
+    use std::io::Read;
+    let mut raw_bytes = Vec::new();
+    file.take(MAX_SNIPPET_FILE_BYTES.saturating_add(1))
+        .read_to_end(&mut raw_bytes)
         .map_err(|e| (DiagnosticStatus::Error, format!("read failed: {e}")))?;
+    if raw_bytes.len() as u64 > MAX_SNIPPET_FILE_BYTES {
+        return Err((
+            DiagnosticStatus::DeniedPolicy,
+            String::from("file exceeds 2 MiB snippet read limit"),
+        ));
+    }
+    let content = String::from_utf8(raw_bytes)
+        .map_err(|e| (DiagnosticStatus::Error, format!("utf8 decode failed: {e}")))?;
 
     let mut out = String::new();
     for (idx, line) in content.lines().enumerate() {

@@ -2,7 +2,8 @@
 //! Unreadable or malformed configs are recorded in collector_warnings so remaining vhosts still scan.
 
 use std::collections::BTreeSet;
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use crate::contracts::{CollectorSource, CollectorWarning, DomainInventoryItem, WebServerKind};
@@ -44,6 +45,7 @@ pub fn discover_domains(
 ) -> Vec<DomainInventoryItem> {
     let mut discovered = Vec::new();
     let mut seen_domains = BTreeSet::new();
+    let canon_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
 
     for target in VHOST_SCAN_TARGETS {
         let dir_path = root.join(target.rel_dir);
@@ -53,7 +55,7 @@ pub fn discover_domains(
 
         let files = collect_candidate_files(&dir_path, warnings);
         for file_path in files {
-            match parse_vhost_file(&file_path, target.server_kind) {
+            match parse_vhost_file(&canon_root, &file_path, target.server_kind) {
                 Ok(items) => {
                     for item in items {
                         let dedupe_key = item.domain.to_ascii_lowercase();
@@ -139,10 +141,22 @@ fn is_hidden_name(path: &Path) -> bool {
 }
 
 fn parse_vhost_file(
+    canon_root: &Path,
     file_path: &Path,
     server_kind: WebServerKind,
 ) -> Result<Vec<DomainInventoryItem>, String> {
-    let meta = fs::metadata(file_path).map_err(|e| format!("failed to stat config file: {e}"))?;
+    let canon_file = fs::canonicalize(file_path)
+        .map_err(|e| format!("failed to canonicalize config file: {e}"))?;
+    if !canon_file.starts_with(canon_root) {
+        return Err(String::from("config symlink escapes filesystem root"));
+    }
+    let file = File::open(&canon_file).map_err(|e| format!("failed to open config file: {e}"))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("failed to stat config file: {e}"))?;
+    if !meta.is_file() {
+        return Err(String::from("config path is not a regular file"));
+    }
     if meta.len() > MAX_VHOST_FILE_BYTES {
         return Err(format!(
             "config file size {} exceeds {} bytes limit",
@@ -151,8 +165,18 @@ fn parse_vhost_file(
         ));
     }
 
+    let mut raw = Vec::new();
+    file.take(MAX_VHOST_FILE_BYTES.saturating_add(1))
+        .read_to_end(&mut raw)
+        .map_err(|e| format!("failed to read config file: {e}"))?;
+    if raw.len() as u64 > MAX_VHOST_FILE_BYTES {
+        return Err(format!(
+            "config file exceeds {} bytes limit during read",
+            MAX_VHOST_FILE_BYTES
+        ));
+    }
     let content =
-        fs::read_to_string(file_path).map_err(|e| format!("failed to read config file: {e}"))?;
+        String::from_utf8(raw).map_err(|e| format!("config file is not valid UTF-8: {e}"))?;
 
     let config_path_str = file_path.display().to_string();
     match server_kind {

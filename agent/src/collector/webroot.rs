@@ -2,19 +2,22 @@
 //! Hub triage can derive deterministic `quarantine_file` precondition digests from observed state.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
+
+use sha2::{Digest, Sha256};
 
 use crate::contracts::{
     CollectorSource, CollectorWarning, DeltaChangeKind, DomainInventoryItem, WebrootDeltaItem,
 };
-use crate::crypto::sha256_hex;
 use crate::diagnostics::path_guard;
 
 const MAX_FILES_PER_SCAN: usize = 50_000;
 const MAX_DEPTH: usize = 32;
 const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
+const STREAM_CHUNK_BYTES: usize = 64 * 1024;
 const MAX_DELTAS: usize = 5_000;
 const BASELINE_REL_PATH: &str = "var/lib/honjo-agent/webroot-baseline.json";
 
@@ -50,6 +53,53 @@ pub fn collect_webroot_deltas(
         });
     }
     deltas
+}
+
+fn open_no_follow_dir(path: &Path) -> std::io::Result<File> {
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY);
+    }
+    opts.open(path)
+}
+
+fn open_no_follow_file(path: &Path) -> std::io::Result<File> {
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    opts.open(path)
+}
+
+fn stream_sha256_bounded(file: File, max_bytes: u64) -> Result<(String, u64), ()> {
+    let mut reader = file.take(max_bytes.saturating_add(1));
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; STREAM_CHUNK_BYTES];
+    let mut total: u64 = 0;
+    loop {
+        let n = reader.read(&mut buf).map_err(|_| ())?;
+        if n == 0 {
+            break;
+        }
+        total = total.saturating_add(n as u64);
+        if total > max_bytes {
+            return Err(());
+        }
+        hasher.update(&buf[..n]);
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    Ok((hex, total))
 }
 
 fn scan_tree(
@@ -92,6 +142,16 @@ fn scan_tree(
             {
                 break;
             }
+            let Ok(dir_file) = open_no_follow_dir(&dir) else {
+                continue;
+            };
+            let Ok(dir_meta) = dir_file.metadata() else {
+                continue;
+            };
+            if !dir_meta.is_dir() {
+                continue;
+            }
+            drop(dir_file);
             let Ok(entries) = fs::read_dir(&dir) else {
                 continue;
             };
@@ -120,10 +180,18 @@ fn scan_tree(
                 if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
                     continue;
                 }
-                let Ok(bytes) = fs::read(&entry_path) else {
+                let Ok(file) = open_no_follow_file(&entry_path) else {
                     continue;
                 };
-                let sha = sha256_hex(&bytes);
+                let Ok(fmeta) = file.metadata() else {
+                    continue;
+                };
+                if !fmeta.is_file() || fmeta.len() > MAX_FILE_BYTES {
+                    continue;
+                }
+                let Ok((sha, size_bytes)) = stream_sha256_bounded(file, MAX_FILE_BYTES) else {
+                    continue;
+                };
                 let rel = entry_path
                     .strip_prefix(&canonical_docroot)
                     .unwrap_or(&entry_path)
@@ -147,13 +215,13 @@ fn scan_tree(
                 };
                 if let Some(change_type) = change {
                     let modified_at =
-                        os_info_format(meta.modified().unwrap_or(SystemTime::UNIX_EPOCH));
+                        os_info_format(fmeta.modified().unwrap_or(SystemTime::UNIX_EPOCH));
                     deltas.push(WebrootDeltaItem {
                         domain: domain.domain.clone(),
                         path: logical,
                         change_type,
                         sha256: sha,
-                        size_bytes: meta.len(),
+                        size_bytes,
                         modified_at,
                     });
                 }
@@ -229,6 +297,7 @@ fn save_baseline(path: &Path, map: &BTreeMap<String, String>) -> Result<(), Stri
 mod tests {
     use super::*;
     use crate::contracts::{DomainInventoryItem, WebServerKind};
+    use crate::crypto::sha256_hex;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_root(tag: &str) -> PathBuf {
@@ -337,6 +406,34 @@ mod tests {
                 .any(|w| w.reason.contains("corrupt")
                     && w.collector == CollectorSource::WebrootDeltas)
         );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn skips_files_exceeding_max_file_bytes_during_streaming_hash() {
+        let root = temp_root("oversized");
+        let docroot = root.join("var/www/tenant-a/public_html");
+        fs::create_dir_all(&docroot).expect("docroot");
+        let small_file = docroot.join("small.txt");
+        let big_file = docroot.join("big.bin");
+        fs::write(&small_file, b"ok").expect("small");
+        fs::write(&big_file, vec![b'a'; (MAX_FILE_BYTES + 1) as usize]).expect("big");
+
+        let domains = vec![domain(
+            "tenant-a.example.com",
+            "/var/www/tenant-a/public_html",
+        )];
+        let mut warnings = Vec::new();
+        let _ = collect_webroot_deltas(&root, &domains, &mut warnings);
+
+        fs::write(&small_file, b"changed").expect("modify small");
+        let deltas = collect_webroot_deltas(&root, &domains, &mut warnings);
+        assert_eq!(deltas.len(), 1);
+        assert!(deltas[0].path.ends_with("small.txt"));
+
+        let f = open_no_follow_file(&big_file).expect("open big");
+        assert!(stream_sha256_bounded(f, MAX_FILE_BYTES).is_err());
 
         let _ = fs::remove_dir_all(&root);
     }
