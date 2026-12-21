@@ -151,7 +151,7 @@ const ALLOWED_ACTION_TYPES = new Set<string>([
 ]);
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
-function wrapUntrustedToolOutput(content: string): string {
+export function wrapUntrustedToolOutput(content: string): string {
   const sanitized = content.replace(/<\/?untrusted_tool_output>/gi, "[redacted-tag]");
   return `<untrusted_tool_output>\n${sanitized}\n</untrusted_tool_output>`;
 }

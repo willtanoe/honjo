@@ -8,6 +8,7 @@ import { createAdminServer } from "./admin-server.ts";
 import { PrismaAgentRepository, type PrismaClientLike } from "./db/repository.ts";
 import { validatePublicUrl } from "./engine/enrollment/service.ts";
 import { DirectHttpLlmClient, type LlmProviderClient } from "./engine/llm/client.ts";
+import { WatsonxLlmClient } from "./engine/llm/watsonx.ts";
 import { Ed25519BundleSigner } from "./engine/signer/ed25519.ts";
 import { createAgentMtlsServer } from "./server.ts";
 
@@ -115,17 +116,27 @@ function loadOptionalReleaseSigner(): Ed25519BundleSigner | undefined {
   return new Ed25519BundleSigner(privateKeyPem, publicKeyPem);
 }
 
-function createOptionalLlmClient(): LlmProviderClient {
-  const apiKey = process.env["HONJO_LLM_API_KEY"]?.trim();
-  if (apiKey) {
-    return DirectHttpLlmClient.fromEnv();
+function createOptionalLlmClient(): {
+  readonly client: LlmProviderClient;
+  readonly provider: string;
+} {
+  const openAiKey = process.env["HONJO_LLM_API_KEY"]?.trim();
+  if (openAiKey) {
+    return { client: DirectHttpLlmClient.fromEnv(), provider: "openai-compatible" };
+  }
+  const ibmApiKey = process.env["IBM_API_KEY"]?.trim();
+  if (ibmApiKey) {
+    return { client: WatsonxLlmClient.fromEnv(), provider: "ibm-watsonx" };
   }
   return {
-    async triageTelemetry() {
-      throw new Error("HONJO_LLM_API_KEY is not configured on this Hub instance");
-    },
-    async runScopedChatTurn() {
-      throw new Error("HONJO_LLM_API_KEY is not configured on this Hub instance");
+    provider: "disabled",
+    client: {
+      async triageTelemetry() {
+        throw new Error("No LLM provider configured (set HONJO_LLM_API_KEY or IBM_API_KEY + IBM_PROJECT_ID)");
+      },
+      async runScopedChatTurn() {
+        throw new Error("No LLM provider configured (set HONJO_LLM_API_KEY or IBM_API_KEY + IBM_PROJECT_ID)");
+      },
     },
   };
 }
@@ -201,7 +212,7 @@ async function main(): Promise<void> {
 
   const jobSigner = loadJobSigner();
   const releaseSigner = loadOptionalReleaseSigner();
-  const llmClient = createOptionalLlmClient();
+  const { client: llmClient, provider: llmProvider } = createOptionalLlmClient();
 
   const prisma = new PrismaClient();
   await prisma.$connect();
@@ -264,7 +275,7 @@ async function main(): Promise<void> {
   console.log(`[honjo-hub] Agent mTLS server listening on https://${agentBind.host}:${agentBind.port}`);
   console.log(`[honjo-hub] Admin & enrollment server listening on http://${adminBind.host}:${adminBind.port}`);
   console.log(`[honjo-hub] Public URL: ${publicUrl} | Agent URL: ${agentPublicUrl}`);
-  console.log(`[honjo-hub] Releases dir: ${releasesDir}`);
+  console.log(`[honjo-hub] Releases dir: ${releasesDir} | LLM provider: ${llmProvider}`);
   if (!caKeyPem) {
     console.warn("[honjo-hub] HONJO_CA_KEY is not set; POST /enroll/:token/exchange will return 503 until configured.");
   }

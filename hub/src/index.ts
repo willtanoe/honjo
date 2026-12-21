@@ -162,6 +162,14 @@ export {
   type ScopedChatTurnInput,
 } from "./engine/llm/client.ts";
 export {
+  DEFAULT_IBM_API_VERSION,
+  DEFAULT_IBM_BASE_URL,
+  DEFAULT_IBM_IAM_URL,
+  DEFAULT_IBM_MODEL_ID,
+  WatsonxLlmClient,
+  type WatsonxLlmClientConfig,
+} from "./engine/llm/watsonx.ts";
+export {
   executeScopedChatTurn,
   MAX_DIAGNOSTIC_CALLS_PER_TURN,
   startGeneralChatSession,
