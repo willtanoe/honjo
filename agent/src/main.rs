@@ -185,7 +185,13 @@ async fn send_heartbeat_and_maybe_update(
     client: &MtlsHubClient,
     hb: &HealthHeartbeatPayload,
 ) -> Result<bool, String> {
-    let Some(manifest) = client.send_health_heartbeat(hb).await? else {
+    let response = client.send_health_heartbeat(hb).await?;
+    let Some(manifest) = response.self_update else {
+        if response.has_pending_jobs {
+            if let Err(err) = poll_and_process_job(config, client).await {
+                eprintln!("[honjo-agent] fast job poll error: {err}");
+            }
+        }
         return Ok(false);
     };
     let artifact = client.download_update(&manifest).await?;

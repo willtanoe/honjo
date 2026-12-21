@@ -164,6 +164,7 @@ fn discover_lsws_from_httpd_config(
     let mut active_vh: Option<String> = None;
     let mut in_listener = false;
     let mut depth: usize = 0;
+    let global_php_runtime = extract_lsws_php_runtime(&content);
 
     for raw_line in content.lines() {
         let line = strip_hash_comment(raw_line).trim();
@@ -285,11 +286,16 @@ fn discover_lsws_from_httpd_config(
                 }
             }
         }
-        let php_runtime = extract_lsws_php_runtime(&vhconf_text);
-
         let resolved_docroot = docroot
             .map(|d| expand_lsws_vars(&d, &vh_root, &vh_name))
             .unwrap_or_else(|| format!("{vh_root}/public_html"));
+        let php_runtime = resolve_site_php_priority(
+            root,
+            &resolved_docroot,
+            &vhconf_text,
+            global_php_runtime.as_deref(),
+        )
+        .map(|(ver, _source)| ver);
         for domain in domains {
             let (is_live, live_reason) =
                 evaluate_site_live_status(root, &resolved_docroot, &domain, cert_file.as_deref());
@@ -328,6 +334,44 @@ fn extract_lsphp_tag(text: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// Extracts `lsphpXX` override from `<docroot>/.htaccess` (`AddHandler` / `SetHandler`).
+pub fn extract_htaccess_php_runtime(htaccess_text: &str) -> Option<String> {
+    for raw_line in htaccess_text.lines() {
+        let line = strip_hash_comment(raw_line).trim();
+        let lower = line.to_ascii_lowercase();
+        if (lower.starts_with("addhandler") || lower.starts_with("sethandler"))
+            && lower.contains("x-httpd-lsphp")
+        {
+            if let Some(tag) = extract_lsphp_tag(&lower) {
+                return Some(tag);
+            }
+        }
+    }
+    None
+}
+
+/// Resolves active PHP runtime following LiteSpeed/CyberPanel priority:
+/// 1. `<docroot>/.htaccess` override (`"htaccess"`)
+/// 2. `vhconf.conf` scripthandler/extprocessor (`"vhost"`)
+/// 3. Global `httpd_config.conf` scripthandler fallback (`"server_default"`)
+pub fn resolve_site_php_priority(
+    root: &Path,
+    docroot: &str,
+    vhconf_text: &str,
+    httpd_global_php: Option<&str>,
+) -> Option<(String, &'static str)> {
+    let htaccess_path = root.join(docroot.trim_start_matches('/')).join(".htaccess");
+    if let Ok(ht_text) = fs::read_to_string(htaccess_path) {
+        if let Some(tag) = extract_htaccess_php_runtime(&ht_text) {
+            return Some((tag, "htaccess"));
+        }
+    }
+    if let Some(tag) = extract_lsws_php_runtime(vhconf_text) {
+        return Some((tag, "vhost"));
+    }
+    httpd_global_php.map(|tag| (tag.to_string(), "server_default"))
 }
 
 pub fn extract_lsws_php_runtime(vhconf_text: &str) -> Option<String> {
@@ -1202,5 +1246,55 @@ scripthandler {
         assert_eq!(domains[0].docroot, "/home/site-a.example.test/public_html");
         assert_eq!(domains[0].php_runtime.as_deref(), Some("lsphp82"));
         assert_eq!(domains[0].is_live, Some(true));
+    }
+
+    #[test]
+    fn resolves_php_priority_htaccess_then_vhost_then_global() {
+        let root = std::env::temp_dir().join(format!(
+            "honjo-php-prio-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let docroot = root.join("home/site-b.example.test/public_html");
+        fs::create_dir_all(&docroot).expect("docroot");
+
+        // 3) Global fallback when neither .htaccess nor vhconf specifies PHP.
+        let global_res = resolve_site_php_priority(
+            &root,
+            "/home/site-b.example.test/public_html",
+            "",
+            Some("lsphp81"),
+        );
+        assert_eq!(
+            global_res,
+            Some((String::from("lsphp81"), "server_default"))
+        );
+
+        // 2) vhost scripthandler/extprocessor overrides global.
+        let vhconf = "extprocessor php82 {\n path /usr/local/lsws/lsphp82/bin/lsphp\n}\nscripthandler {\n add lsapi:php82 php\n}\n";
+        let vh_res = resolve_site_php_priority(
+            &root,
+            "/home/site-b.example.test/public_html",
+            vhconf,
+            Some("lsphp81"),
+        );
+        assert_eq!(vh_res, Some((String::from("lsphp82"), "vhost")));
+
+        // 1) .htaccess AddHandler overrides both vhost and global.
+        fs::write(
+            docroot.join(".htaccess"),
+            "AddHandler application/x-httpd-lsphp84 .php\n",
+        )
+        .expect("htaccess");
+        let ht_res = resolve_site_php_priority(
+            &root,
+            "/home/site-b.example.test/public_html",
+            vhconf,
+            Some("lsphp81"),
+        );
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(ht_res, Some((String::from("lsphp84"), "htaccess")));
     }
 }

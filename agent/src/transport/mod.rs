@@ -14,9 +14,11 @@ use crate::contracts::{
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
-struct HeartbeatResponse {
+pub struct HeartbeatResponse {
     #[serde(default)]
-    self_update: Option<SelfUpdateManifest>,
+    pub self_update: Option<SelfUpdateManifest>,
+    #[serde(default)]
+    pub has_pending_jobs: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,7 +97,7 @@ impl MtlsHubClient {
     pub async fn send_health_heartbeat(
         &self,
         payload: &HealthHeartbeatPayload,
-    ) -> Result<Option<SelfUpdateManifest>, String> {
+    ) -> Result<HeartbeatResponse, String> {
         let url = self.endpoint_url(AgentEndpoint::Heartbeat);
         let resp = self
             .http
@@ -115,7 +117,7 @@ impl MtlsHubClient {
             .json()
             .await
             .map_err(|e| format!("invalid health heartbeat response JSON: {e}"))?;
-        Ok(parsed.self_update)
+        Ok(parsed)
     }
 
     pub async fn send_heartbeat(

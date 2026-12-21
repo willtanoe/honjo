@@ -582,9 +582,22 @@ fn run_inspect_site_config(
 
     match vhconf_text {
         Ok(content) => {
-            let php_rt = crate::collector::vhost::extract_lsws_php_runtime(&content)
-                .unwrap_or_else(|| String::from("unspecified"));
+            let httpd_global = read_bounded_text_under_root(
+                fs_root,
+                Path::new("usr/local/lsws/conf/httpd_config.conf"),
+                256 * 1024,
+            )
+            .ok()
+            .and_then(|raw| crate::collector::vhost::extract_lsws_php_runtime(&raw));
+            let (php_rt, php_src) = crate::collector::vhost::resolve_site_php_priority(
+                fs_root,
+                &task.scoped_docroot,
+                &content,
+                httpd_global.as_deref(),
+            )
+            .unwrap_or_else(|| (String::from("unspecified"), "none"));
             sections.push(format!("php_runtime: {php_rt}"));
+            sections.push(format!("php_source: {php_src}"));
             let mut important = Vec::new();
             for line in content.lines() {
                 let t = line.trim();
