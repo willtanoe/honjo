@@ -518,8 +518,8 @@ describe("Phase 2: Deterministic Filter, PolicyEngine, Scoped Chat, ACC Signing 
       async runScopedChatTurn(): Promise<ScopedChatLlmOutput> {
         if (chatMode === "over_budget") {
           return {
-            reply: "Attempting 9 tool calls",
-            diagnostic_calls: Array.from({ length: 9 }, () => ({
+            reply: "Attempting 21 tool calls",
+            diagnostic_calls: Array.from({ length: 21 }, () => ({
               tool: "list_recent_modified" as const,
               args: {
                 docroot: "/var/www/tenant-a/public_html",

@@ -24,7 +24,19 @@ import {
 import { generateLaptriXlsx } from "../reports/service.ts";
 import type { LlmProviderClient } from "./client.ts";
 
-export const MAX_DIAGNOSTIC_CALLS_PER_TURN = 8;
+export const MAX_DIAGNOSTIC_CALLS_PER_TURN = 20;
+
+export function resolveChatMaxToolCalls(): number {
+  const raw = process.env["HONJO_CHAT_MAX_TOOL_CALLS"]?.trim();
+  if (!raw) {
+    return MAX_DIAGNOSTIC_CALLS_PER_TURN;
+  }
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isInteger(parsed)) {
+    return MAX_DIAGNOSTIC_CALLS_PER_TURN;
+  }
+  return Math.max(1, Math.min(40, parsed));
+}
 const DIAGNOSTIC_TASK_TTL_SECONDS = 300;
 const EXPLICIT_REPORT_REQUEST_RE = /\b(laptri|laporan|triwulan|quarter|xlsx|excel|report)\b/i;
 
@@ -268,7 +280,8 @@ export async function executeScopedChatTurn(
     userMessage: trimmedMsg,
   });
 
-  if (llmOut.diagnostic_calls.length > MAX_DIAGNOSTIC_CALLS_PER_TURN) {
+  const maxToolCalls = resolveChatMaxToolCalls();
+  if (llmOut.diagnostic_calls.length > maxToolCalls) {
     await repository.appendAuditLog(
       {
         actorType: "system",
@@ -278,13 +291,13 @@ export async function executeScopedChatTurn(
         metadataJson: {
           session_id: session.id,
           requested_calls: llmOut.diagnostic_calls.length,
-          max_allowed: MAX_DIAGNOSTIC_CALLS_PER_TURN,
+          max_allowed: maxToolCalls,
         },
       },
       now,
     );
     throw new Error(
-      `Diagnostic tool call limit exceeded (${llmOut.diagnostic_calls.length} > ${MAX_DIAGNOSTIC_CALLS_PER_TURN} max per turn)`,
+      `Diagnostic tool call limit exceeded (${llmOut.diagnostic_calls.length} > ${maxToolCalls} max per turn)`,
     );
   }
 

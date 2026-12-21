@@ -112,31 +112,55 @@ describe("Persistent Chat History & Sessions API", () => {
       const firstBody = (await firstRes.json()) as {
         session_id: string;
         reply: string;
-        session: { id: string; title: string; node_id: string; focus_domain: string; messages: unknown[] };
+        max_tool_calls: number;
+        session: {
+          id: string;
+          title: string;
+          node_id: string;
+          focus_domain: string;
+          max_tool_calls: number;
+          messages: unknown[];
+        };
       };
       assert.ok(firstBody.session_id);
+      assert.equal(firstBody.max_tool_calls, 20);
+      assert.equal(firstBody.session.max_tool_calls, 20);
       assert.equal(firstBody.session.id, firstBody.session_id);
       assert.equal(firstBody.session.node_id, "webhost-chikara");
       assert.equal(firstBody.session.focus_domain, "site-a.example.test");
       assert.equal(firstBody.session.title, "cek versi php dan status situs ini");
       assert.equal(firstBody.session.messages.length, 2);
 
-      // 2) Second turn reuses session_id and receives history.
-      const secondRes = await fetch(`${baseUrl}/api/admin/chat`, {
-        method: "POST",
-        headers: authHeaders,
-        body: JSON.stringify({
-          session_id: firstBody.session_id,
-          message: "ada error log terbaru?",
-        }),
-      });
-      assert.equal(secondRes.status, 200);
-      const secondBody = (await secondRes.json()) as {
+      // 2) Second turn reuses session_id and receives history with fresh per-turn budget.
+      const prevBudgetEnv = process.env.HONJO_CHAT_MAX_TOOL_CALLS;
+      process.env.HONJO_CHAT_MAX_TOOL_CALLS = "12";
+      let secondBody: {
         reply: string;
-        session: { messages: unknown[] };
+        max_tool_calls: number;
+        session: { max_tool_calls: number; messages: unknown[] };
       };
-      assert.match(secondBody.reply, /history=2/);
-      assert.equal(secondBody.session.messages.length, 4);
+      try {
+        const secondRes = await fetch(`${baseUrl}/api/admin/chat`, {
+          method: "POST",
+          headers: authHeaders,
+          body: JSON.stringify({
+            session_id: firstBody.session_id,
+            message: "ada error log terbaru?",
+          }),
+        });
+        assert.equal(secondRes.status, 200);
+        secondBody = (await secondRes.json()) as typeof secondBody;
+        assert.match(secondBody.reply, /history=2/);
+        assert.equal(secondBody.max_tool_calls, 12);
+        assert.equal(secondBody.session.max_tool_calls, 12);
+        assert.equal(secondBody.session.messages.length, 4);
+      } finally {
+        if (prevBudgetEnv === undefined) {
+          delete process.env.HONJO_CHAT_MAX_TOOL_CALLS;
+        } else {
+          process.env.HONJO_CHAT_MAX_TOOL_CALLS = prevBudgetEnv;
+        }
+      }
 
       // 3) GET /api/admin/chat/sessions returns the persisted session.
       const listRes = await fetch(`${baseUrl}/api/admin/chat/sessions`, {
@@ -157,8 +181,9 @@ describe("Persistent Chat History & Sessions API", () => {
       });
       assert.equal(detailRes.status, 200);
       const detailBody = (await detailRes.json()) as {
-        session: { messages: { role: string; content: string }[] };
+        session: { max_tool_calls: number; messages: { role: string; content: string }[] };
       };
+      assert.equal(detailBody.session.max_tool_calls, 20);
       assert.equal(detailBody.session.messages.length, 4);
       assert.equal(detailBody.session.messages[0]!.role, "user");
       assert.equal(detailBody.session.messages[1]!.role, "assistant");

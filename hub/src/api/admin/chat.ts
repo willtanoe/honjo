@@ -8,7 +8,7 @@ import type { ChatSessionRecord, HubRepository } from "../../db/repository.ts";
 import type { LlmProviderClient } from "../../engine/llm/client.ts";
 import {
   executeScopedChatTurn,
-  MAX_DIAGNOSTIC_CALLS_PER_TURN,
+  resolveChatMaxToolCalls,
   startGeneralChatSession,
   startScopedChatSession,
   startWebhostChatSession,
@@ -83,7 +83,8 @@ async function serializeChatSession(
     site_count: context.siteCount,
     php_runtimes: [...context.phpRuntimes],
     message_count: session.messages.length,
-    max_calls_per_turn: MAX_DIAGNOSTIC_CALLS_PER_TURN,
+    max_calls_per_turn: resolveChatMaxToolCalls(),
+    max_tool_calls: resolveChatMaxToolCalls(),
     created_by: session.createdBy,
     created_at: session.createdAt.toISOString(),
     updated_at: updatedAt.toISOString(),
@@ -381,6 +382,7 @@ export async function handlePostChatMessage(
       statusCode: 200,
       body: {
         session: await serializeChatSession(repository, turn.session),
+        max_tool_calls: resolveChatMaxToolCalls(),
         reply: turn.reply,
         queued_diagnostics: turn.queuedDiagnostics,
         rejected_diagnostics: turn.rejectedDiagnostics,
