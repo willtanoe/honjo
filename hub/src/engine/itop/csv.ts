@@ -1,7 +1,7 @@
 // RFC 4180 CSV serialization with anti-formula-injection hardening.
 // Every cell that a spreadsheet would evaluate as a formula is prefixed with a single quote.
 
-const FORMULA_PREFIXES = new Set(["=", "+", "-", "@", "\t", "\r"]);
+const FORMULA_PREFIXES = new Set(["=", "+", "-", "@", "\t", "\r", "\n"]);
 
 export function guardCsvCell(value: string): string {
   if (value.length > 0 && FORMULA_PREFIXES.has(value[0] as string)) {

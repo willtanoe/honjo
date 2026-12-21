@@ -113,7 +113,7 @@ describe("Phase 8: standalone admin session auth", () => {
     const server = buildServer({ adminPassword: ADMIN_PASSWORD });
 
     const login = await callAdmin(server, "POST", "/api/admin/auth/login", {
-      headers: { "x-forwarded-proto": "https" },
+      headers: { "x-forwarded-proto": "https", origin: "https://localhost" },
       body: { username: ADMIN_USER, password: ADMIN_PASSWORD },
     });
     assert.equal(login.statusCode, 200);
@@ -206,6 +206,7 @@ describe("Phase 8: standalone admin session auth", () => {
     const server = buildServer({ adminPassword: ADMIN_PASSWORD });
 
     const bad = await callAdmin(server, "POST", "/api/admin/auth/login", {
+      headers: { origin: "http://localhost" },
       body: { username: ADMIN_USER, password: "wrong-password" },
     });
     assert.equal(bad.statusCode, 401);
@@ -213,12 +214,14 @@ describe("Phase 8: standalone admin session auth", () => {
 
     for (let attempt = 0; attempt < 9; attempt += 1) {
       const failed = await callAdmin(server, "POST", "/api/admin/auth/login", {
+        headers: { origin: "http://localhost" },
         body: { username: ADMIN_USER, password: "wrong-password" },
       });
       assert.equal(failed.statusCode, 401, `attempt ${attempt + 2} should be rejected as bad credentials`);
     }
 
     const limited = await callAdmin(server, "POST", "/api/admin/auth/login", {
+      headers: { origin: "http://localhost" },
       body: { username: ADMIN_USER, password: ADMIN_PASSWORD },
     });
     assert.equal(limited.statusCode, 429);
@@ -237,6 +240,7 @@ describe("Phase 8: standalone admin session auth", () => {
     assert.equal(bearer.statusCode, 200);
 
     const login = await callAdmin(server, "POST", "/api/admin/auth/login", {
+      headers: { origin: "http://localhost" },
       body: { username: ADMIN_USER, password: ADMIN_TOKEN },
     });
     assert.equal(login.statusCode, 200);

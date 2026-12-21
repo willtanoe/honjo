@@ -353,6 +353,23 @@ export function createAdminServer(config: AdminServerConfig): HttpServer {
       const csrfValid = validateCsrfRequest(req);
 
       if (pathname === "/api/admin/auth/login" && req.method === "POST") {
+        const contentType = String(req.headers["content-type"] ?? "").toLowerCase();
+        if (!contentType.startsWith("application/json")) {
+          req.resume();
+          writeJson(res, 415, {
+            error: "unsupported_media_type",
+            message: "Content-Type must be application/json.",
+          });
+          return;
+        }
+        if (!csrfValid) {
+          req.resume();
+          writeJson(res, 403, {
+            error: "csrf_validation_failed",
+            message: "Missing or invalid Origin/Referer header.",
+          });
+          return;
+        }
         const parsedBody = await readBoundedJsonBody(req, MAX_ADMIN_BODY_BYTES);
         const response = await handleAdminLogin(
           parsedBody,

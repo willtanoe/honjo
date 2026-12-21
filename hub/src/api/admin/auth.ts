@@ -40,6 +40,15 @@ export async function handleAdminLogin(
   config: AdminAuthConfig,
   now: Date = new Date(),
 ): Promise<AdminHttpResponse> {
+  if (!context.csrfValid) {
+    return {
+      statusCode: 403,
+      body: {
+        error: "csrf_validation_failed",
+        message: "Missing or invalid Origin/Referer header.",
+      },
+    };
+  }
   const nowMs = now.getTime();
   if (config.loginLimiter.isLimited(context.ip, nowMs)) {
     return {

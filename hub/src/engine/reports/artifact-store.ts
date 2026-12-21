@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -24,8 +24,16 @@ export async function storeReportFile(filename: string, bytes: Buffer): Promise<
 export async function readReportFile(storagePath: string): Promise<Buffer> {
   const root = reportsStorageRoot();
   const resolved = resolve(storagePath);
-  if (!resolved.startsWith(`${root}/`) && resolved !== root) {
+  if (!resolved.startsWith(`${root}/`)) {
     throw new Error("Report artifact path is outside the configured storage root");
   }
-  return readFile(resolved);
+  const entryStat = await lstat(resolved);
+  if (entryStat.isSymbolicLink() || !entryStat.isFile()) {
+    throw new Error("Report artifact path must be a regular file (symlinks rejected)");
+  }
+  const [realRoot, realTarget] = await Promise.all([realpath(root), realpath(resolved)]);
+  if (!realTarget.startsWith(`${realRoot}/`)) {
+    throw new Error("Report artifact realpath escapes the configured storage root");
+  }
+  return readFile(realTarget);
 }

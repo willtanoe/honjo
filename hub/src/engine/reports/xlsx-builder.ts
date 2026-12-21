@@ -18,10 +18,21 @@ export const LAPTRI_SHEET_NAMES = [
 
 type CellValue = string | number | boolean | null | undefined;
 
-const FORMULA_PREFIXES = ["=", "+", "-", "@"];
+const FORMULA_PREFIXES = ["=", "+", "-", "@", "\t", "\r", "\n"];
+const TRIMMED_FORMULA_PREFIXES = ["=", "+", "-", "@"];
 
 export function sanitizeExcelText(value: string): string {
-  if (value.length > 0 && FORMULA_PREFIXES.some((prefix) => value.startsWith(prefix))) {
+  if (value.length === 0) {
+    return value;
+  }
+  if (FORMULA_PREFIXES.some((prefix) => value.startsWith(prefix))) {
+    return `'${value}`;
+  }
+  const trimmedStart = value.trimStart();
+  if (
+    trimmedStart.length > 0 &&
+    TRIMMED_FORMULA_PREFIXES.some((prefix) => trimmedStart.startsWith(prefix))
+  ) {
     return `'${value}`;
   }
   return value;
