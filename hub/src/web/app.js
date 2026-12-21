@@ -1250,20 +1250,135 @@
     container.appendChild(card);
   }
 
+  function parseToolResultEntry(msg) {
+    const raw = typeof msg.content === "string" ? msg.content : String(msg.content ?? "");
+    let parsed = null;
+    try {
+      const candidate = JSON.parse(raw);
+      if (candidate && typeof candidate === "object" && !Array.isArray(candidate)) {
+        parsed = candidate;
+      }
+    } catch {
+      parsed = null;
+    }
+
+    const toolName =
+      msg.tool_name ||
+      msg.tool ||
+      (parsed && (parsed.tool || parsed.tool_name || parsed.action)) ||
+      "diagnostic";
+
+    let status = "ok";
+    if (typeof msg.status === "string" && msg.status.trim()) {
+      status = msg.status.trim().toLowerCase();
+    } else if (parsed && typeof parsed.status === "string" && parsed.status.trim()) {
+      status = parsed.status.trim().toLowerCase();
+    } else if (parsed && (parsed.ok === false || parsed.error)) {
+      status = "failed";
+    }
+
+    let outputText = raw;
+    if (parsed) {
+      if (typeof parsed.output === "string") {
+        outputText = parsed.output;
+      } else if (typeof parsed.error === "string") {
+        outputText = parsed.error;
+      } else if (parsed.result !== undefined) {
+        outputText =
+          typeof parsed.result === "string"
+            ? parsed.result
+            : JSON.stringify(parsed.result, null, 2);
+      } else {
+        outputText = JSON.stringify(parsed, null, 2);
+      }
+    }
+
+    return {
+      tool: String(toolName),
+      status,
+      output: outputText || "(no output)",
+    };
+  }
+
+  function appendDiagnosticTraceDisclosure(card, toolMessages) {
+    if (!Array.isArray(toolMessages) || toolMessages.length === 0) {
+      return;
+    }
+    const entries = toolMessages.map(parseToolResultEntry);
+    const uniqueNames = [];
+    for (const entry of entries) {
+      if (entry.tool && entry.tool !== "diagnostic" && !uniqueNames.includes(entry.tool)) {
+        uniqueNames.push(entry.tool);
+      }
+    }
+    const noun = entries.length === 1 ? "diagnostic" : "diagnostics";
+    const nameSuffix = uniqueNames.length > 0 ? ` (${uniqueNames.join(", ")})` : "";
+
+    const details = document.createElement("details");
+    details.className = "chat-trace-disclosure";
+    const summary = document.createElement("summary");
+    summary.textContent = `Checked ${entries.length} ${noun}${nameSuffix}`;
+    details.appendChild(summary);
+
+    const list = document.createElement("div");
+    list.className = "chat-trace-list";
+    for (const entry of entries) {
+      const item = document.createElement("div");
+      item.className = "chat-trace-item";
+
+      const head = document.createElement("div");
+      head.className = "chat-trace-head";
+      const name = document.createElement("span");
+      name.textContent = entry.tool;
+      const status = document.createElement("span");
+      const isFailed = entry.status === "failed" || entry.status === "error";
+      status.className = `chat-trace-status${isFailed ? " is-failed" : ""}`;
+      status.textContent = entry.status;
+      head.append(name, status);
+
+      const pre = document.createElement("pre");
+      pre.className = "chat-trace-output";
+      pre.textContent = entry.output;
+
+      item.append(head, pre);
+      list.appendChild(item);
+    }
+    details.appendChild(list);
+    card.appendChild(details);
+  }
+
   function renderMessageCards(container, messages) {
+    const groups = [];
+    let pendingTools = [];
+
     for (const msg of messages) {
+      if (msg.role === "tool_result" || msg.role === "tool") {
+        const last = groups[groups.length - 1];
+        if (last && last.msg.role === "assistant") {
+          last.tools.push(msg);
+        } else {
+          pendingTools.push(msg);
+        }
+        continue;
+      }
+
+      const entry = { msg, tools: [] };
+      if (msg.role === "assistant" && pendingTools.length > 0) {
+        entry.tools.push(...pendingTools);
+        pendingTools = [];
+      }
+      groups.push(entry);
+    }
+
+    for (const group of groups) {
+      const { msg, tools } = group;
       const card = document.createElement("div");
-      const roleClass =
-        msg.role === "user"
-          ? "chat-msg-user"
-          : msg.role === "tool_result"
-            ? "chat-msg-tool"
-            : "chat-msg-assistant";
+      const roleClass = msg.role === "user" ? "chat-msg-user" : "chat-msg-assistant";
       card.className = `chat-msg ${roleClass}`;
 
       const role = document.createElement("div");
       role.className = "chat-msg-role";
-      role.textContent = msg.role === "tool_result" ? "TOOL RESULT" : msg.role.toUpperCase();
+      role.textContent = msg.role.toUpperCase();
       card.appendChild(role);
 
       const body = document.createElement("div");
@@ -1275,7 +1390,9 @@
       }
       card.appendChild(body);
 
-      if (Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) {
+      if (tools.length > 0) {
+        appendDiagnosticTraceDisclosure(card, tools);
+      } else if (Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) {
         for (const tc of msg.tool_calls) {
           const details = document.createElement("details");
           details.className = "tool-card";
@@ -1296,6 +1413,13 @@
       }
 
       container.appendChild(card);
+    }
+
+    if (pendingTools.length > 0) {
+      const orphan = document.createElement("div");
+      orphan.className = "chat-msg chat-msg-assistant";
+      appendDiagnosticTraceDisclosure(orphan, pendingTools);
+      container.appendChild(orphan);
     }
   }
 
@@ -1341,9 +1465,10 @@
     }
 
     const globalPhp = (s.php_runtimes || []).join(", ") || "none reported";
+    const maxCalls = Number(s.max_tool_calls || s.max_calls_per_turn || 20);
     banner.textContent = s.focus_domain
-      ? `Focus: ${s.focus_domain} on ${s.node_id} (${s.scoped_docroot}) | ${s.site_count} sites on webhost | global PHP: ${globalPhp} | ${state.lastTurnCallsCount}/${s.max_calls_per_turn} calls`
-      : `Webhost-wide: ${s.node_id} | ${s.site_count} sites | global PHP: ${globalPhp} | host-level read-only checks only | ${state.lastTurnCallsCount}/${s.max_calls_per_turn} calls`;
+      ? `Focus: ${s.focus_domain} on ${s.node_id} (${s.scoped_docroot}) | ${s.site_count} sites on webhost | global PHP: ${globalPhp} | ${state.lastTurnCallsCount}/${maxCalls} calls`
+      : `Webhost-wide: ${s.node_id} | ${s.site_count} sites | global PHP: ${globalPhp} | host-level read-only checks only | ${state.lastTurnCallsCount}/${maxCalls} calls`;
 
     const hasMessages = Array.isArray(s.messages) && s.messages.length > 0;
     if (!hasMessages && !state.pendingChatUserMessage && !state.chatSending) {
