@@ -124,6 +124,8 @@ function callMtlsAgentServer(
 
     const customAgent = new HttpAgent({ keepAlive: false });
     let settled = false;
+    let responseStatus: number | null = null;
+    const chunks: Buffer[] = [];
     let tlsSocket: ReturnType<typeof tlsConnect> | null = null;
     const cleanup = (): void => {
       tlsSocket?.destroy();
@@ -131,18 +133,54 @@ function callMtlsAgentServer(
       serverStream.destroy();
       customAgent.destroy();
     };
+    const finishSuccess = (): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      const text = Buffer.concat(chunks).toString("utf8");
+      let json: Record<string, unknown> = {};
+      try {
+        json = JSON.parse(text) as Record<string, unknown>;
+      } catch {
+        json = {};
+      }
+      resolvePromise({ statusCode: responseStatus ?? 0, text, json });
+      cleanup();
+    };
     const finishError = (err: Error): void => {
-      if (!settled) {
-        settled = true;
-        cleanup();
-        rejectPromise(err);
+      if (settled) {
+        return;
+      }
+      if (responseStatus !== null) {
+        finishSuccess();
+        return;
+      }
+      settled = true;
+      rejectPromise(err);
+      cleanup();
+    };
+    const settleOnClose = (source: string): void => {
+      if (settled) {
+        return;
+      }
+      if (responseStatus !== null) {
+        finishSuccess();
+      } else {
+        finishError(new Error(`mTLS ${source} closed before response`));
       }
     };
+
+    clientStream.once("error", finishError);
+    clientStream.once("close", () => settleOnClose("clientStream"));
+    serverStream.once("error", finishError);
+    serverStream.once("close", () => settleOnClose("serverStream"));
 
     customAgent.createConnection = () => {
       const sock = tlsConnect(tlsOpts);
       tlsSocket = sock;
       sock.once("error", finishError);
+      sock.once("close", () => settleOnClose("tlsSocket"));
       return sock;
     };
 
@@ -155,25 +193,15 @@ function callMtlsAgentServer(
     };
 
     const req = httpRequest(reqOpts, (res) => {
-      const chunks: Buffer[] = [];
+      responseStatus = res.statusCode ?? 0;
       res.on("data", (c: Buffer) => chunks.push(c));
-      res.on("end", () => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        const text = Buffer.concat(chunks).toString("utf8");
-        let json: Record<string, unknown> = {};
-        try {
-          json = JSON.parse(text) as Record<string, unknown>;
-        } catch {
-          json = {};
-        }
-        cleanup();
-        resolvePromise({ statusCode: res.statusCode ?? 0, text, json });
-      });
+      res.on("end", finishSuccess);
+      res.on("aborted", finishSuccess);
+      res.on("close", finishSuccess);
+      res.on("error", finishError);
     });
     req.on("error", finishError);
+    req.once("close", () => settleOnClose("request"));
     req.end(rawBody);
   });
 }

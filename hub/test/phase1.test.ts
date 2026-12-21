@@ -83,6 +83,8 @@ function sendMtlsJson(
     };
 
     let settled = false;
+    let responseStatus: number | null = null;
+    const chunks: Buffer[] = [];
     let tlsSocket: ReturnType<typeof tlsConnect> | null = null;
     const cleanup = (): void => {
       tlsSocket?.destroy();
@@ -90,60 +92,100 @@ function sendMtlsJson(
       serverStream.destroy();
       customAgent.destroy();
     };
+    const finishSuccess = (): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      const text = Buffer.concat(chunks).toString("utf8");
+      let parsed: Record<string, unknown> = {};
+      if (text.length > 0) {
+        try {
+          parsed = JSON.parse(text) as Record<string, unknown>;
+        } catch (err) {
+          cleanup();
+          rejectPromise(err instanceof Error ? err : new Error(String(err)));
+          return;
+        }
+      }
+      resolvePromise({
+        statusCode: responseStatus ?? 0,
+        json: parsed,
+      });
+      cleanup();
+    };
     const finishError = (err: Error): void => {
-      if (!settled) {
-        settled = true;
-        cleanup();
-        rejectPromise(err);
+      if (settled) {
+        return;
+      }
+      if (responseStatus !== null) {
+        finishSuccess();
+        return;
+      }
+      settled = true;
+      rejectPromise(err);
+      cleanup();
+    };
+    const settleOnClose = (source: string): void => {
+      if (settled) {
+        return;
+      }
+      if (responseStatus !== null) {
+        finishSuccess();
+      } else {
+        finishError(new Error(`mTLS ${source} closed before response`));
       }
     };
+
+    clientStream.once("error", finishError);
+    clientStream.once("close", () => settleOnClose("clientStream"));
+    serverStream.once("error", finishError);
+    serverStream.once("close", () => settleOnClose("serverStream"));
 
     customAgent.createConnection = () => {
       const sock = tlsConnect(tlsOpts);
       tlsSocket = sock;
       sock.once("error", finishError);
+      sock.once("close", () => settleOnClose("tlsSocket"));
       return sock;
     };
 
     const req = httpRequest(reqOpts, (res) => {
-      const chunks: Buffer[] = [];
+      responseStatus = res.statusCode ?? 0;
       res.on("data", (c: Buffer) => chunks.push(c));
-      res.on("end", () => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        const text = Buffer.concat(chunks).toString("utf8");
-        let parsed: Record<string, unknown> = {};
-        if (text.length > 0) {
-          parsed = JSON.parse(text) as Record<string, unknown>;
-        }
-        cleanup();
-        resolvePromise({
-          statusCode: res.statusCode ?? 0,
-          json: parsed,
-        });
-      });
+      res.on("end", finishSuccess);
+      res.on("aborted", finishSuccess);
+      res.on("close", finishSuccess);
+      res.on("error", finishError);
     });
 
     req.on("error", finishError);
+    req.once("close", () => settleOnClose("request"));
 
     if (chunked) {
       const step = 16 * 1024;
       let offset = 0;
       const writeNext = (): void => {
-        while (offset < bodyBuf.length && !req.destroyed) {
+        while (
+          offset < bodyBuf.length &&
+          !settled &&
+          responseStatus === null &&
+          !req.destroyed &&
+          !clientStream.destroyed
+        ) {
           const slice = bodyBuf.subarray(
             offset,
             Math.min(offset + step, bodyBuf.length),
           );
           offset += step;
           if (!req.write(slice)) {
-            req.once("drain", writeNext);
+            if (!settled && responseStatus === null && !req.destroyed && !clientStream.destroyed) {
+              req.once("drain", writeNext);
+            }
             return;
           }
         }
-        if (!req.destroyed) {
+        if (!settled && responseStatus === null && !req.destroyed && !clientStream.destroyed) {
           req.end();
         }
       };
