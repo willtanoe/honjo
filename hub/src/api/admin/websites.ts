@@ -1,5 +1,5 @@
 import { lookup as dnsLookupDefault } from "node:dns/promises";
-import { canAccessDomain } from "../../auth/rbac.ts";
+import { canAccessDomain, getEffectiveScope } from "../../auth/rbac.ts";
 import type { HubRepository } from "../../db/repository.ts";
 import type { VerifiedAdminIdentity } from "../../security/admin-auth.ts";
 import type { AdminHttpResponse } from "./acc.ts";
@@ -302,13 +302,18 @@ export async function handleListWebsites(
   const webhostCounts = new Map<string, number>();
   const phpSet = new Set<string>();
 
+  const effectiveScope = identity ? getEffectiveScope(identity) : null;
+  const restrictByScope = Boolean(
+    effectiveScope && effectiveScope.role === "viewer" && !effectiveScope.allAccess,
+  );
+
   for (const asset of assets) {
     const nodeId = asset.node.id;
     const agentVersion = asset.node.agentVersion || null;
     let visibleCount = 0;
 
     for (const d of asset.domains) {
-      if (identity && !canAccessDomain(identity, nodeId, d.domain)) {
+      if (restrictByScope && identity && !canAccessDomain(identity, nodeId, d.domain)) {
         continue;
       }
       visibleCount += 1;
@@ -367,9 +372,24 @@ export async function handleListWebsites(
   );
 
   const concurrency = options?.concurrency ?? DEFAULT_PROBE_CONCURRENCY;
-  const probes = await mapWithConcurrency(baseEntries, concurrency, (entry) =>
-    probeWebsiteVisibility(entry.domain, entry.ssl_enabled, options),
-  );
+  const fallbackProbedAt = new Date((options?.now ?? Date.now)()).toISOString();
+  const probes = await mapWithConcurrency(baseEntries, concurrency, async (entry) => {
+    try {
+      return await probeWebsiteVisibility(entry.domain, entry.ssl_enabled, options);
+    } catch (err) {
+      return {
+        visibility: "error" as const,
+        resolved_ip: null,
+        http_status: null,
+        redirect_to: null,
+        visibility_reason:
+          err instanceof Error && err.message
+            ? `Probe failed: ${err.message}`
+            : "Probe failed",
+        probed_at: fallbackProbedAt,
+      };
+    }
+  });
   const websites: WebsiteInventoryEntry[] = baseEntries.map((entry, idx) => ({
     ...entry,
     ...probes[idx]!,

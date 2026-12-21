@@ -473,8 +473,16 @@
     try {
       const endpoint = refresh ? "/api/admin/websites?refresh=1" : "/api/admin/websites";
       const data = await apiCall(endpoint);
-      state.websites = Array.isArray(data.websites) ? data.websites : [];
-      state.websiteSummary = data.summary || {
+      const rawList = Array.isArray(data)
+        ? data
+        : data && typeof data === "object"
+          ? data.websites ?? data.domains ?? data.items ?? []
+          : [];
+      state.websites = Array.isArray(rawList) ? rawList : [];
+      if (!["all", "public", "internal", "unpointed", "error"].includes(state.websiteFilterStatus)) {
+        state.websiteFilterStatus = "all";
+      }
+      state.websiteSummary = (data && !Array.isArray(data) && data.summary) || {
         total: state.websites.length,
         live: 0,
         inactive: 0,

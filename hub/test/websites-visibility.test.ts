@@ -185,4 +185,75 @@ describe("Website DNS & HTTP visibility probe", () => {
     assert.equal(refreshed.statusCode, 200);
     assert.equal(dnsCalls, 2);
   });
+
+  it("never filters admin/operator by allowedDomains and isolates per-domain probe failures", async () => {
+    const repo = new InMemoryAgentRepository();
+    await repo.recordTelemetry(
+      { nodeId: "webhost-1", certFingerprintSha256: "AA:11" },
+      {
+        schema_version: "1.0.0",
+        collected_at: new Date().toISOString(),
+        agent_version: "0.2.12",
+        os_info: {
+          hostname: "webhost-1",
+          distro: "AlmaLinux",
+          version: "9.4",
+          kernel: "5.14.0",
+          arch: "x86_64",
+          uptime_seconds: 100,
+        },
+        domains: [
+          {
+            domain: "good.example.test",
+            docroot: "/home/good.example.test/public_html",
+            web_server: "lsws",
+            runtime_version: "lsphp83",
+            vhost_config_path: "/usr/local/lsws/conf/vhosts/good.example.test/vhconf.conf",
+          },
+          {
+            domain: "boom.example.test",
+            docroot: "/home/boom.example.test/public_html",
+            web_server: "lsws",
+            runtime_version: "lsphp82",
+            vhost_config_path: "/usr/local/lsws/conf/vhosts/boom.example.test/vhconf.conf",
+          },
+        ],
+        os_packages: [],
+        webroot_deltas: [],
+        persistence: { cron_entries: [], systemd_units: [] },
+        collector_warnings: [],
+      },
+    );
+
+    const adminIdentity = {
+      adminId: "admin-1",
+      userId: "admin-1",
+      username: "admin",
+      role: "admin" as const,
+      allAccess: false,
+      allowedNodeIds: [],
+      allowedDomains: [],
+      authMethod: "session" as const,
+    };
+
+    const res = await handleListWebsites(repo, adminIdentity, {
+      dnsLookup: async (domain) => {
+        if (domain === "boom.example.test") {
+          throw new Error("unexpected DNS crash");
+        }
+        return { address: "203.0.113.10", family: 4 };
+      },
+      fetchFn: async () => ({ status: 200, headers: { get: () => null } }),
+    });
+
+    assert.equal(res.statusCode, 200);
+    const body = res.body as {
+      websites: { domain: string; visibility: string }[];
+    };
+    assert.equal(body.websites.length, 2);
+    const good = body.websites.find((w) => w.domain === "good.example.test");
+    const boom = body.websites.find((w) => w.domain === "boom.example.test");
+    assert.equal(good?.visibility, "public");
+    assert.equal(boom?.visibility, "error");
+  });
 });
