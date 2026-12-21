@@ -255,7 +255,12 @@ async function main(): Promise<void> {
   }
   const releaseSource = releaseSourceRaw;
   const releaseTag = process.env["HONJO_AGENT_RELEASE_TAG"]?.trim();
-  const allowUnsignedReleases = process.env["HONJO_ALLOW_UNSIGNED_RELEASES"] === "true";
+  const rawAllowUnsigned = (process.env["HONJO_ALLOW_UNSIGNED_RELEASES"] ?? "").trim().toLowerCase();
+  const envAllowUnsigned = rawAllowUnsigned === "true" || rawAllowUnsigned === "1";
+  if (process.env["NODE_ENV"] === "production" && envAllowUnsigned) {
+    throw new Error("HONJO_ALLOW_UNSIGNED_RELEASES is forbidden when NODE_ENV=production");
+  }
+  const allowUnsignedReleases = false;
   const adminServer = createAdminServer({
     adminToken,
     ...(adminUser ? { adminUser } : {}),

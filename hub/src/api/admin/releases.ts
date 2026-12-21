@@ -50,6 +50,9 @@ export async function handleSyncReleaseMirror(
     : undefined;
 
   try {
+    if (options.allowUnsigned && process.env["NODE_ENV"] === "production") {
+      throw new Error("allowUnsigned releases are forbidden when NODE_ENV=production");
+    }
     const syncImpl = options.syncFn ?? syncReleaseFromGitHub;
     const result = await syncImpl({
       releasesDir: options.releasesDir,
@@ -57,7 +60,9 @@ export async function handleSyncReleaseMirror(
       ...(tag ? { tag } : {}),
       ...(options.githubToken ? { githubToken: options.githubToken } : {}),
       ...(options.releasePubkey ? { releasePubkey: options.releasePubkey } : {}),
-      ...(options.allowUnsigned !== undefined ? { allowUnsigned: options.allowUnsigned } : {}),
+      ...(options.allowUnsigned !== undefined && process.env["NODE_ENV"] !== "production"
+        ? { allowUnsigned: options.allowUnsigned }
+        : {}),
     });
 
     await repository.appendAuditLog({

@@ -152,6 +152,8 @@ describe("One-Click Agent Update rollout", () => {
         target: "x86_64-unknown-linux-musl",
         filename: AGENT_BINARY_NAME,
         sha256: sha256(binBytes),
+        service_file: AGENT_SERVICE_NAME,
+        service_sha256: sha256(svcBytes),
       }) + "\n",
     );
     const sigBytes = Buffer.from(`${sign(null, manifestBytes, rel.privKey).toString("base64")}\n`);

@@ -286,11 +286,19 @@ async function syncReleaseFromGitHubUnlocked(
   }
   const githubToken = options.githubToken ?? process.env["HONJO_GITHUB_TOKEN"];
   const releasePubkey = (options.releasePubkey ?? process.env["HONJO_RELEASE_PUBKEY"])?.trim();
-  const allowUnsigned =
-    options.allowUnsigned ?? process.env["HONJO_ALLOW_UNSIGNED_RELEASES"] === "true";
+  const isProd = process.env["NODE_ENV"] === "production";
+  const envAllowUnsigned =
+    process.env["HONJO_ALLOW_UNSIGNED_RELEASES"] === "true" ||
+    process.env["HONJO_ALLOW_UNSIGNED_RELEASES"] === "1";
+  if (isProd && envAllowUnsigned) {
+    throw new Error(
+      "HONJO_ALLOW_UNSIGNED_RELEASES is forbidden when NODE_ENV=production",
+    );
+  }
+  const allowUnsigned = options.allowUnsigned === true && !isProd;
   if (!releasePubkey && !allowUnsigned) {
     throw new Error(
-      "HONJO_RELEASE_PUBKEY is required to verify manifest.sig (set HONJO_ALLOW_UNSIGNED_RELEASES=true only for local testing)",
+      "HONJO_RELEASE_PUBKEY is required to verify manifest.sig (unsigned releases are disabled in production)",
     );
   }
   const fetchFn = options.fetchImpl ?? globalThis.fetch;
@@ -334,6 +342,7 @@ async function syncReleaseFromGitHubUnlocked(
 
     let manifestBytes: Buffer | undefined;
     let manifestSigBytes: Buffer | undefined;
+    let serviceBytes: Buffer | undefined;
 
     for (const optionalName of [MANIFEST_JSON_NAME, MANIFEST_SIG_NAME, AGENT_SERVICE_NAME]) {
       const optAsset = byName.get(optionalName);
@@ -350,6 +359,7 @@ async function syncReleaseFromGitHubUnlocked(
       }
       if (optionalName === MANIFEST_JSON_NAME) manifestBytes = optBytes;
       if (optionalName === MANIFEST_SIG_NAME) manifestSigBytes = optBytes;
+      if (optionalName === AGENT_SERVICE_NAME) serviceBytes = optBytes;
       stagedFiles.push({ name: optionalName, bytes: optBytes, mode: 0o644 });
     }
 
@@ -374,6 +384,23 @@ async function syncReleaseFromGitHubUnlocked(
         throw new Error(
           `manifest.json sha256 mismatch: expected ${manifestSha || "(missing)"}, binary is ${verifiedSha}`,
         );
+      }
+      const manifestServiceSha =
+        typeof manifestParsed["service_sha256"] === "string"
+          ? manifestParsed["service_sha256"].trim().toLowerCase()
+          : "";
+      if (!/^[0-9a-f]{64}$/.test(manifestServiceSha)) {
+        throw new Error(
+          "manifest.json missing valid service_sha256 required to verify honjo-agent.service",
+        );
+      }
+      if (serviceBytes) {
+        const actualServiceSha = sha256Hex(serviceBytes).toLowerCase();
+        if (actualServiceSha !== manifestServiceSha) {
+          throw new Error(
+            `honjo-agent.service sha256 mismatch against signed manifest.json: expected ${manifestServiceSha}, got ${actualServiceSha}`,
+          );
+        }
       }
     }
 

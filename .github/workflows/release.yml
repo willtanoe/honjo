@@ -246,12 +246,20 @@ jobs:
           tar -czf "dist/$TARBALL_NAME" -C package honjo-agent honjo-agent.service agent.env.example
 
           SHA256="$(sha256sum "dist/$BINARY_NAME" | awk '{print $1}')"
-          node - "$VERSION" "$TARGET" "$BINARY_NAME" "$SHA256" <<'NODE'
+          SERVICE_SHA256="$(sha256sum "dist/honjo-agent.service" | awk '{print $1}')"
+          node - "$VERSION" "$TARGET" "$BINARY_NAME" "$SHA256" "$SERVICE_SHA256" <<'NODE'
           const fs = require("node:fs");
-          const [version, target, filename, sha256] = process.argv.slice(2);
-          const manifest = { version, target, filename, sha256 };
+          const [version, target, filename, sha256, serviceSha256] = process.argv.slice(2);
+          const manifest = {
+            version,
+            target,
+            filename,
+            sha256,
+            service_file: "honjo-agent.service",
+            service_sha256: serviceSha256,
+          };
           fs.writeFileSync("dist/manifest.json", `${JSON.stringify(manifest, null, 2)}\n`);
-          console.log(`manifest.json: ${filename} sha256=${sha256}`);
+          console.log(`manifest.json: ${filename} sha256=${sha256} service_sha256=${serviceSha256}`);
           NODE
 
           node <<'NODE'
