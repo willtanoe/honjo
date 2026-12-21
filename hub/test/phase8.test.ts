@@ -110,96 +110,128 @@ function extractCookie(headers: Record<string, string | string[] | undefined>): 
 
 describe("Phase 8: standalone admin session auth", () => {
   it("logs in with HttpOnly SameSite=Strict cookie, verifies me, enforces CSRF, and revokes on logout", async () => {
-    const server = buildServer({ adminPassword: ADMIN_PASSWORD });
+    const prevTrustProxy = process.env["HONJO_TRUST_PROXY"];
+    delete process.env["HONJO_TRUST_PROXY"];
+    try {
+      // Without HONJO_TRUST_PROXY=1, x-forwarded-proto: https must NOT set Secure.
+      const untrustedServer = buildServer({ adminPassword: ADMIN_PASSWORD });
+      const untrustedLogin = await callAdmin(untrustedServer, "POST", "/api/admin/auth/login", {
+        headers: { "x-forwarded-proto": "https", origin: "https://localhost" },
+        body: { username: ADMIN_USER, password: ADMIN_PASSWORD },
+      });
+      assert.equal(untrustedLogin.statusCode, 200);
+      const untrustedCookies = untrustedLogin.headers["set-cookie"];
+      const untrustedList = Array.isArray(untrustedCookies)
+        ? untrustedCookies
+        : untrustedCookies
+          ? [untrustedCookies]
+          : [];
+      const untrustedSession = untrustedList.find((value) =>
+        value.startsWith("honjo_admin_session="),
+      );
+      assert.ok(untrustedSession, "missing untrusted session Set-Cookie");
+      assert.doesNotMatch(untrustedSession, /;\s*Secure\b/i);
+      untrustedServer.close();
 
-    const login = await callAdmin(server, "POST", "/api/admin/auth/login", {
-      headers: { "x-forwarded-proto": "https", origin: "https://localhost" },
-      body: { username: ADMIN_USER, password: ADMIN_PASSWORD },
-    });
-    assert.equal(login.statusCode, 200);
-    const loginJson = login.json as { authenticated: boolean; username: string };
-    assert.equal(loginJson.authenticated, true);
-    assert.equal(loginJson.username, ADMIN_USER);
+      // With HONJO_TRUST_PROXY=1, x-forwarded-proto: https sets Secure.
+      process.env["HONJO_TRUST_PROXY"] = "1";
+      const server = buildServer({ adminPassword: ADMIN_PASSWORD });
 
-    const setCookieRaw = login.headers["set-cookie"];
-    const setCookieList = Array.isArray(setCookieRaw)
-      ? setCookieRaw
-      : setCookieRaw
-        ? [setCookieRaw]
-        : [];
-    const sessionSetCookie = setCookieList.find((value) =>
-      value.startsWith("honjo_admin_session="),
-    );
-    assert.ok(sessionSetCookie, "missing session Set-Cookie");
-    assert.match(sessionSetCookie, /HttpOnly/i);
-    assert.match(sessionSetCookie, /SameSite=Strict/i);
-    assert.match(sessionSetCookie, /Path=\//i);
-    assert.match(sessionSetCookie, /Secure/i);
-    assert.match(sessionSetCookie, /Max-Age=\d+/i);
-    const cookie = sessionSetCookie.split(";")[0] ?? "";
+      const login = await callAdmin(server, "POST", "/api/admin/auth/login", {
+        headers: { "x-forwarded-proto": "https", origin: "https://localhost" },
+        body: { username: ADMIN_USER, password: ADMIN_PASSWORD },
+      });
+      assert.equal(login.statusCode, 200);
+      const loginJson = login.json as { authenticated: boolean; username: string };
+      assert.equal(loginJson.authenticated, true);
+      assert.equal(loginJson.username, ADMIN_USER);
 
-    const me = await callAdmin(server, "GET", "/api/admin/auth/me", {
-      headers: { cookie },
-    });
-    assert.equal(me.statusCode, 200);
-    assert.equal(me.json["authenticated"], true);
-    assert.equal(me.json["username"], ADMIN_USER);
+      const setCookieRaw = login.headers["set-cookie"];
+      const setCookieList = Array.isArray(setCookieRaw)
+        ? setCookieRaw
+        : setCookieRaw
+          ? [setCookieRaw]
+          : [];
+      const sessionSetCookie = setCookieList.find((value) =>
+        value.startsWith("honjo_admin_session="),
+      );
+      assert.ok(sessionSetCookie, "missing session Set-Cookie");
+      assert.match(sessionSetCookie, /HttpOnly/i);
+      assert.match(sessionSetCookie, /SameSite=Strict/i);
+      assert.match(sessionSetCookie, /Path=\//i);
+      assert.match(sessionSetCookie, /Secure/i);
+      assert.match(sessionSetCookie, /Max-Age=\d+/i);
+      const cookie = sessionSetCookie.split(";")[0] ?? "";
 
-    const jobs = await callAdmin(server, "GET", "/api/admin/acc/jobs?status=all&severity=all", {
-      headers: { cookie },
-    });
-    assert.equal(jobs.statusCode, 200);
+      const me = await callAdmin(server, "GET", "/api/admin/auth/me", {
+        headers: { cookie },
+      });
+      assert.equal(me.statusCode, 200);
+      assert.equal(me.json["authenticated"], true);
+      assert.equal(me.json["username"], ADMIN_USER);
 
-    const noOriginPost = await callAdmin(
-      server,
-      "POST",
-      "/api/admin/itop/baseline/autofill?type=servers",
-      { headers: { cookie }, body: {} },
-    );
-    assert.equal(noOriginPost.statusCode, 403);
-    assert.equal(noOriginPost.json["error"], "csrf_rejected");
+      const jobs = await callAdmin(server, "GET", "/api/admin/acc/jobs?status=all&severity=all", {
+        headers: { cookie },
+      });
+      assert.equal(jobs.statusCode, 200);
 
-    const withOriginPost = await callAdmin(
-      server,
-      "POST",
-      "/api/admin/itop/baseline/autofill?type=servers",
-      {
+      const noOriginPost = await callAdmin(
+        server,
+        "POST",
+        "/api/admin/itop/baseline/autofill?type=servers",
+        { headers: { cookie }, body: {} },
+      );
+      assert.equal(noOriginPost.statusCode, 403);
+      assert.equal(noOriginPost.json["error"], "csrf_rejected");
+
+      const withOriginPost = await callAdmin(
+        server,
+        "POST",
+        "/api/admin/itop/baseline/autofill?type=servers",
+        {
+          headers: { cookie, origin: "http://localhost" },
+          body: {},
+        },
+      );
+      assert.equal(withOriginPost.statusCode, 200);
+
+      const logoutNoOrigin = await callAdmin(server, "POST", "/api/admin/auth/logout", {
+        headers: { cookie },
+      });
+      assert.equal(logoutNoOrigin.statusCode, 403);
+      assert.equal(logoutNoOrigin.json["error"], "csrf_rejected");
+
+      const logout = await callAdmin(server, "POST", "/api/admin/auth/logout", {
         headers: { cookie, origin: "http://localhost" },
-        body: {},
-      },
-    );
-    assert.equal(withOriginPost.statusCode, 200);
+      });
+      assert.equal(logout.statusCode, 200);
+      const cleared = logout.headers["set-cookie"];
+      const clearedList = Array.isArray(cleared) ? cleared : cleared ? [cleared] : [];
+      assert.ok(
+        clearedList.some((value) => value.includes("honjo_admin_session=") && value.includes("Max-Age=0")),
+      );
 
-    const logoutNoOrigin = await callAdmin(server, "POST", "/api/admin/auth/logout", {
-      headers: { cookie },
-    });
-    assert.equal(logoutNoOrigin.statusCode, 403);
-    assert.equal(logoutNoOrigin.json["error"], "csrf_rejected");
+      const meAfterLogout = await callAdmin(server, "GET", "/api/admin/auth/me", {
+        headers: { cookie },
+      });
+      assert.equal(meAfterLogout.statusCode, 401);
 
-    const logout = await callAdmin(server, "POST", "/api/admin/auth/logout", {
-      headers: { cookie, origin: "http://localhost" },
-    });
-    assert.equal(logout.statusCode, 200);
-    const cleared = logout.headers["set-cookie"];
-    const clearedList = Array.isArray(cleared) ? cleared : cleared ? [cleared] : [];
-    assert.ok(
-      clearedList.some((value) => value.includes("honjo_admin_session=") && value.includes("Max-Age=0")),
-    );
+      const jobsAfterLogout = await callAdmin(
+        server,
+        "GET",
+        "/api/admin/acc/jobs?status=all&severity=all",
+        { headers: { cookie } },
+      );
+      assert.equal(jobsAfterLogout.statusCode, 401);
 
-    const meAfterLogout = await callAdmin(server, "GET", "/api/admin/auth/me", {
-      headers: { cookie },
-    });
-    assert.equal(meAfterLogout.statusCode, 401);
-
-    const jobsAfterLogout = await callAdmin(
-      server,
-      "GET",
-      "/api/admin/acc/jobs?status=all&severity=all",
-      { headers: { cookie } },
-    );
-    assert.equal(jobsAfterLogout.statusCode, 401);
-
-    server.close();
+      server.close();
+    } finally {
+      if (prevTrustProxy === undefined) {
+        delete process.env["HONJO_TRUST_PROXY"];
+      } else {
+        process.env["HONJO_TRUST_PROXY"] = prevTrustProxy;
+      }
+    }
   });
 
   it("returns 401 for invalid credentials and 429 after ten failed login attempts", async () => {
