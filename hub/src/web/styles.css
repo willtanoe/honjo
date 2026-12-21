@@ -575,6 +575,23 @@ textarea:disabled {
   border-color: var(--status-critical);
 }
 
+.btn-danger-solid {
+  background: #dc2626;
+  border-color: #dc2626;
+  color: #ffffff;
+}
+
+.btn-danger-solid:hover:not(:disabled) {
+  background: #b91c1c;
+  border-color: #b91c1c;
+  color: #ffffff;
+}
+
+.btn-danger-solid:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
 .btn-sm {
   min-height: 30px;
   padding: 0 10px;
@@ -1956,6 +1973,82 @@ textarea:disabled {
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
+}
+
+/* Custom Confirmation Dialog */
+.confirm-dialog-backdrop {
+  z-index: 260;
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  animation: confirm-dialog-fade 160ms ease-out;
+}
+
+.confirm-dialog-card {
+  max-width: 420px;
+  border-radius: 14px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-modal);
+  padding: 20px 22px;
+  gap: 12px;
+  animation: confirm-dialog-scale 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.confirm-dialog-subject-wrap {
+  display: flex;
+  align-items: center;
+}
+
+.confirm-dialog-subject {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--status-critical-bg);
+  border: 1px solid var(--status-critical-border);
+  color: var(--status-critical);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.confirm-dialog-card[data-tone="default"] .confirm-dialog-subject {
+  background: var(--bg-code);
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.confirm-dialog-message {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.confirm-dialog-actions {
+  margin-top: 6px;
+}
+
+@keyframes confirm-dialog-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes confirm-dialog-scale {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .confirm-dialog-backdrop,
+  .confirm-dialog-card {
+    animation: none;
+  }
 }
 
 /* Drawer */

@@ -930,6 +930,28 @@ export function renderOperationalConsoleHtml(cspNonce?: string): string {
 
   </div>
 
+  <div id="confirm-dialog" class="modal-backdrop confirm-dialog-backdrop" role="dialog" aria-modal="true" aria-labelledby="confirm-dialog-title" aria-describedby="confirm-dialog-message" hidden>
+    <div class="modal-card confirm-dialog-card">
+      <div class="modal-head">
+        <div>
+          <div id="confirm-dialog-eyebrow" class="section-label">Confirmation</div>
+          <h3 id="confirm-dialog-title" class="modal-title">Confirm Action</h3>
+        </div>
+        <button id="btn-confirm-dialog-close" type="button" class="icon-btn" aria-label="Close confirmation dialog">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></svg>
+        </button>
+      </div>
+      <div id="confirm-dialog-subject-wrap" class="confirm-dialog-subject-wrap" hidden>
+        <span id="confirm-dialog-subject" class="confirm-dialog-subject mono"></span>
+      </div>
+      <p id="confirm-dialog-message" class="confirm-dialog-message"></p>
+      <div class="modal-actions confirm-dialog-actions">
+        <button id="btn-confirm-dialog-cancel" type="button" class="btn btn-ghost">Cancel</button>
+        <button id="btn-confirm-dialog-confirm" type="button" class="btn btn-danger-solid">Confirm</button>
+      </div>
+    </div>
+  </div>
+
   <script src="/app.js" defer></script>
 </body>
 </html>`;

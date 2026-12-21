@@ -992,19 +992,158 @@
     }
   }
 
+  let confirmDialogCleanup = null;
+
+  function openConfirmDialog(options) {
+    const dialog = el("confirm-dialog");
+    const card = dialog ? dialog.querySelector(".confirm-dialog-card") : null;
+    const eyebrowEl = el("confirm-dialog-eyebrow");
+    const titleEl = el("confirm-dialog-title");
+    const subjectWrap = el("confirm-dialog-subject-wrap");
+    const subjectEl = el("confirm-dialog-subject");
+    const messageEl = el("confirm-dialog-message");
+    const closeBtn = el("btn-confirm-dialog-close");
+    const cancelBtn = el("btn-confirm-dialog-cancel");
+    const confirmBtn = el("btn-confirm-dialog-confirm");
+
+    if (!dialog || !titleEl || !messageEl || !cancelBtn || !confirmBtn) {
+      return Promise.resolve(false);
+    }
+
+    if (typeof confirmDialogCleanup === "function") {
+      confirmDialogCleanup();
+    }
+
+    const triggerEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const tone = options && options.tone === "default" ? "default" : "danger";
+    const confirmText = (options && options.confirmText) || "Confirm";
+    const cancelText = (options && options.cancelText) || "Cancel";
+    const loadingText = (options && options.loadingText) || "Processing...";
+    const onConfirm = options && typeof options.onConfirm === "function" ? options.onConfirm : null;
+
+    if (card) {
+      card.setAttribute("data-tone", tone);
+    }
+    if (eyebrowEl) {
+      eyebrowEl.textContent = (options && options.eyebrow) || "CONFIRMATION";
+    }
+    titleEl.textContent = (options && options.title) || "Confirm Action";
+    messageEl.textContent = (options && options.message) || "";
+    if (subjectWrap && subjectEl) {
+      const subjectLabel = options && options.subjectLabel ? String(options.subjectLabel).trim() : "";
+      subjectWrap.hidden = !subjectLabel;
+      subjectEl.textContent = subjectLabel;
+    }
+
+    cancelBtn.textContent = cancelText;
+    cancelBtn.disabled = false;
+    confirmBtn.textContent = confirmText;
+    confirmBtn.disabled = false;
+    confirmBtn.className = tone === "danger" ? "btn btn-danger-solid" : "btn btn-primary";
+    if (closeBtn) {
+      closeBtn.disabled = false;
+    }
+
+    let busy = false;
+    let settled = false;
+
+    return new Promise((resolve) => {
+      const close = (result) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        dialog.hidden = true;
+        if (closeBtn) closeBtn.removeEventListener("click", onCancel);
+        cancelBtn.removeEventListener("click", onCancel);
+        confirmBtn.removeEventListener("click", onConfirmClick);
+        dialog.removeEventListener("click", onBackdropClick);
+        document.removeEventListener("keydown", onKeyDown);
+        confirmDialogCleanup = null;
+        if (triggerEl && typeof triggerEl.focus === "function" && triggerEl.isConnected) {
+          triggerEl.focus();
+        }
+        resolve(result);
+      };
+
+      const onCancel = () => {
+        if (!busy) {
+          close(false);
+        }
+      };
+
+      const onBackdropClick = (ev) => {
+        if (ev.target === dialog && !busy) {
+          close(false);
+        }
+      };
+
+      const onKeyDown = (ev) => {
+        if (ev.key === "Escape" && !busy) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          close(false);
+        }
+      };
+
+      const onConfirmClick = async () => {
+        if (busy) {
+          return;
+        }
+        if (!onConfirm) {
+          close(true);
+          return;
+        }
+        busy = true;
+        confirmBtn.disabled = true;
+        cancelBtn.disabled = true;
+        if (closeBtn) closeBtn.disabled = true;
+        confirmBtn.textContent = loadingText;
+        try {
+          await onConfirm();
+          busy = false;
+          close(true);
+        } catch {
+          busy = false;
+          close(false);
+        }
+      };
+
+      confirmDialogCleanup = () => close(false);
+      if (closeBtn) closeBtn.addEventListener("click", onCancel);
+      cancelBtn.addEventListener("click", onCancel);
+      confirmBtn.addEventListener("click", onConfirmClick);
+      dialog.addEventListener("click", onBackdropClick);
+      document.addEventListener("keydown", onKeyDown);
+
+      dialog.hidden = false;
+      cancelBtn.focus();
+    });
+  }
+
   async function deleteUserAccount(user) {
-    if (!window.confirm(`Delete user '${user.username}'? This action cannot be undone and revokes all active sessions.`)) {
-      return;
-    }
-    setError(null);
-    try {
-      await apiCall(`/api/admin/users/${encodeURIComponent(user.id)}`, {
-        method: "DELETE",
-      });
-      await loadUsers();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to delete user");
-    }
+    await openConfirmDialog({
+      eyebrow: "USER MANAGEMENT",
+      title: "Delete User",
+      subjectLabel: user.username,
+      message: "This action cannot be undone and will immediately revoke all active sessions for this account.",
+      confirmText: "Delete User",
+      cancelText: "Cancel",
+      loadingText: "Deleting...",
+      tone: "danger",
+      onConfirm: async () => {
+        setError(null);
+        try {
+          await apiCall(`/api/admin/users/${encodeURIComponent(user.id)}`, {
+            method: "DELETE",
+          });
+          await loadUsers();
+        } catch (err) {
+          setError(err instanceof Error ? err.message : "Failed to delete user");
+          throw err;
+        }
+      },
+    });
   }
 
   async function diagnoseWebsite(nodeId, domain) {
