@@ -81,8 +81,8 @@ export function renderOperationalConsoleHtml(): string {
             <text x="181" y="118.5" text-anchor="middle" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="8.5" letter-spacing="0.04em">mTLS 1.3</text>
           </g>
           <g class="mesh-badge">
-            <rect x="336" y="106" width="82" height="18" rx="4" fill="#0f172a" stroke="#243041"/>
-            <text x="377" y="118.5" text-anchor="middle" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="8.5" letter-spacing="0.04em">AGENT STREAM</text>
+            <rect x="334" y="106" width="88" height="18" rx="4" fill="#0f172a" stroke="#243041"/>
+            <text x="378" y="118.5" text-anchor="middle" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="8.5" letter-spacing="0.04em">NODE JUNCTION</text>
           </g>
           <g class="mesh-badge">
             <rect x="140" y="268" width="76" height="18" rx="4" fill="#0f172a" stroke="#243041"/>
@@ -133,8 +133,9 @@ export function renderOperationalConsoleHtml(): string {
       </div>
 
       <div class="login-artwork-copy">
-        <h2 class="login-artwork-headline">Zero-Trust Webhost Operations</h2>
-        <p class="login-artwork-sub">Unified mTLS telemetry, read-only diagnostics, and scoped fleet governance.</p>
+        <div class="login-artwork-kicker mono">HONJO</div>
+        <h2 class="login-artwork-headline">Hub of Orchestrated Node Junction &amp; Operations</h2>
+        <p class="login-artwork-sub">Zero-trust mTLS control plane, read-only diagnostics, and scoped webhost operations.</p>
       </div>
     </div>
 
@@ -146,7 +147,7 @@ export function renderOperationalConsoleHtml(): string {
         </span>
         <div>
           <h1 id="login-title" class="login-wordmark">Honjo</h1>
-          <p class="login-subtitle">Sign in to the Operational Console</p>
+          <p class="login-subtitle">Hub of Orchestrated Node Junction &amp; Operations</p>
         </div>
       </div>
       <button id="btn-theme-login" type="button" class="icon-btn theme-toggle-login" aria-label="Toggle theme" title="Toggle light/dark theme">
