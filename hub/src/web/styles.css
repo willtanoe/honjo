@@ -1226,14 +1226,14 @@ textarea:disabled {
 }
 
 #chat-node-select {
-  min-width: 170px;
-  max-width: 240px;
+  min-width: 190px;
+  max-width: 260px;
 }
 
 #chat-domain-input {
-  flex: 1 1 260px;
-  min-width: 240px;
-  max-width: 420px;
+  flex: 1 1 280px;
+  min-width: 260px;
+  max-width: 440px;
 }
 
 .chat-scope-meta {

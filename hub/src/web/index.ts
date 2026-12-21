@@ -453,7 +453,7 @@ export function renderOperationalConsoleHtml(): string {
           </div>
           <form id="user-form" class="drawer-body">
             <label class="field-label" for="user-username">Username</label>
-            <input id="user-username" type="text" class="input-control mono" placeholder="admin-kosmos" required>
+            <input id="user-username" type="text" class="input-control mono" placeholder="e.g. ops-team or pic-site" required>
 
             <label class="field-label" for="user-password">Password <span id="user-password-hint" class="cell-sub">(min 8 chars)</span></label>
             <input id="user-password" type="password" class="input-control" placeholder="••••••••">

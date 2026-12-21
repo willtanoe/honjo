@@ -476,6 +476,9 @@
       };
       state.websiteWebhosts = Array.isArray(data.webhosts) ? data.webhosts : [];
       state.websitePhpRuntimes = Array.isArray(data.php_runtimes) ? data.php_runtimes : [];
+      if (isViewerRole()) {
+        populateWebhostOptions();
+      }
       renderWebsites();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load websites");
@@ -1109,24 +1112,41 @@
   }
 
   // ---------- Chat ----------
+  function isViewerRole() {
+    return Boolean(state.currentUser && state.currentUser.role === "viewer");
+  }
+
   function populateChatDomainOptions() {
     const nodeSelect = el("chat-node-select");
     const select = el("chat-domain-input");
     if (!select) {
       return;
     }
+    const isViewer = isViewerRole();
     const nodeId = nodeSelect ? nodeSelect.value : "";
     const current = select.value;
     const asset = state.assets.find((item) => item.node_id === nodeId) || null;
-    const domains = asset && Array.isArray(asset.domains)
-      ? asset.domains
-      : state.domains.filter((entry) => entry && entry.node_id === nodeId);
-    select.disabled = !nodeId;
+    let domains = [];
+    if (isViewer) {
+      domains = state.websites.filter((entry) => entry && entry.node_id === nodeId);
+    } else if (asset && Array.isArray(asset.domains)) {
+      domains = asset.domains;
+    } else {
+      domains = state.domains.filter((entry) => entry && entry.node_id === nodeId);
+    }
+    select.disabled = !nodeId || domains.length === 0;
     select.textContent = "";
-    const placeholder = document.createElement("option");
-    placeholder.value = "";
-    placeholder.textContent = nodeId ? "All sites (webhost-wide)" : "Select a webhost first";
-    select.appendChild(placeholder);
+    if (!isViewer) {
+      const placeholder = document.createElement("option");
+      placeholder.value = "";
+      placeholder.textContent = nodeId ? "All sites (webhost-wide)" : "Select a webhost first";
+      select.appendChild(placeholder);
+    } else if (!nodeId || domains.length === 0) {
+      const placeholder = document.createElement("option");
+      placeholder.value = "";
+      placeholder.textContent = nodeId ? "No authorized sites" : "Select a webhost first";
+      select.appendChild(placeholder);
+    }
     for (const entry of domains) {
       if (!entry || !entry.domain) {
         continue;
@@ -1140,6 +1160,8 @@
     }
     if (current && Array.from(select.options).some((option) => option.value === current)) {
       select.value = current;
+    } else if (isViewer && domains.length > 0 && domains[0] && domains[0].domain) {
+      select.value = domains[0].domain;
     }
   }
 
@@ -1148,22 +1170,46 @@
     if (!select) {
       return;
     }
+    const isViewer = isViewerRole();
     const current = select.value;
     select.textContent = "";
     const placeholder = document.createElement("option");
     placeholder.value = "";
     placeholder.textContent = "Select a webhost";
     select.appendChild(placeholder);
-    for (const asset of state.assets) {
-      const sites = assetSiteCount(asset);
-      const php = assetPhpRuntimes(asset);
-      const option = document.createElement("option");
-      option.value = asset.node_id;
-      option.textContent = `${asset.node_id} · ${sites} sites${php.length > 0 ? ` · ${php.join(", ")}` : ""}`;
-      select.appendChild(option);
-    }
-    if (current && Array.from(select.options).some((option) => option.value === current)) {
-      select.value = current;
+
+    if (isViewer) {
+      const countsByNode = new Map();
+      for (const site of state.websites) {
+        if (!site || !site.node_id) continue;
+        countsByNode.set(site.node_id, (countsByNode.get(site.node_id) || 0) + 1);
+      }
+      const sortedNodes = Array.from(countsByNode.entries()).sort((a, b) =>
+        a[0].localeCompare(b[0]),
+      );
+      for (const [nodeId, count] of sortedNodes) {
+        const option = document.createElement("option");
+        option.value = nodeId;
+        option.textContent = `${nodeId} · ${count} ${count === 1 ? "site" : "sites"}`;
+        select.appendChild(option);
+      }
+      if (current && Array.from(select.options).some((option) => option.value === current)) {
+        select.value = current;
+      } else if (sortedNodes.length > 0) {
+        select.value = sortedNodes[0][0];
+      }
+    } else {
+      for (const asset of state.assets) {
+        const sites = assetSiteCount(asset);
+        const php = assetPhpRuntimes(asset);
+        const option = document.createElement("option");
+        option.value = asset.node_id;
+        option.textContent = `${asset.node_id} · ${sites} sites${php.length > 0 ? ` · ${php.join(", ")}` : ""}`;
+        select.appendChild(option);
+      }
+      if (current && Array.from(select.options).some((option) => option.value === current)) {
+        select.value = current;
+      }
     }
     populateChatDomainOptions();
   }
