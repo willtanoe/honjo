@@ -343,4 +343,167 @@ describe("Multi-User RBAC & viewer Chat sandbox", () => {
       await close(server);
     }
   });
+
+  it("enforces operator node/domain scope across health, itop, reports, triage, and chat list", async () => {
+    const repo = new InMemoryAgentRepository();
+    const now = new Date();
+    for (const [nodeId, domain] of [
+      ["node-a", "a.example.test"],
+      ["node-b", "b.example.test"],
+    ] as const) {
+      await repo.recordTelemetry(
+        { nodeId, certFingerprintSha256: `FP:${nodeId}` },
+        {
+          schema_version: "1.0.0",
+          collected_at: now.toISOString(),
+          agent_version: "0.2.12",
+          os_info: {
+            hostname: nodeId,
+            distro: "AlmaLinux",
+            version: "9.4",
+            kernel: "5.14.0",
+            arch: "x86_64",
+            uptime_seconds: 100,
+          },
+          domains: [
+            {
+              domain,
+              docroot: `/home/${domain}/public_html`,
+              web_server: "lsws",
+              runtime_version: "lsphp83",
+              vhost_config_path: `/usr/local/lsws/conf/vhosts/${domain}/vhconf.conf`,
+            },
+          ],
+          os_packages: [],
+          webroot_deltas: [],
+          persistence: { cron_entries: [], systemd_units: [] },
+          collector_warnings: [],
+        },
+        now,
+      );
+      await repo.upsertHealthAlert(
+        {
+          nodeId,
+          alertKey: `disk:${nodeId}`,
+          kind: "disk_high",
+          severity: "warning",
+          summary: `Disk high on ${nodeId}`,
+          detail: "85%",
+        },
+        now,
+      );
+    }
+
+    const server = createAdminServer({
+      adminToken: "super-secret-admin-token-1234",
+      adminUser: "rootadmin",
+      adminPassword: "RootPassword123!",
+      repository: repo,
+      signer: makeSigner(),
+      llmClient: mockLlm,
+    });
+    const baseUrl = await listen(server);
+    try {
+      const adminLogin = await login(baseUrl, "rootadmin", "RootPassword123!");
+      const adminHeaders = {
+        cookie: adminLogin.cookie,
+        origin: baseUrl,
+        "content-type": "application/json",
+      };
+
+      const createOp = await fetch(`${baseUrl}/api/admin/users`, {
+        method: "POST",
+        headers: adminHeaders,
+        body: JSON.stringify({
+          username: "scoped-op",
+          password: "ScopedOpPassword123!",
+          role: "operator",
+          all_access: false,
+          allowed_node_ids: ["node-a"],
+        }),
+      });
+      assert.equal(createOp.status, 201);
+      const opCreated = (await createOp.json()) as { user: { id: string } };
+
+      const opLogin = await login(baseUrl, "scoped-op", "ScopedOpPassword123!");
+      const opHeaders = {
+        cookie: opLogin.cookie,
+        origin: baseUrl,
+        "content-type": "application/json",
+      };
+
+      // Health endpoints filter strictly to node-a
+      const healthRes = await fetch(`${baseUrl}/api/admin/health`, { headers: opHeaders });
+      assert.equal(healthRes.status, 200);
+      const healthBody = (await healthRes.json()) as {
+        webhosts: { node_id: string }[];
+        alerts: { node_id: string }[];
+      };
+      assert.deepEqual(healthBody.webhosts.map((w) => w.node_id), ["node-a"]);
+      assert.deepEqual(healthBody.alerts.map((a) => a.node_id), ["node-a"]);
+
+      const nodesRes = await fetch(`${baseUrl}/api/admin/health/nodes`, { headers: opHeaders });
+      const nodesBody = (await nodesRes.json()) as { nodes: { node_id: string }[] };
+      assert.deepEqual(nodesBody.nodes.map((n) => n.node_id), ["node-a"]);
+
+      const alertsRes = await fetch(`${baseUrl}/api/admin/health/alerts`, { headers: opHeaders });
+      const alertsBody = (await alertsRes.json()) as { alerts: { node_id: string }[] };
+      assert.deepEqual(alertsBody.alerts.map((a) => a.node_id), ["node-a"]);
+
+      // iTop endpoints enforce scope
+      const itopAssetsRes = await fetch(`${baseUrl}/api/admin/itop/assets`, { headers: opHeaders });
+      const itopAssetsBody = (await itopAssetsRes.json()) as { assets: { node_id: string }[] };
+      assert.deepEqual(itopAssetsBody.assets.map((a) => a.node_id), ["node-a"]);
+
+      const patchNodeB = await fetch(`${baseUrl}/api/admin/itop/assets/node-b`, {
+        method: "PATCH",
+        headers: opHeaders,
+        body: JSON.stringify({ notes: "unauthorized" }),
+      });
+      assert.equal(patchNodeB.status, 403);
+
+      const uploadBaseline = await fetch(`${baseUrl}/api/admin/itop/baseline?type=servers`, {
+        method: "POST",
+        headers: opHeaders,
+        body: JSON.stringify({ csv: "name\nnode-a\n" }),
+      });
+      assert.equal(uploadBaseline.status, 403);
+
+      // Reports require admin / all_access
+      const reportsRes = await fetch(`${baseUrl}/api/admin/reports`, { headers: opHeaders });
+      assert.equal(reportsRes.status, 403);
+
+      // Triage blocks out-of-scope node-b
+      const triageB = await fetch(`${baseUrl}/api/admin/triage`, {
+        method: "POST",
+        headers: opHeaders,
+        body: JSON.stringify({ node_id: "node-b" }),
+      });
+      assert.equal(triageB.status, 403);
+
+      // Chat sessions list hides sessions outside latest user scope
+      await repo.createChatSession({
+        userId: opCreated.user.id,
+        domain: "b.example.test",
+        nodeId: "node-b",
+        scopedDocroot: "/home/b.example.test/public_html",
+        vhostConfigPath: "/usr/local/lsws/conf/vhosts/b.example.test/vhconf.conf",
+        createdBy: "scoped-op",
+      });
+      await repo.createChatSession({
+        userId: opCreated.user.id,
+        domain: "a.example.test",
+        nodeId: "node-a",
+        scopedDocroot: "/home/a.example.test/public_html",
+        vhostConfigPath: "/usr/local/lsws/conf/vhosts/a.example.test/vhconf.conf",
+        createdBy: "scoped-op",
+      });
+      const sessionsRes = await fetch(`${baseUrl}/api/admin/chat/sessions`, { headers: opHeaders });
+      assert.equal(sessionsRes.status, 200);
+      const sessionsBody = (await sessionsRes.json()) as { sessions: { node_id: string }[] };
+      assert.deepEqual(sessionsBody.sessions.map((s) => s.node_id), ["node-a"]);
+    } finally {
+      await close(server);
+    }
+  });
 });

@@ -126,7 +126,12 @@ export async function handleListChatSessions(
   const all = await repository.listChatSessions(limitParam);
   // Keep general Laptri sessions out of the webhost investigation sidebar and isolate per user.
   const sessions = all
-    .filter((s) => s.nodeId.length > 0 && ownsChatSession(s, identity))
+    .filter(
+      (s) =>
+        s.nodeId.length > 0 &&
+        ownsChatSession(s, identity) &&
+        canAccessChatSessionScope(s, identity),
+    )
     .map((s) => ({
       id: s.id,
       title: deriveSessionTitle(s),

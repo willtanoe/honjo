@@ -1,12 +1,15 @@
+import { canAccessNode, forbiddenResponse } from "../../auth/rbac.ts";
 import type { HubRepository } from "../../db/repository.ts";
 import type { LlmProviderClient } from "../../engine/llm/client.ts";
 import { runTelemetryTriagePipeline } from "../../engine/triage-pipeline.ts";
+import type { VerifiedAdminIdentity } from "../../security/admin-auth.ts";
 import { type AdminHttpResponse, serializeAccJob } from "./acc.ts";
 
 export async function handleAdminRunTriage(
   rawBody: unknown,
   repository: HubRepository,
   llmClient: LlmProviderClient,
+  admin?: VerifiedAdminIdentity,
 ): Promise<AdminHttpResponse> {
   const bodyObj =
     typeof rawBody === "object" && rawBody !== null
@@ -20,6 +23,9 @@ export async function handleAdminRunTriage(
       statusCode: 400,
       body: { error: "missing_node_id" },
     };
+  }
+  if (admin && !canAccessNode(admin, nodeId)) {
+    return forbiddenResponse(`Node '${nodeId}' is outside your access scope.`);
   }
 
   const snapshot = await repository.getLatestTelemetrySnapshot(nodeId);

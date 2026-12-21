@@ -66,23 +66,39 @@ const USER_ID_REGEX = /^\/api\/admin\/users\/([^/]+)$/;
 
 export const CHAT_RATE_LIMIT_MAX_REQUESTS = 30;
 export const CHAT_RATE_LIMIT_WINDOW_MS = 60_000;
+export const CHAT_RATE_LIMIT_MAX_ENTRIES = 2048;
 
 export class ChatRateLimiter {
   private readonly hits = new Map<string, { count: number; windowStart: number }>();
   private readonly maxRequests: number;
   private readonly windowMs: number;
+  private readonly maxEntries: number;
 
   public constructor(
     maxRequests: number = CHAT_RATE_LIMIT_MAX_REQUESTS,
     windowMs: number = CHAT_RATE_LIMIT_WINDOW_MS,
+    maxEntries: number = CHAT_RATE_LIMIT_MAX_ENTRIES,
   ) {
     this.maxRequests = maxRequests;
     this.windowMs = windowMs;
+    this.maxEntries = maxEntries;
   }
 
   public allow(key: string, nowMs: number = Date.now()): boolean {
     const entry = this.hits.get(key);
     if (!entry || nowMs - entry.windowStart >= this.windowMs) {
+      if (!entry && this.hits.size >= this.maxEntries) {
+        for (const [k, v] of this.hits) {
+          if (nowMs - v.windowStart >= this.windowMs) {
+            this.hits.delete(k);
+          }
+        }
+        while (this.hits.size >= this.maxEntries) {
+          const oldestKey = this.hits.keys().next().value;
+          if (oldestKey === undefined) break;
+          this.hits.delete(oldestKey);
+        }
+      }
       this.hits.set(key, { count: 1, windowStart: nowMs });
       return true;
     }
@@ -160,12 +176,12 @@ export async function routeAdminApiRequest(
 
   if (pathname === "/api/admin/health" && method === "GET") {
     if (!isOperatorOrAdmin(admin)) return forbiddenResponse();
-    return handleGetHealth(deps.repository);
+    return handleGetHealth(deps.repository, undefined, admin);
   }
 
   if (pathname === "/api/admin/health/nodes" && method === "GET") {
     if (!isOperatorOrAdmin(admin)) return forbiddenResponse();
-    return handleGetHealthNodes(deps.repository);
+    return handleGetHealthNodes(deps.repository, undefined, admin);
   }
 
   if (pathname === "/api/admin/releases/status" && method === "GET") {
@@ -212,7 +228,7 @@ export async function routeAdminApiRequest(
 
   if (pathname === "/api/admin/health/alerts" && method === "GET") {
     if (!isOperatorOrAdmin(admin)) return forbiddenResponse();
-    return handleListHealthAlerts(deps.repository, url.searchParams.get("status"));
+    return handleListHealthAlerts(deps.repository, url.searchParams.get("status"), admin);
   }
 
   if (pathname === "/api/admin/enrollments" && method === "POST") {
@@ -269,7 +285,7 @@ export async function routeAdminApiRequest(
 
   if (pathname === "/api/admin/triage" && method === "POST") {
     if (!isOperatorOrAdmin(admin)) return forbiddenResponse();
-    return handleAdminRunTriage(parsedBody, deps.repository, deps.llmClient);
+    return handleAdminRunTriage(parsedBody, deps.repository, deps.llmClient, admin);
   }
 
   if (pathname === "/api/admin/updates/releases" && method === "POST") {
@@ -288,7 +304,7 @@ export async function routeAdminApiRequest(
 
   if (pathname === "/api/admin/itop/assets" && method === "GET") {
     if (!isOperatorOrAdmin(admin)) return forbiddenResponse();
-    return handleListItopAssets(deps.repository);
+    return handleListItopAssets(deps.repository, admin);
   }
 
   if (pathname === "/api/admin/websites" && method === "GET") {
@@ -331,7 +347,7 @@ export async function routeAdminApiRequest(
 
   if (pathname === "/api/admin/itop/diff" && method === "GET") {
     if (!isOperatorOrAdmin(admin)) return forbiddenResponse();
-    return handleItopDiff(url.searchParams.get("type"), deps.repository);
+    return handleItopDiff(url.searchParams.get("type"), deps.repository, admin);
   }
 
   if (pathname === "/api/admin/itop/baseline/autofill" && method === "POST") {
@@ -346,7 +362,7 @@ export async function routeAdminApiRequest(
 
   if (pathname === "/api/admin/reports" && method === "GET") {
     if (!isOperatorOrAdmin(admin)) return forbiddenResponse();
-    return handleListReports(deps.repository);
+    return handleListReports(deps.repository, admin);
   }
 
   const reportDownloadMatch = REPORT_DOWNLOAD_REGEX.exec(pathname);

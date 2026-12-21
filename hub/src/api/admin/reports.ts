@@ -1,3 +1,4 @@
+import { forbiddenResponse, getEffectiveScope } from "../../auth/rbac.ts";
 import type {
   HubRepository,
   ReportArtifactRecord,
@@ -36,7 +37,14 @@ function safeDownloadFilename(filename: string): string {
 
 export async function handleListReports(
   repository: HubRepository,
+  admin?: VerifiedAdminIdentity,
 ): Promise<AdminHttpResponse> {
+  if (admin) {
+    const scope = getEffectiveScope(admin);
+    if (scope.role !== "admin" && !scope.allAccess) {
+      return forbiddenResponse("Fleet-wide Laptri reports require admin or all-access permissions.");
+    }
+  }
   const artifacts = await repository.listReportArtifacts();
   return {
     statusCode: 200,
@@ -50,6 +58,10 @@ export async function handleDownloadReport(
   repository: HubRepository,
   now: Date = new Date(),
 ): Promise<AdminHttpResponse> {
+  const scope = getEffectiveScope(admin);
+  if (scope.role !== "admin" && !scope.allAccess) {
+    return forbiddenResponse("Fleet-wide Laptri reports require admin or all-access permissions.");
+  }
   const artifact = await repository.getReportArtifact(reportId);
   if (!artifact) {
     return { statusCode: 404, body: { error: "report_not_found" } };

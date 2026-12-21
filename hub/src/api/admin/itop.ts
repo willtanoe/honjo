@@ -1,3 +1,4 @@
+import { canAccessNode, forbiddenResponse, getEffectiveScope } from "../../auth/rbac.ts";
 import type {
   AssetProfilePatch,
   HubRepository,
@@ -79,8 +80,17 @@ function parseAssetPatch(
 
 export async function handleListItopAssets(
   repository: HubRepository,
+  identity?: VerifiedAdminIdentity,
 ): Promise<AdminHttpResponse> {
-  const assets = await repository.listAssetNodes();
+  const allAssets = await repository.listAssetNodes();
+  const scope = identity ? getEffectiveScope(identity) : null;
+  const restrictByScope = Boolean(
+    scope && scope.role !== "admin" && !scope.allAccess,
+  );
+  const assets =
+    restrictByScope && identity
+      ? allAssets.filter((asset) => canAccessNode(identity, asset.node.id))
+      : allAssets;
   const healthByNode = new Map<
     string,
     {
@@ -117,6 +127,9 @@ export async function handlePatchItopAsset(
   parsedBody: unknown,
   repository: HubRepository,
 ): Promise<AdminHttpResponse> {
+  if (!canAccessNode(admin, nodeId)) {
+    return forbiddenResponse(`Node '${nodeId}' is outside your access scope.`);
+  }
   const parsed = parseAssetPatch(parsedBody);
   if (!parsed.ok) {
     return { statusCode: 400, body: { error: "invalid_asset_profile", message: parsed.error } };
@@ -130,6 +143,16 @@ export async function handlePatchItopAsset(
   if (!asset) {
     return { statusCode: 404, body: { error: "node_not_found" } };
   }
+  await repository.appendAuditLog({
+    actorType: "admin",
+    actorId: admin.adminId,
+    action: "itop.asset_profile_updated",
+    nodeId,
+    metadataJson: {
+      node_id: nodeId,
+      fields: Object.keys(parsed.patch),
+    },
+  });
   return {
     statusCode: 200,
     body: {
@@ -283,6 +306,10 @@ export async function handleUploadItopBaseline(
   repository: HubRepository,
   now: Date = new Date(),
 ): Promise<AdminHttpResponse> {
+  const scope = getEffectiveScope(admin);
+  if (scope.role !== "admin" && !scope.allAccess) {
+    return forbiddenResponse("Only admin or all-access operators may upload global iTop baselines.");
+  }
   const type = rawType ?? "";
   if (!isItopExportType(type)) {
     return {
@@ -349,6 +376,7 @@ export async function handleUploadItopBaseline(
 export async function handleItopDiff(
   rawType: string | null,
   repository: HubRepository,
+  identity?: VerifiedAdminIdentity,
 ): Promise<AdminHttpResponse> {
   const type = rawType ?? "";
   if (!isItopExportType(type)) {
@@ -357,10 +385,18 @@ export async function handleItopDiff(
       body: { error: "invalid_export_type", allowed: ["servers", "services", "domains"] },
     };
   }
-  const [assets, baseline] = await Promise.all([
+  const [allAssets, baseline] = await Promise.all([
     repository.listAssetNodes(),
     repository.getLatestItopBaseline(type),
   ]);
+  const scope = identity ? getEffectiveScope(identity) : null;
+  const restrictByScope = Boolean(
+    scope && scope.role !== "admin" && !scope.allAccess,
+  );
+  const assets =
+    restrictByScope && identity
+      ? allAssets.filter((asset) => canAccessNode(identity, asset.node.id))
+      : allAssets;
   if (!baseline) {
     const emptyBaseline = {
       import: {
@@ -375,24 +411,32 @@ export async function handleItopDiff(
       rows: [],
     };
     const result = reconcileAssets(type, assets, emptyBaseline);
+    const items =
+      restrictByScope && identity
+        ? result.items.filter((item) => Boolean(item.node_id && canAccessNode(identity, item.node_id)))
+        : result.items;
     return {
       statusCode: 200,
       body: {
         asset_type: type,
         baseline: null,
         summary: result.summary,
-        items: result.items.map(serializeReconciledItem),
+        items: items.map(serializeReconciledItem),
       },
     };
   }
   const result = reconcileAssets(type, assets, baseline);
+  const items =
+    restrictByScope && identity
+      ? result.items.filter((item) => Boolean(item.node_id && canAccessNode(identity, item.node_id)))
+      : result.items;
   return {
     statusCode: 200,
     body: {
       asset_type: type,
       baseline: serializeBaselineImport(baseline.import),
       summary: result.summary,
-      items: result.items.map(serializeReconciledItem),
+      items: items.map(serializeReconciledItem),
     },
   };
 }
@@ -426,7 +470,12 @@ export async function handleItopAutofill(
     types = [...ALL_EXPORT_TYPES];
   }
 
-  const assets = await repository.listAssetNodes();
+  const allAssets = await repository.listAssetNodes();
+  const scope = getEffectiveScope(admin);
+  const restrictByScope = scope.role !== "admin" && !scope.allAccess;
+  const assets = restrictByScope
+    ? allAssets.filter((asset) => canAccessNode(admin, asset.node.id))
+    : allAssets;
   const updated: { readonly node_id: string; readonly fields: readonly string[] }[] = [];
   for (const type of types) {
     const baseline = await repository.getLatestItopBaseline(type);
@@ -436,6 +485,9 @@ export async function handleItopAutofill(
     const result = reconcileAssets(type, assets, baseline);
     const patches = computeAutofillPatches(type, result);
     for (const patch of patches) {
+      if (!canAccessNode(admin, patch.node_id)) {
+        continue;
+      }
       await repository.upsertAssetProfile(patch.node_id, patch.patch, now);
       updated.push({ node_id: patch.node_id, fields: patch.fields });
     }
@@ -480,7 +532,12 @@ export async function handleItopExport(
       body: { error: "invalid_export_mode", allowed: ["full", "delta"] },
     };
   }
-  const assets = await repository.listAssetNodes();
+  const allAssets = await repository.listAssetNodes();
+  const scope = getEffectiveScope(admin);
+  const restrictByScope = scope.role !== "admin" && !scope.allAccess;
+  const assets = restrictByScope
+    ? allAssets.filter((asset) => canAccessNode(admin, asset.node.id))
+    : allAssets;
   const baseline = await repository.getLatestItopBaseline(type);
   let csv: string;
   let baselineUsed = false;

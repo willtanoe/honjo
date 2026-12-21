@@ -1,3 +1,4 @@
+import { canAccessNode, getEffectiveScope } from "../../auth/rbac.ts";
 import { getActiveUpdateProgress } from "../../engine/updates/progress.ts";
 import {
   compareSemver,
@@ -9,6 +10,7 @@ import {
   resolveHealthThresholds,
   syncStaleNodeOfflineAlerts,
 } from "../../engine/health/evaluator.ts";
+import type { VerifiedAdminIdentity } from "../../security/admin-auth.ts";
 
 export interface AdminHttpResponse {
   readonly statusCode: number;
@@ -86,16 +88,33 @@ export function serializeHealthAlert(alert: HealthAlertRecord): Record<string, u
 export async function handleGetHealth(
   repository: HubRepository,
   now: Date = new Date(),
+  identity?: VerifiedAdminIdentity,
 ): Promise<AdminHttpResponse> {
   const thresholds = resolveHealthThresholds();
   await syncStaleNodeOfflineAlerts(repository, now, thresholds);
 
-  const [states, openAlerts, assets, releases] = await Promise.all([
+  const [allStates, allOpenAlerts, allAssets, releases] = await Promise.all([
     repository.listNodeHealthStates(),
     repository.listHealthAlerts({ status: "open" }),
     repository.listAssetNodes(),
     repository.listUpdateReleases().catch(() => []),
   ]);
+  const scope = identity ? getEffectiveScope(identity) : null;
+  const restrictByScope = Boolean(
+    scope && scope.role !== "admin" && !scope.allAccess,
+  );
+  const assets =
+    restrictByScope && identity
+      ? allAssets.filter((asset) => canAccessNode(identity, asset.node.id))
+      : allAssets;
+  const states =
+    restrictByScope && identity
+      ? allStates.filter((state) => canAccessNode(identity, state.nodeId))
+      : allStates;
+  const openAlerts =
+    restrictByScope && identity
+      ? allOpenAlerts.filter((alert) => canAccessNode(identity, alert.nodeId))
+      : allOpenAlerts;
   const stateByNode = new Map(states.map((state) => [state.nodeId, state]));
 
   const webhosts = assets.map((asset) => {
@@ -201,8 +220,9 @@ export async function handleGetHealth(
 export async function handleGetHealthNodes(
   repository: HubRepository,
   now: Date = new Date(),
+  identity?: VerifiedAdminIdentity,
 ): Promise<AdminHttpResponse> {
-  const health = await handleGetHealth(repository, now);
+  const health = await handleGetHealth(repository, now, identity);
   return {
     statusCode: health.statusCode,
     body: {
@@ -215,12 +235,21 @@ export async function handleGetHealthNodes(
 export async function handleListHealthAlerts(
   repository: HubRepository,
   statusParam: string | null,
+  identity?: VerifiedAdminIdentity,
 ): Promise<AdminHttpResponse> {
   const status =
     statusParam === "resolved" || statusParam === "all" || statusParam === "open"
       ? statusParam
       : "open";
-  const alerts = await repository.listHealthAlerts({ status });
+  const allAlerts = await repository.listHealthAlerts({ status });
+  const scope = identity ? getEffectiveScope(identity) : null;
+  const restrictByScope = Boolean(
+    scope && scope.role !== "admin" && !scope.allAccess,
+  );
+  const alerts =
+    restrictByScope && identity
+      ? allAlerts.filter((alert) => canAccessNode(identity, alert.nodeId))
+      : allAlerts;
   return {
     statusCode: 200,
     body: { alerts: alerts.map(serializeHealthAlert) },
