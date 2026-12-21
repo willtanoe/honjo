@@ -1,4 +1,6 @@
+import { canAccessDomain } from "../../auth/rbac.ts";
 import type { HubRepository } from "../../db/repository.ts";
+import type { VerifiedAdminIdentity } from "../../security/admin-auth.ts";
 import type { AdminHttpResponse } from "./acc.ts";
 
 export interface WebsiteInventoryEntry {
@@ -16,6 +18,7 @@ export interface WebsiteInventoryEntry {
 
 export async function handleListWebsites(
   repository: HubRepository,
+  identity?: VerifiedAdminIdentity,
 ): Promise<AdminHttpResponse> {
   const assets = await repository.listAssetNodes();
   const websites: WebsiteInventoryEntry[] = [];
@@ -25,9 +28,13 @@ export async function handleListWebsites(
   for (const asset of assets) {
     const nodeId = asset.node.id;
     const agentVersion = asset.node.agentVersion || null;
-    webhostCounts.set(nodeId, asset.domains.length);
+    let visibleCount = 0;
 
     for (const d of asset.domains) {
+      if (identity && !canAccessDomain(identity, nodeId, d.domain)) {
+        continue;
+      }
+      visibleCount += 1;
       const ext = d as unknown as {
         isLive?: boolean | null;
         liveReason?: string | null;
@@ -53,6 +60,9 @@ export async function handleListWebsites(
         web_server: d.webServer,
         ssl_enabled: sslEnabled,
       });
+    }
+    if (visibleCount > 0) {
+      webhostCounts.set(nodeId, visibleCount);
     }
   }
 

@@ -1,3 +1,4 @@
+import { VIEWER_ALLOWED_TOOLS } from "../../auth/rbac.ts";
 import { randomUUID } from "node:crypto";
 import type { DiagnosticTask } from "../../contracts/types.ts";
 import { validateDiagnosticTask } from "../../contracts/validator.ts";
@@ -87,6 +88,7 @@ export async function startWebhostChatSession(
   focusDomain: string | null,
   adminActor: string,
   now: Date = new Date(),
+  userId?: string,
 ): Promise<ChatSessionRecord> {
   const trimmedNode = nodeId.trim();
   const asset = await repository.getAssetNode(trimmedNode);
@@ -114,6 +116,7 @@ export async function startWebhostChatSession(
 
   const session = await repository.createChatSession(
     {
+      ...(userId ? { userId } : {}),
       domain,
       nodeId: asset.node.id,
       scopedDocroot,
@@ -191,6 +194,7 @@ export async function executeScopedChatTurn(
   options?: {
     readonly diagnosticWaitMs?: number;
     readonly pollIntervalMs?: number;
+    readonly userRole?: "admin" | "operator" | "viewer";
   },
 ): Promise<ScopedChatTurnResult> {
   const session = await repository.getChatSession(sessionId);
@@ -227,7 +231,13 @@ export async function executeScopedChatTurn(
   const siteCount = asset?.domains.length ?? 0;
   const globalPhpRuntimes =
     asset?.latestTelemetry?.hardwareInfoJson?.php_runtimes ?? [];
-  const hostedDomains = (asset?.domains ?? []).slice(0, 50).map((d) => {
+  const isViewer = options?.userRole === "viewer";
+  const sourceDomains = isViewer && hasFocusDomain
+    ? (asset?.domains ?? []).filter(
+        (d) => d.domain.toLowerCase() === session.domain.toLowerCase(),
+      )
+    : asset?.domains ?? [];
+  const hostedDomains = sourceDomains.slice(0, 50).map((d) => {
     const ext = d as unknown as {
       isLive?: boolean | null;
       phpRuntime?: string | null;
@@ -307,6 +317,12 @@ export async function executeScopedChatTurn(
       : null;
 
   for (const call of isGeneralSession ? [] : llmOut.diagnostic_calls) {
+    if (isViewer && !VIEWER_ALLOWED_TOOLS.has(call.tool)) {
+      rejectedDiagnostics.push(
+        `${call.tool}: viewer role is restricted to site-home read-only tools`,
+      );
+      continue;
+    }
     const isHostWideTool =
       call.tool === "check_persistence" || call.tool === "check_node_services";
     if (isWebhostWideSession && !isHostWideTool && !matchedHostedDomain) {
@@ -394,7 +410,7 @@ export async function executeScopedChatTurn(
     );
   }
 
-  if (!isGeneralSession && llmOut.proposed_plan !== null) {
+  if (!isGeneralSession && !isViewer && llmOut.proposed_plan !== null) {
     const domainDocroots = new Map<string, string>();
     if (hasFocusDomain) {
       domainDocroots.set(session.domain.toLowerCase(), session.scopedDocroot);

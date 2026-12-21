@@ -1,3 +1,9 @@
+import {
+  canAccessDomain,
+  canAccessNode,
+  forbiddenResponse,
+  getEffectiveScope,
+} from "../../auth/rbac.ts";
 import type { ChatSessionRecord, HubRepository } from "../../db/repository.ts";
 import type { LlmProviderClient } from "../../engine/llm/client.ts";
 import {
@@ -94,17 +100,32 @@ async function serializeChatSession(
   };
 }
 
+function ownsChatSession(
+  session: ChatSessionRecord,
+  identity?: VerifiedAdminIdentity,
+): boolean {
+  if (!identity) {
+    return true;
+  }
+  const scope = getEffectiveScope(identity);
+  if (session.userId) {
+    return session.userId === scope.userId;
+  }
+  return session.createdBy === scope.username;
+}
+
 export async function handleListChatSessions(
   repository: HubRepository,
   limitParam: number = 50,
+  identity?: VerifiedAdminIdentity,
 ): Promise<AdminHttpResponse> {
   if (!repository.listChatSessions) {
     return { statusCode: 200, body: { sessions: [] } };
   }
   const all = await repository.listChatSessions(limitParam);
-  // Keep general Laptri sessions out of the webhost investigation sidebar.
+  // Keep general Laptri sessions out of the webhost investigation sidebar and isolate per user.
   const sessions = all
-    .filter((s) => s.nodeId.length > 0)
+    .filter((s) => s.nodeId.length > 0 && ownsChatSession(s, identity))
     .map((s) => ({
       id: s.id,
       title: deriveSessionTitle(s),
@@ -124,9 +145,17 @@ export async function handleListChatSessions(
 export async function handleDeleteChatSession(
   sessionId: string,
   repository: HubRepository,
+  identity?: VerifiedAdminIdentity,
 ): Promise<AdminHttpResponse> {
   if (!repository.deleteChatSession) {
     return { statusCode: 501, body: { error: "delete_chat_session_unsupported" } };
+  }
+  const existing = await repository.getChatSession(sessionId);
+  if (!existing) {
+    return { statusCode: 404, body: { error: "chat_session_not_found" } };
+  }
+  if (!ownsChatSession(existing, identity)) {
+    return forbiddenResponse("You can only delete your own chat sessions.");
   }
   const deleted = await repository.deleteChatSession(sessionId);
   if (!deleted) {
@@ -212,13 +241,28 @@ export async function handleCreateChatSession(
         : "";
   const domain = rawDomain.trim();
 
+  const scope = getEffectiveScope(admin);
+
   if (nodeId.length > 0) {
+    if (scope.role === "viewer" && domain.length === 0) {
+      return forbiddenResponse(
+        "Viewer role must select a specific website; webhost-wide chat is disabled.",
+      );
+    }
+    if (domain.length > 0 && !canAccessDomain(admin, nodeId, domain)) {
+      return forbiddenResponse(`Domain '${domain}' on '${nodeId}' is outside your access scope.`);
+    }
+    if (domain.length === 0 && !canAccessNode(admin, nodeId)) {
+      return forbiddenResponse(`Webhost '${nodeId}' is outside your access scope.`);
+    }
     try {
       const session = await startWebhostChatSession(
         repository,
         nodeId,
         domain.length > 0 ? domain : null,
         admin.adminId,
+        new Date(),
+        scope.userId,
       );
       return {
         statusCode: 201,
@@ -239,6 +283,9 @@ export async function handleCreateChatSession(
   }
 
   if (domain.length === 0) {
+    if (scope.role === "viewer") {
+      return forbiddenResponse("Viewer role must select a specific website.");
+    }
     const session = await startGeneralChatSession(repository, admin.adminId);
     return {
       statusCode: 201,
@@ -270,10 +317,14 @@ export async function handleCreateChatSession(
 export async function handleGetChatSession(
   sessionId: string,
   repository: HubRepository,
+  identity?: VerifiedAdminIdentity,
 ): Promise<AdminHttpResponse> {
   const session = await repository.getChatSession(sessionId);
   if (!session) {
     return { statusCode: 404, body: { error: "chat_session_not_found" } };
+  }
+  if (!ownsChatSession(session, identity)) {
+    return forbiddenResponse("You can only access your own chat sessions.");
   }
   return {
     statusCode: 200,
@@ -288,6 +339,22 @@ export async function handlePostChatMessage(
   repository: HubRepository,
   llmClient: LlmProviderClient,
 ): Promise<AdminHttpResponse> {
+  const existingSession = await repository.getChatSession(sessionId);
+  if (!existingSession) {
+    return { statusCode: 404, body: { error: "chat_session_not_found" } };
+  }
+  if (!ownsChatSession(existingSession, admin)) {
+    return forbiddenResponse("You can only post messages to your own chat sessions.");
+  }
+  const scope = getEffectiveScope(admin);
+  if (
+    scope.role === "viewer" &&
+    (existingSession.domain.length === 0 ||
+      !canAccessDomain(admin, existingSession.nodeId, existingSession.domain))
+  ) {
+    return forbiddenResponse("This chat session is outside your viewer access scope.");
+  }
+
   const bodyObj =
     typeof rawBody === "object" && rawBody !== null
       ? (rawBody as Record<string, unknown>)
@@ -306,6 +373,8 @@ export async function handlePostChatMessage(
       sessionId,
       message,
       admin.adminId,
+      new Date(),
+      { userRole: scope.role },
     );
 
     return {

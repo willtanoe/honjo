@@ -41,6 +41,18 @@ import {
 import { handleDownloadReport, handleListReports } from "./reports.ts";
 import { handleAdminRunTriage } from "./triage.ts";
 import { handleListUpdateReleases, handlePublishUpdateRelease, handleRolloutAgentUpdate } from "./updates.ts";
+import {
+  forbiddenResponse,
+  getEffectiveScope,
+  isAdminRole,
+  isOperatorOrAdmin,
+} from "../../auth/rbac.ts";
+import {
+  handleCreateUser,
+  handleDeleteUser,
+  handleListUsers,
+  handleUpdateUser,
+} from "./users.ts";
 import { handleListWebsites } from "./websites.ts";
 
 const APPROVE_JOB_REGEX = /^\/api\/admin\/acc\/jobs\/([^/]+)\/approve$/;
@@ -50,6 +62,7 @@ const CHAT_MESSAGES_REGEX =
   /^\/api\/admin\/chat\/sessions\/([^/]+)\/messages$/;
 const ITOP_ASSET_NODE_REGEX = /^\/api\/admin\/itop\/assets\/([^/]+)$/;
 const REPORT_DOWNLOAD_REGEX = /^\/api\/admin\/reports\/([^/]+)\/download$/;
+const USER_ID_REGEX = /^\/api\/admin\/users\/([^/]+)$/;
 
 export interface AdminRouterDeps {
   readonly repository: HubRepository;
@@ -69,15 +82,48 @@ export async function routeAdminApiRequest(
 ): Promise<AdminHttpResponse> {
   const pathname = url.pathname;
 
+  if (pathname === "/api/admin/me" && method === "GET") {
+    const scope = getEffectiveScope(admin);
+    return {
+      statusCode: 200,
+      body: {
+        authenticated: true,
+        id: scope.userId,
+        username: scope.username,
+        role: scope.role,
+        all_access: scope.allAccess,
+        allowed_node_ids: [...scope.allowedNodeIds],
+        allowed_domains: [...scope.allowedDomains],
+      },
+    };
+  }
+
+  if (pathname === "/api/admin/users" && method === "GET") {
+    return handleListUsers(admin, deps.repository);
+  }
+  if (pathname === "/api/admin/users" && method === "POST") {
+    return handleCreateUser(admin, parsedBody, deps.repository);
+  }
+  const userMatch = USER_ID_REGEX.exec(pathname);
+  if (userMatch?.[1] && method === "PATCH") {
+    return handleUpdateUser(admin, decodeURIComponent(userMatch[1]), parsedBody, deps.repository);
+  }
+  if (userMatch?.[1] && method === "DELETE") {
+    return handleDeleteUser(admin, decodeURIComponent(userMatch[1]), deps.repository);
+  }
+
   if (pathname === "/api/admin/health" && method === "GET") {
+    if (!isOperatorOrAdmin(admin)) return forbiddenResponse();
     return handleGetHealth(deps.repository);
   }
 
   if (pathname === "/api/admin/health/nodes" && method === "GET") {
+    if (!isOperatorOrAdmin(admin)) return forbiddenResponse();
     return handleGetHealthNodes(deps.repository);
   }
 
   if (pathname === "/api/admin/releases/status" && method === "GET") {
+    if (!isAdminRole(admin)) return forbiddenResponse("Only admin users may manage releases.");
     if (!deps.releases) {
       return {
         statusCode: 200,
@@ -97,6 +143,7 @@ export async function routeAdminApiRequest(
   }
 
   if (pathname === "/api/admin/updates/rollout" && method === "POST") {
+    if (!isAdminRole(admin)) return forbiddenResponse("Only admin users may trigger agent updates.");
     return handleRolloutAgentUpdate(
       admin,
       parsedBody,
@@ -107,6 +154,7 @@ export async function routeAdminApiRequest(
   }
 
   if (pathname === "/api/admin/releases/sync" && method === "POST") {
+    if (!isAdminRole(admin)) return forbiddenResponse("Only admin users may sync releases.");
     if (!deps.releases) {
       return {
         statusCode: 503,
@@ -117,10 +165,12 @@ export async function routeAdminApiRequest(
   }
 
   if (pathname === "/api/admin/health/alerts" && method === "GET") {
+    if (!isOperatorOrAdmin(admin)) return forbiddenResponse();
     return handleListHealthAlerts(deps.repository, url.searchParams.get("status"));
   }
 
   if (pathname === "/api/admin/enrollments" && method === "POST") {
+    if (!isAdminRole(admin)) return forbiddenResponse("Only admin users may enroll nodes.");
     return handleCreateEnrollment(
       admin,
       parsedBody,
@@ -130,10 +180,12 @@ export async function routeAdminApiRequest(
   }
 
   if (pathname === "/api/admin/enrollments" && method === "GET") {
+    if (!isAdminRole(admin)) return forbiddenResponse("Only admin users may view enrollments.");
     return handleListEnrollments(deps.repository);
   }
 
   if (pathname === "/api/admin/acc/jobs" && method === "GET") {
+    if (!isOperatorOrAdmin(admin)) return forbiddenResponse();
     const statusParam = url.searchParams.get("status") ?? undefined;
     const severityParam = url.searchParams.get("severity") ?? undefined;
     return handleListAccJobs(deps.repository, {
@@ -144,6 +196,7 @@ export async function routeAdminApiRequest(
 
   const approveMatch = APPROVE_JOB_REGEX.exec(pathname);
   if (approveMatch?.[1] && method === "POST") {
+    if (!isOperatorOrAdmin(admin)) return forbiddenResponse("Viewer role cannot approve remediation jobs.");
     return handleApproveAccJob(
       admin,
       approveMatch[1],
@@ -155,6 +208,7 @@ export async function routeAdminApiRequest(
 
   const rejectMatch = REJECT_JOB_REGEX.exec(pathname);
   if (rejectMatch?.[1] && method === "POST") {
+    if (!isOperatorOrAdmin(admin)) return forbiddenResponse("Viewer role cannot reject remediation jobs.");
     return handleRejectAccJob(
       admin,
       rejectMatch[1],
@@ -164,27 +218,32 @@ export async function routeAdminApiRequest(
   }
 
   if (pathname === "/api/admin/triage" && method === "POST") {
+    if (!isOperatorOrAdmin(admin)) return forbiddenResponse();
     return handleAdminRunTriage(parsedBody, deps.repository, deps.llmClient);
   }
 
   if (pathname === "/api/admin/updates/releases" && method === "POST") {
+    if (!isAdminRole(admin)) return forbiddenResponse("Only admin users may publish update releases.");
     return handlePublishUpdateRelease(parsedBody, deps.repository);
   }
 
   if (pathname === "/api/admin/updates/releases" && method === "GET") {
+    if (!isAdminRole(admin)) return forbiddenResponse("Only admin users may view update releases.");
     return handleListUpdateReleases(deps.repository);
   }
 
   if (pathname === "/api/admin/itop/assets" && method === "GET") {
+    if (!isOperatorOrAdmin(admin)) return forbiddenResponse();
     return handleListItopAssets(deps.repository);
   }
 
   if (pathname === "/api/admin/websites" && method === "GET") {
-    return handleListWebsites(deps.repository);
+    return handleListWebsites(deps.repository, admin);
   }
 
   const itopAssetMatch = ITOP_ASSET_NODE_REGEX.exec(pathname);
   if (itopAssetMatch?.[1] && method === "PATCH") {
+    if (!isOperatorOrAdmin(admin)) return forbiddenResponse();
     return handlePatchItopAsset(
       admin,
       decodeURIComponent(itopAssetMatch[1]),
@@ -194,6 +253,7 @@ export async function routeAdminApiRequest(
   }
 
   if (pathname === "/api/admin/itop/export" && method === "GET") {
+    if (!isOperatorOrAdmin(admin)) return forbiddenResponse();
     return handleItopExport(
       admin,
       url.searchParams.get("type"),
@@ -203,6 +263,7 @@ export async function routeAdminApiRequest(
   }
 
   if (pathname === "/api/admin/itop/baseline" && method === "POST") {
+    if (!isOperatorOrAdmin(admin)) return forbiddenResponse();
     return handleUploadItopBaseline(
       admin,
       url.searchParams.get("type"),
@@ -213,10 +274,12 @@ export async function routeAdminApiRequest(
   }
 
   if (pathname === "/api/admin/itop/diff" && method === "GET") {
+    if (!isOperatorOrAdmin(admin)) return forbiddenResponse();
     return handleItopDiff(url.searchParams.get("type"), deps.repository);
   }
 
   if (pathname === "/api/admin/itop/baseline/autofill" && method === "POST") {
+    if (!isOperatorOrAdmin(admin)) return forbiddenResponse();
     return handleItopAutofill(
       admin,
       url.searchParams.get("type"),
@@ -226,11 +289,13 @@ export async function routeAdminApiRequest(
   }
 
   if (pathname === "/api/admin/reports" && method === "GET") {
+    if (!isOperatorOrAdmin(admin)) return forbiddenResponse();
     return handleListReports(deps.repository);
   }
 
   const reportDownloadMatch = REPORT_DOWNLOAD_REGEX.exec(pathname);
   if (reportDownloadMatch?.[1] && method === "GET") {
+    if (!isOperatorOrAdmin(admin)) return forbiddenResponse();
     return handleDownloadReport(
       admin,
       decodeURIComponent(reportDownloadMatch[1]),
@@ -245,7 +310,7 @@ export async function routeAdminApiRequest(
   if (pathname === "/api/admin/chat/sessions" && method === "GET") {
     const rawLimit = Number.parseInt(url.searchParams.get("limit") ?? "50", 10);
     const limit = Number.isFinite(rawLimit) ? rawLimit : 50;
-    return handleListChatSessions(deps.repository, limit);
+    return handleListChatSessions(deps.repository, limit, admin);
   }
 
   if (pathname === "/api/admin/chat/sessions" && method === "POST") {
@@ -254,11 +319,11 @@ export async function routeAdminApiRequest(
 
   const getSessionMatch = CHAT_SESSION_REGEX.exec(pathname);
   if (getSessionMatch?.[1] && method === "GET") {
-    return handleGetChatSession(getSessionMatch[1], deps.repository);
+    return handleGetChatSession(getSessionMatch[1], deps.repository, admin);
   }
 
   if (getSessionMatch?.[1] && method === "DELETE") {
-    return handleDeleteChatSession(getSessionMatch[1], deps.repository);
+    return handleDeleteChatSession(getSessionMatch[1], deps.repository, admin);
   }
 
   const postMsgMatch = CHAT_MESSAGES_REGEX.exec(pathname);

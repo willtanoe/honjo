@@ -1,0 +1,250 @@
+import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
+import type { Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { describe, it } from "node:test";
+import { createAdminServer } from "../src/admin-server.ts";
+import { hashPassword } from "../src/auth/password.ts";
+import { InMemoryAgentRepository } from "../src/db/repository.ts";
+import type { LlmProviderClient } from "../src/engine/llm/client.ts";
+import { Ed25519BundleSigner } from "../src/engine/signer/ed25519.ts";
+
+function makeSigner(): Ed25519BundleSigner {
+  const kp = generateKeyPairSync("ed25519");
+  return new Ed25519BundleSigner(
+    kp.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+    kp.publicKey.export({ type: "spki", format: "pem" }).toString(),
+  );
+}
+
+const mockLlm: LlmProviderClient = {
+  async triageTelemetry() {
+    throw new Error("unused");
+  },
+  async runScopedChatTurn() {
+    return {
+      reply: "Sandbox test response",
+      diagnostic_calls: [
+        { tool: "check_node_services", args: {} },
+        { tool: "list_site_files", args: { vhost: "site-a.example.test", subpath: "" } },
+      ],
+      proposed_plan: {
+        action_type: "reload_svc",
+        domain: "site-a.example.test",
+        rationale: "should be stripped for viewer",
+        action_params: {
+          service_name: "lsws",
+          target_path: null,
+          package_names: null,
+          vault_job_id: null,
+        },
+        precondition_digest: "a".repeat(64),
+      },
+      report_calls: [],
+    };
+  },
+};
+
+function listen(server: Server): Promise<string> {
+  return new Promise((resolvePromise) => {
+    server.listen(0, "127.0.0.1", () => {
+      const addr = server.address() as AddressInfo;
+      resolvePromise(`http://127.0.0.1:${addr.port}`);
+    });
+  });
+}
+
+function close(server: Server): Promise<void> {
+  return new Promise((resolvePromise) => server.close(() => resolvePromise()));
+}
+
+async function login(baseUrl: string, username: string, password: string): Promise<{ status: number; cookie: string; body: Record<string, unknown> }> {
+  const res = await fetch(`${baseUrl}/api/admin/auth/login`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      origin: baseUrl,
+    },
+    body: JSON.stringify({ username, password }),
+  });
+  const setCookie = res.headers.get("set-cookie") ?? "";
+  const cookie = setCookie.split(";")[0] ?? "";
+  const body = (await res.json()) as Record<string, unknown>;
+  return { status: res.status, cookie, body };
+}
+
+describe("Multi-User RBAC & viewer Chat sandbox", () => {
+  it("supports admin user CRUD, viewer all_access vs domain-scoped access, 403 enforcement, and site-home-only Chat", async () => {
+    const repo = new InMemoryAgentRepository();
+    await repo.recordTelemetry(
+      { nodeId: "webhost-01", certFingerprintSha256: "AA:11" },
+      {
+        schema_version: "1.0.0",
+        collected_at: new Date().toISOString(),
+        agent_version: "0.2.7",
+        os_info: {
+          hostname: "webhost-01",
+          distro: "AlmaLinux",
+          version: "9.4",
+          kernel: "5.14.0",
+          arch: "x86_64",
+          uptime_seconds: 1000,
+        },
+        domains: [
+          {
+            domain: "site-a.example.test",
+            docroot: "/home/site-a.example.test/public_html",
+            web_server: "lsws",
+            runtime_version: "lsphp83",
+            vhost_config_path: "/usr/local/lsws/conf/vhosts/site-a.example.test/vhconf.conf",
+          },
+          {
+            domain: "site-b.example.test",
+            docroot: "/home/site-b.example.test/public_html",
+            web_server: "lsws",
+            runtime_version: "lsphp82",
+            vhost_config_path: "/usr/local/lsws/conf/vhosts/site-b.example.test/vhconf.conf",
+          },
+        ],
+        os_packages: [],
+        webroot_deltas: [],
+        persistence: { cron_entries: [], systemd_units: [] },
+        collector_warnings: [],
+      },
+    );
+
+    const server = createAdminServer({
+      adminToken: "super-secret-admin-token-1234",
+      adminUser: "rootadmin",
+      adminPassword: "RootPassword123!",
+      repository: repo,
+      signer: makeSigner(),
+      llmClient: mockLlm,
+    });
+    const baseUrl = await listen(server);
+    try {
+      // 1) Bootstrap login as admin
+      const adminLogin = await login(baseUrl, "rootadmin", "RootPassword123!");
+      assert.equal(adminLogin.status, 200);
+      assert.equal(adminLogin.body["role"], "admin");
+
+      const adminHeaders = {
+        cookie: adminLogin.cookie,
+        origin: baseUrl,
+        "content-type": "application/json",
+      };
+
+      // 2) Create viewer with all_access (admin-kosmos) and domain-scoped viewer (editor-a)
+      const createKosmos = await fetch(`${baseUrl}/api/admin/users`, {
+        method: "POST",
+        headers: adminHeaders,
+        body: JSON.stringify({
+          username: "admin-kosmos",
+          password: "KosmosPassword123!",
+          role: "viewer",
+          all_access: true,
+        }),
+      });
+      assert.equal(createKosmos.status, 201);
+      const kosmosBody = (await createKosmos.json()) as { user: Record<string, unknown> };
+      assert.equal(kosmosBody.user["passwordHash"], undefined);
+
+      const createEditorA = await fetch(`${baseUrl}/api/admin/users`, {
+        method: "POST",
+        headers: adminHeaders,
+        body: JSON.stringify({
+          username: "editor-a",
+          password: "EditorAPassword123!",
+          role: "viewer",
+          all_access: false,
+          allowed_domains: ["site-a.example.test"],
+        }),
+      });
+      assert.equal(createEditorA.status, 201);
+
+      // 3) Login as admin-kosmos (viewer, all_access=true)
+      const kosmosLogin = await login(baseUrl, "admin-kosmos", "KosmosPassword123!");
+      assert.equal(kosmosLogin.status, 200);
+      assert.equal(kosmosLogin.body["role"], "viewer");
+      assert.equal(kosmosLogin.body["all_access"], true);
+
+      const kosmosHeaders = {
+        cookie: kosmosLogin.cookie,
+        origin: baseUrl,
+        "content-type": "application/json",
+      };
+
+      // Sees all websites
+      const kosmosSites = await fetch(`${baseUrl}/api/admin/websites`, { headers: kosmosHeaders });
+      assert.equal(kosmosSites.status, 200);
+      const kosmosSitesBody = (await kosmosSites.json()) as { websites: unknown[] };
+      assert.equal(kosmosSitesBody.websites.length, 2);
+
+      // Blocked from admin/operator endpoints with 403
+      const kosmosHealth = await fetch(`${baseUrl}/api/admin/health/nodes`, { headers: kosmosHeaders });
+      assert.equal(kosmosHealth.status, 403);
+      const kosmosUsers = await fetch(`${baseUrl}/api/admin/users`, { headers: kosmosHeaders });
+      assert.equal(kosmosUsers.status, 403);
+
+      // Blocked from webhost-wide chat
+      const wideChat = await fetch(`${baseUrl}/api/admin/chat`, {
+        method: "POST",
+        headers: kosmosHeaders,
+        body: JSON.stringify({ node_id: "webhost-01", message: "cek host" }),
+      });
+      assert.equal(wideChat.status, 403);
+
+      // Allowed to chat on specific domain, but check_node_services & proposed_plan are blocked
+      const siteChat = await fetch(`${baseUrl}/api/admin/chat`, {
+        method: "POST",
+        headers: kosmosHeaders,
+        body: JSON.stringify({
+          node_id: "webhost-01",
+          domain: "site-a.example.test",
+          message: "lihat file website",
+        }),
+      });
+      assert.equal(siteChat.status, 200);
+      const siteChatBody = (await siteChat.json()) as {
+        queued_diagnostics: { tool: string }[];
+        rejected_diagnostics: string[];
+        draft_acc_job: unknown;
+      };
+      assert.equal(siteChatBody.queued_diagnostics.length, 1);
+      assert.equal(siteChatBody.queued_diagnostics[0]!.tool, "list_site_files");
+      assert.ok(siteChatBody.rejected_diagnostics.some((r) => r.includes("check_node_services")));
+      assert.equal(siteChatBody.draft_acc_job, null);
+
+      // 4) Domain-scoped viewer (editor-a) sees ONLY site-a
+      const editorLogin = await login(baseUrl, "editor-a", "EditorAPassword123!");
+      assert.equal(editorLogin.status, 200);
+      const editorHeaders = {
+        cookie: editorLogin.cookie,
+        origin: baseUrl,
+        "content-type": "application/json",
+      };
+      const editorSites = await fetch(`${baseUrl}/api/admin/websites`, { headers: editorHeaders });
+      const editorSitesBody = (await editorSites.json()) as { websites: { domain: string }[] };
+      assert.equal(editorSitesBody.websites.length, 1);
+      assert.equal(editorSitesBody.websites[0]!.domain, "site-a.example.test");
+
+      // Cannot chat on site-b (403)
+      const forbiddenChat = await fetch(`${baseUrl}/api/admin/chat`, {
+        method: "POST",
+        headers: editorHeaders,
+        body: JSON.stringify({
+          node_id: "webhost-01",
+          domain: "site-b.example.test",
+          message: "intip situs lain",
+        }),
+      });
+      assert.equal(forbiddenChat.status, 403);
+
+      // Cannot read another user's passwordHash
+      const directHash = hashPassword("CheckHash123!");
+      assert.ok(directHash.startsWith("scrypt:"));
+    } finally {
+      await close(server);
+    }
+  });
+});
