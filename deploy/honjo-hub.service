@@ -1,0 +1,28 @@
+[Unit]
+Description=Honjo Zero-Trust Hub Control Plane
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=honjo
+Group=honjo
+WorkingDirectory=/opt/honjo/hub
+EnvironmentFile=-/etc/honjo/hub.env
+ExecStart=/usr/bin/node /opt/honjo/hub/dist/main.js
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+ProtectKernelModules=true
+ReadWritePaths=/opt/honjo/hub/storage
+
+[Install]
+WantedBy=multi-user.target
