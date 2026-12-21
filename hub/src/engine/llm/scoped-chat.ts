@@ -25,6 +25,7 @@ import type { LlmProviderClient } from "./client.ts";
 
 export const MAX_DIAGNOSTIC_CALLS_PER_TURN = 8;
 const DIAGNOSTIC_TASK_TTL_SECONDS = 300;
+const EXPLICIT_REPORT_REQUEST_RE = /\b(laptri|laporan|triwulan|quarter|xlsx|excel|report)\b/i;
 
 export interface ScopedChatTurnResult {
   readonly session: ChatSessionRecord;
@@ -363,17 +364,29 @@ export async function executeScopedChatTurn(
         domainDocroots.set(hosted.domain.toLowerCase(), hosted.docroot);
       }
     }
+    const latestSnapshot = await repository.getLatestTelemetrySnapshot(
+      session.nodeId,
+    );
+    const validatedDryRunPackages = new Set<string>(
+      (latestSnapshot?.osPackagesJson ?? [])
+        .filter(
+          (p) =>
+            typeof p.candidate_version === "string" &&
+            p.candidate_version.length > 0 &&
+            p.candidate_version !== p.installed_version,
+        )
+        .map((p) => p.name),
+    );
     const policy = evaluateProposedPlan(llmOut.proposed_plan, {
       domainDocroots,
+      validatedDryRunPackages,
     });
     const planDomain =
       (hasFocusDomain ? session.domain : llmOut.proposed_plan.domain) ?? null;
 
     let digestOutcome: PreconditionDigestOutcome | null = null;
     if (policy.allowed) {
-      const snapshot = await repository.getLatestTelemetrySnapshot(
-        session.nodeId,
-      );
+      const snapshot = latestSnapshot;
       if (!snapshot) {
         digestOutcome = {
           ok: false,
@@ -467,7 +480,15 @@ export async function executeScopedChatTurn(
 
   const reportArtifacts: ReportArtifactRecord[] = [];
   const reportCalls = llmOut.report_calls ?? [];
-  if (reportCalls.length > 0) {
+  const sawUntrustedToolResult = session.messages.some(
+    (m) => m.role === "tool_result",
+  );
+  const explicitReportRequest = EXPLICIT_REPORT_REQUEST_RE.test(trimmedMsg);
+  if (reportCalls.length > 0 && sawUntrustedToolResult && !explicitReportRequest) {
+    rejectedDiagnostics.push(
+      "generate_laptri_xlsx: skipped automatic report generation after untrusted tool_result without explicit user request",
+    );
+  } else if (reportCalls.length > 0) {
     let drafter: LaptriNarrativeDrafter = createDeterministicNarrativeDrafter();
     for (const call of reportCalls.slice(0, 2)) {
       const title = call.title ?? undefined;
