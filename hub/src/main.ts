@@ -195,6 +195,8 @@ async function main(): Promise<void> {
 
   const adminUser = process.env["HONJO_ADMIN_USER"]?.trim();
   const adminPassword = process.env["HONJO_ADMIN_PASSWORD"];
+  const githubRepo = process.env["HONJO_GITHUB_REPO"]?.trim();
+  const githubToken = process.env["HONJO_GITHUB_TOKEN"]?.trim();
   const adminServer = createAdminServer({
     adminToken,
     ...(adminUser ? { adminUser } : {}),
@@ -209,6 +211,11 @@ async function main(): Promise<void> {
       ...(caKeyPem ? { caKeyPem } : {}),
       releasesDir,
       ...(existsSync(fallbackServiceFile) ? { fallbackServicePath: fallbackServiceFile } : {}),
+    },
+    releases: {
+      releasesDir,
+      ...(githubRepo ? { repo: githubRepo } : {}),
+      ...(githubToken ? { githubToken } : {}),
     },
   });
 

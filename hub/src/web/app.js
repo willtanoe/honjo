@@ -1851,9 +1851,56 @@
     drawer.hidden = false;
     const status = el("enroll-copy-status");
     if (status) status.textContent = "";
+    const syncStatus = el("enroll-sync-status");
+    if (syncStatus) syncStatus.textContent = "";
+    void loadReleaseMirrorStatus();
     void loadEnrollmentHistory();
     const input = el("enroll-node-id");
     if (input) input.focus();
+  }
+
+  async function loadReleaseMirrorStatus() {
+    const badge = el("enroll-mirror-badge");
+    const detail = el("enroll-mirror-detail");
+    if (!badge || !detail) return;
+    try {
+      const data = await apiCall("/api/admin/releases/status");
+      if (data.ready) {
+        badge.className = "pill badge-safe mono";
+        badge.textContent = data.version ? `v${data.version}` : "Ready";
+        const shortHash = data.sha256 ? `${String(data.sha256).slice(0, 12)}…` : "sha256 ok";
+        detail.textContent = `Binary ready · ${shortHash}`;
+      } else {
+        badge.className = "pill badge-drift mono";
+        badge.textContent = "Missing";
+        detail.textContent = "No agent binary in HONJO_RELEASES_DIR yet. Click Sync Latest Release.";
+      }
+    } catch {
+      badge.className = "pill badge-critical mono";
+      badge.textContent = "Unavailable";
+      detail.textContent = "Unable to check release mirror status.";
+    }
+  }
+
+  async function syncLatestRelease() {
+    const btn = el("btn-sync-release");
+    const status = el("enroll-sync-status");
+    if (!btn) return;
+    btn.disabled = true;
+    if (status) status.textContent = "Syncing…";
+    try {
+      const data = await apiCall("/api/admin/releases/sync", {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      if (status) status.textContent = `Synced v${data.version}`;
+      await loadReleaseMirrorStatus();
+    } catch (err) {
+      if (status) status.textContent = "Sync failed";
+      setError(err instanceof Error ? err.message : "Failed to sync latest release.");
+    } finally {
+      btn.disabled = false;
+    }
   }
 
   function closeEnrollDrawer() {
@@ -2063,6 +2110,21 @@
       const name = document.createElement("div");
       name.className = "mono";
       name.textContent = host.node_id;
+      const certDays =
+        typeof host.cert_days_remaining === "number"
+          ? host.cert_days_remaining
+          : typeof health.cert_days_remaining === "number"
+            ? health.cert_days_remaining
+            : null;
+      if (certDays !== null && certDays <= 30) {
+        const certBadge = document.createElement("span");
+        certBadge.className = `pill health-cert-badge mono ${certDays <= 0 ? "badge-critical" : "badge-drift"}`;
+        certBadge.textContent = certDays <= 0 ? "Cert Expired" : `Cert ${certDays}d left`;
+        if (host.cert_expires_at || health.cert_expires_at) {
+          certBadge.title = `mTLS certificate expires ${formatLocalTimestamp(host.cert_expires_at || health.cert_expires_at)}`;
+        }
+        name.appendChild(certBadge);
+      }
       const sub = document.createElement("div");
       sub.className = "cell-sub";
       sub.textContent = `${formatUptime(health.uptime_secs)} · ${host.site_count} sites`;
@@ -2501,6 +2563,11 @@
     if (el("btn-enroll-copy")) {
       el("btn-enroll-copy").addEventListener("click", () => {
         void copyEnrollCommand();
+      });
+    }
+    if (el("btn-sync-release")) {
+      el("btn-sync-release").addEventListener("click", () => {
+        void syncLatestRelease();
       });
     }
     document.addEventListener("visibilitychange", () => {

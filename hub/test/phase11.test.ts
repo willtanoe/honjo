@@ -16,6 +16,14 @@ import {
   type LlmProviderClient,
 } from "../src/index.ts";
 import { hashEnrollmentToken } from "../src/engine/enrollment/service.ts";
+import { computeCertDaysRemaining } from "../src/api/admin/health.ts";
+import {
+  AGENT_BINARY_NAME,
+  SHA256SUMS_NAME,
+  sha256Hex,
+  syncReleaseFromGitHub,
+  verifyBinarySha256,
+} from "../src/release-sync.ts";
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(TEST_DIR, "../..");
@@ -196,6 +204,9 @@ describe("Phase 9/11: Zero-Trust One-Line Node Enrollment & Release Mirror", () 
       assert.match(scriptRes.text, /NODE_ID='webhost-04'/);
       assert.match(scriptRes.text, /HONJO_HUB_URL=\$\{HUB_AGENT_URL\}/);
       assert.match(scriptRes.text, /openssl ecparam -name prime256v1 -genkey/);
+      assert.match(scriptRes.text, /\/usr\/local\/bin\/honjo-agent\.new/);
+      assert.match(scriptRes.text, /systemctl stop honjo-agent/);
+      assert.match(scriptRes.text, /mv -f \/usr\/local\/bin\/honjo-agent\.new \/usr\/local\/bin\/honjo-agent/);
 
       // GET install.sh must not consume the token.
       const listed = await callServer(server, "GET", "/api/admin/enrollments", { token: ADMIN_TOKEN });
@@ -282,6 +293,118 @@ describe("Phase 9/11: Zero-Trust One-Line Node Enrollment & Release Mirror", () 
       const svc = await callServer(server, "GET", "/enroll/releases/honjo-agent.service");
       assert.equal(svc.statusCode, 200);
       assert.match(svc.text, /ExecStart=\/usr\/local\/bin\/honjo-agent/);
+    } finally {
+      server.close();
+    }
+  });
+
+  it("verifies SHA-256 on release sync and rejects checksum mismatch", async () => {
+    const syncDir = mkdtempSync(join(tmpdir(), "honjo-p11-sync-"));
+    try {
+      const goodBin = Buffer.from("fake-static-musl-binary-v0.2.1");
+      const goodHash = sha256Hex(goodBin);
+      const goodSums = `${goodHash}  ${AGENT_BINARY_NAME}\n`;
+      assert.equal(verifyBinarySha256(goodBin, goodSums), goodHash);
+      assert.throws(() => verifyBinarySha256(Buffer.from("tampered"), goodSums), /SHA-256 mismatch/);
+
+      const fakeFetch = (async (url: string | URL | Request) => {
+        const u = String(url);
+        if (u.endsWith("/releases/latest")) {
+          return new Response(
+            JSON.stringify({
+              tag_name: "v0.2.1",
+              assets: [
+                { name: AGENT_BINARY_NAME, url: "https://example.test/bin", browser_download_url: "https://example.test/bin" },
+                { name: SHA256SUMS_NAME, url: "https://example.test/sums", browser_download_url: "https://example.test/sums" },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (u.endsWith("/bin")) return new Response(goodBin, { status: 200 });
+        if (u.endsWith("/sums")) return new Response(goodSums, { status: 200 });
+        return new Response("not found", { status: 404 });
+      }) as typeof fetch;
+
+      const result = await syncReleaseFromGitHub({
+        releasesDir: syncDir,
+        repo: "willtanoe/honjo",
+        fetchImpl: fakeFetch,
+      });
+      assert.equal(result.version, "0.2.1");
+      assert.equal(result.sha256, goodHash);
+      assert.equal(readFileSync(join(syncDir, AGENT_BINARY_NAME), "utf8"), "fake-static-musl-binary-v0.2.1");
+
+      const badFetch = (async (url: string | URL | Request) => {
+        const u = String(url);
+        if (u.endsWith("/releases/latest")) {
+          return new Response(
+            JSON.stringify({
+              tag_name: "v0.2.2",
+              assets: [
+                { name: AGENT_BINARY_NAME, url: "https://example.test/bin", browser_download_url: "https://example.test/bin" },
+                { name: SHA256SUMS_NAME, url: "https://example.test/sums", browser_download_url: "https://example.test/sums" },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (u.endsWith("/bin")) return new Response(Buffer.from("corrupted"), { status: 200 });
+        if (u.endsWith("/sums")) return new Response(goodSums, { status: 200 });
+        return new Response("not found", { status: 404 });
+      }) as typeof fetch;
+
+      await assert.rejects(
+        syncReleaseFromGitHub({ releasesDir: syncDir, repo: "willtanoe/honjo", fetchImpl: badFetch }),
+        /SHA-256 mismatch/,
+      );
+    } finally {
+      rmSync(syncDir, { recursive: true, force: true });
+    }
+  });
+
+  it("tracks mTLS certExpiresAt and exposes cert_days_remaining on /api/admin/health/nodes", async () => {
+    const repo = new InMemoryAgentRepository();
+    const server = makeServer(repo);
+    const now = new Date();
+    const expiresIn18d = new Date(now.getTime() + 18 * 86_400_000);
+    assert.equal(computeCertDaysRemaining(expiresIn18d, now), 18);
+    assert.equal(computeCertDaysRemaining(new Date(now.getTime() - 86_400_000), now), -1);
+
+    try {
+      await repo.recordHealthHeartbeat(
+        { nodeId: "webhost-cert", certFingerprintSha256: "AA:BB", certExpiresAt: expiresIn18d },
+        {
+          schema_version: "1.0.0",
+          node_id: "webhost-cert",
+          agent_version: "0.2.1",
+          timestamp: now.toISOString(),
+          uptime_secs: 100,
+          load_avg: { m1: 0.1, m5: 0.1, m15: 0.1 },
+          cpu_usage_pct: 5,
+          ram_total_mb: 1024,
+          ram_available_mb: 512,
+          ram_used_pct: 50,
+          swap_total_mb: 0,
+          swap_used_mb: 0,
+          disk_total_gb: 20,
+          disk_used_gb: 5,
+          disk_used_pct: 25,
+          inode_total: 1000,
+          inode_used: 100,
+          inode_used_pct: 10,
+          service_states: [],
+        },
+        now,
+      );
+      const res = await callServer(server, "GET", "/api/admin/health/nodes", { token: ADMIN_TOKEN });
+      assert.equal(res.statusCode, 200);
+      const nodes = res.json["nodes"] as { node_id: string; cert_expires_at: string; cert_days_remaining: number }[];
+      const target = nodes.find((n) => n.node_id === "webhost-cert");
+      assert.ok(target);
+      assert.equal(target.cert_expires_at, expiresIn18d.toISOString());
+      assert.equal(typeof target.cert_days_remaining, "number");
+      assert.ok(target.cert_days_remaining <= 18 && target.cert_days_remaining >= 17);
     } finally {
       server.close();
     }

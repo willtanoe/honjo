@@ -9,6 +9,7 @@ import {
   handleAdminLogout,
   handleAdminMe,
 } from "./api/admin/auth.ts";
+import type { ReleasesApiOptions } from "./api/admin/releases.ts";
 import { routeAdminApiRequest } from "./api/admin/router.ts";
 import { createDefaultHubRepository, type HubRepository } from "./db/repository.ts";
 import {
@@ -61,6 +62,7 @@ export interface AdminServerConfig {
   readonly signer: Ed25519BundleSigner;
   readonly llmClient: LlmProviderClient;
   readonly enrollment?: EnrollmentConfig;
+  readonly releases?: ReleasesApiOptions;
 }
 
 function writeJsonWithHeaders(
@@ -411,6 +413,11 @@ export function createAdminServer(config: AdminServerConfig): HttpServer {
           signer: config.signer,
           llmClient: config.llmClient,
           ...(config.enrollment?.publicUrl ? { enrollmentPublicUrl: config.enrollment.publicUrl } : {}),
+          ...(config.releases
+            ? { releases: config.releases }
+            : config.enrollment?.releasesDir
+              ? { releases: { releasesDir: config.enrollment.releasesDir } }
+              : {}),
         },
       );
 

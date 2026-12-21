@@ -631,6 +631,17 @@ export function renderOperationalConsoleHtml(): string {
         </button>
       </div>
       <div class="drawer-body enroll-drawer-body">
+        <div id="enroll-mirror-card" class="enroll-mirror-card">
+          <div class="enroll-mirror-head">
+            <span class="section-label">Agent Binary Mirror</span>
+            <span id="enroll-mirror-badge" class="pill badge-drift mono">Checking…</span>
+          </div>
+          <div id="enroll-mirror-detail" class="enroll-history-meta mono">Checking HONJO_RELEASES_DIR…</div>
+          <div class="enroll-mirror-actions">
+            <button id="btn-sync-release" type="button" class="btn btn-ghost btn-sm">Sync Latest Release</button>
+            <span id="enroll-sync-status" class="enroll-history-meta" role="status"></span>
+          </div>
+        </div>
         <p class="drawer-note">
           Generate a single-use install command. The target server creates its own private key locally and exchanges only a CSR for a signed mTLS certificate bound to this Node ID.
         </p>

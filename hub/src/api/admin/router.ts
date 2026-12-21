@@ -25,7 +25,16 @@ import {
   handleCreateEnrollment,
   handleListEnrollments,
 } from "./enrollments.ts";
-import { handleGetHealth, handleListHealthAlerts } from "./health.ts";
+import {
+  handleGetHealth,
+  handleGetHealthNodes,
+  handleListHealthAlerts,
+} from "./health.ts";
+import {
+  handleGetReleaseMirrorStatus,
+  handleSyncReleaseMirror,
+  type ReleasesApiOptions,
+} from "./releases.ts";
 import { handleDownloadReport, handleListReports } from "./reports.ts";
 import { handleAdminRunTriage } from "./triage.ts";
 import {
@@ -46,6 +55,7 @@ export interface AdminRouterDeps {
   readonly signer: Ed25519BundleSigner;
   readonly llmClient: LlmProviderClient;
   readonly enrollmentPublicUrl?: string;
+  readonly releases?: ReleasesApiOptions;
 }
 
 export async function routeAdminApiRequest(
@@ -59,6 +69,30 @@ export async function routeAdminApiRequest(
 
   if (pathname === "/api/admin/health" && method === "GET") {
     return handleGetHealth(deps.repository);
+  }
+
+  if (pathname === "/api/admin/health/nodes" && method === "GET") {
+    return handleGetHealthNodes(deps.repository);
+  }
+
+  if (pathname === "/api/admin/releases/status" && method === "GET") {
+    if (!deps.releases) {
+      return {
+        statusCode: 200,
+        body: { ready: false, version: null, sha256: null, updated_at: null, repo: "willtanoe/honjo" },
+      };
+    }
+    return handleGetReleaseMirrorStatus(deps.releases);
+  }
+
+  if (pathname === "/api/admin/releases/sync" && method === "POST") {
+    if (!deps.releases) {
+      return {
+        statusCode: 503,
+        body: { error: "release_mirror_not_configured" },
+      };
+    }
+    return handleSyncReleaseMirror(admin, parsedBody, deps.repository, deps.releases);
   }
 
   if (pathname === "/api/admin/health/alerts" && method === "GET") {

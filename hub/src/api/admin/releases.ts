@@ -1,0 +1,76 @@
+import type { HubRepository } from "../../db/repository.ts";
+import {
+  getReleaseMirrorStatus,
+  syncReleaseFromGitHub,
+} from "../../release-sync.ts";
+import type { VerifiedAdminIdentity } from "../../security/admin-auth.ts";
+import type { AdminHttpResponse } from "./acc.ts";
+
+export interface ReleasesApiOptions {
+  readonly releasesDir: string;
+  readonly repo?: string;
+  readonly githubToken?: string;
+  readonly syncFn?: typeof syncReleaseFromGitHub;
+}
+
+export function handleGetReleaseMirrorStatus(
+  options: ReleasesApiOptions,
+): AdminHttpResponse {
+  const status = getReleaseMirrorStatus(options.releasesDir, options.repo);
+  return {
+    statusCode: 200,
+    body: { ...status },
+  };
+}
+
+export async function handleSyncReleaseMirror(
+  admin: VerifiedAdminIdentity,
+  parsedBody: unknown,
+  repository: HubRepository,
+  options: ReleasesApiOptions,
+): Promise<AdminHttpResponse> {
+  const body =
+    parsedBody && typeof parsedBody === "object"
+      ? (parsedBody as Record<string, unknown>)
+      : {};
+  const tag = typeof body["tag"] === "string" && body["tag"].trim().length > 0
+    ? body["tag"].trim()
+    : undefined;
+
+  try {
+    const syncImpl = options.syncFn ?? syncReleaseFromGitHub;
+    const result = await syncImpl({
+      releasesDir: options.releasesDir,
+      ...(options.repo ? { repo: options.repo } : {}),
+      ...(tag ? { tag } : {}),
+      ...(options.githubToken ? { githubToken: options.githubToken } : {}),
+    });
+
+    await repository.appendAuditLog({
+      actorType: "admin",
+      actorId: admin.adminId,
+      action: "admin.releases.synced",
+      metadataJson: {
+        version: result.version,
+        sha256: result.sha256,
+        files: [...result.files],
+      },
+    });
+
+    return {
+      statusCode: 200,
+      body: {
+        ready: true,
+        ...result,
+      },
+    };
+  } catch (err) {
+    return {
+      statusCode: 502,
+      body: {
+        error: "release_sync_failed",
+        message: err instanceof Error ? err.message : "Failed to sync release from GitHub",
+      },
+    };
+  }
+}
