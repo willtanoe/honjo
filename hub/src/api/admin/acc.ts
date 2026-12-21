@@ -217,33 +217,49 @@ export async function handleApproveAccJob(
       },
     };
   }
-  if (latestSnapshot) {
-    const freshDigest = computePreconditionDigestForPlan(
-      recheck.actionType,
-      job.domain,
-      recheck.normalizedParams,
-      {
-        schema_version: "1.0.0",
-        collected_at: latestSnapshot.collectedAt.toISOString(),
-        agent_version: latestSnapshot.agentVersion,
-        os_info: latestSnapshot.osInfoJson,
-        domains: [],
-        os_packages: latestSnapshot.osPackagesJson,
-        webroot_deltas: latestSnapshot.webrootDeltasJson,
-        persistence: latestSnapshot.persistenceJson,
-        collector_warnings: latestSnapshot.collectorWarningsJson,
-        service_config_digests: latestSnapshot.serviceConfigDigestsJson,
+  if (!latestSnapshot) {
+    return {
+      statusCode: 409,
+      body: {
+        error: "precondition_unverifiable",
+        message: "Latest node snapshot unavailable to verify job precondition.",
       },
-    );
-    if (freshDigest.ok && freshDigest.digest !== job.preconditionDigest.toLowerCase()) {
-      return {
-        statusCode: 409,
-        body: {
-          error: "precondition_drift_detected",
-          message: "Node state has drifted since this remediation job was created; rescan required.",
-        },
-      };
-    }
+    };
+  }
+  const freshDigest = computePreconditionDigestForPlan(
+    recheck.actionType,
+    job.domain,
+    recheck.normalizedParams,
+    {
+      schema_version: "1.0.0",
+      collected_at: latestSnapshot.collectedAt.toISOString(),
+      agent_version: latestSnapshot.agentVersion,
+      os_info: latestSnapshot.osInfoJson,
+      domains: [],
+      os_packages: latestSnapshot.osPackagesJson,
+      webroot_deltas: latestSnapshot.webrootDeltasJson,
+      persistence: latestSnapshot.persistenceJson,
+      collector_warnings: latestSnapshot.collectorWarningsJson,
+      service_config_digests: latestSnapshot.serviceConfigDigestsJson,
+    },
+  );
+  if (!freshDigest.ok) {
+    return {
+      statusCode: 409,
+      body: {
+        error: "precondition_unverifiable",
+        message: "Unable to recompute precondition digest from current node state.",
+      },
+    };
+  }
+  if (freshDigest.digest !== job.preconditionDigest.toLowerCase()) {
+    return {
+      statusCode: 409,
+      body: {
+        error: "precondition_drift_detected",
+        message: "Node state has drifted since this remediation job was created; rescan required.",
+      },
+    };
   }
 
   const ttlSeconds =

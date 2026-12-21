@@ -468,4 +468,114 @@ describe("Tier-1 security audit regressions", () => {
       rmSync(releasesDir, { recursive: true, force: true });
     }
   });
+
+  it("ACC approve fails closed when snapshot is missing, digest unverifiable, or state drifted", async () => {
+    const repo = new InMemoryAgentRepository();
+    const signer = makeSigner();
+    const admin = { adminId: "admin-1", role: "admin" as const, allAccess: true, authMethod: "bearer" as const };
+
+    // 1) Missing telemetry snapshot -> 409 precondition_unverifiable
+    const { job: noSnapJob } = await repo.createPendingAccJob({
+      nodeId: "node-nosnap",
+      domain: null,
+      source: "llm_triage",
+      summary: "reload nginx",
+      severity: "medium",
+      confidence: 0.9,
+      compatibilityVerdict: "RESTART_REQUIRED",
+      compatibilityNotes: "global",
+      evidence: [],
+      actionType: "reload_svc",
+      actionParams: { service_name: "nginx" },
+      preconditionDigest: "a".repeat(64),
+    });
+    const noSnapRes = await handleApproveAccJob(admin, noSnapJob.id, { confirm: true }, repo, signer);
+    assert.equal(noSnapRes.statusCode, 409);
+    assert.equal(noSnapRes.body["error"], "precondition_unverifiable");
+
+    // 2) Snapshot present but missing required service digest -> 409 precondition_unverifiable
+    const now = new Date();
+    await repo.recordTelemetry(
+      { nodeId: "node-nodigest", certFingerprintSha256: "AA:11" },
+      {
+        schema_version: "1.0.0",
+        collected_at: now.toISOString(),
+        agent_version: "0.2.12",
+        os_info: {
+          hostname: "node-nodigest",
+          distro: "AlmaLinux",
+          version: "9.4",
+          kernel: "5.14.0",
+          arch: "x86_64",
+          uptime_seconds: 100,
+        },
+        domains: [],
+        os_packages: [],
+        webroot_deltas: [],
+        persistence: { cron_entries: [], systemd_units: [] },
+        collector_warnings: [],
+        service_config_digests: [],
+      },
+      now,
+    );
+    const { job: unvJob } = await repo.createPendingAccJob({
+      nodeId: "node-nodigest",
+      domain: null,
+      source: "llm_triage",
+      summary: "reload nginx",
+      severity: "medium",
+      confidence: 0.9,
+      compatibilityVerdict: "RESTART_REQUIRED",
+      compatibilityNotes: "global",
+      evidence: [],
+      actionType: "reload_svc",
+      actionParams: { service_name: "nginx" },
+      preconditionDigest: "b".repeat(64),
+    });
+    const unvRes = await handleApproveAccJob(admin, unvJob.id, { confirm: true }, repo, signer);
+    assert.equal(unvRes.statusCode, 409);
+    assert.equal(unvRes.body["error"], "precondition_unverifiable");
+
+    // 3) Snapshot digest present but drifted -> 409 precondition_drift_detected
+    await repo.recordTelemetry(
+      { nodeId: "node-drift", certFingerprintSha256: "BB:22" },
+      {
+        schema_version: "1.0.0",
+        collected_at: now.toISOString(),
+        agent_version: "0.2.12",
+        os_info: {
+          hostname: "node-drift",
+          distro: "AlmaLinux",
+          version: "9.4",
+          kernel: "5.14.0",
+          arch: "x86_64",
+          uptime_seconds: 100,
+        },
+        domains: [],
+        os_packages: [],
+        webroot_deltas: [],
+        persistence: { cron_entries: [], systemd_units: [] },
+        collector_warnings: [],
+        service_config_digests: [{ service_name: "nginx", digest: "c".repeat(64) }],
+      },
+      now,
+    );
+    const { job: driftJob } = await repo.createPendingAccJob({
+      nodeId: "node-drift",
+      domain: null,
+      source: "llm_triage",
+      summary: "reload nginx",
+      severity: "medium",
+      confidence: 0.9,
+      compatibilityVerdict: "RESTART_REQUIRED",
+      compatibilityNotes: "global",
+      evidence: [],
+      actionType: "reload_svc",
+      actionParams: { service_name: "nginx" },
+      preconditionDigest: "d".repeat(64),
+    });
+    const driftRes = await handleApproveAccJob(admin, driftJob.id, { confirm: true }, repo, signer);
+    assert.equal(driftRes.statusCode, 409);
+    assert.equal(driftRes.body["error"], "precondition_drift_detected");
+  });
 });
