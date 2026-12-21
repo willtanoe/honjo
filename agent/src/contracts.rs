@@ -98,6 +98,12 @@ pub struct DomainInventoryItem {
     pub live_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub php_runtime: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub php_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssl_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cert_file: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

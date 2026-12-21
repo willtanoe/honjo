@@ -161,8 +161,11 @@ fn discover_lsws_from_httpd_config(
 
     let mut vhosts: BTreeMap<String, LswsHttpdVhost> = BTreeMap::new();
     let mut listener_maps: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut ssl_listener_domains: BTreeSet<String> = BTreeSet::new();
     let mut active_vh: Option<String> = None;
     let mut in_listener = false;
+    let mut listener_is_ssl = false;
+    let mut listener_current_maps: Vec<String> = Vec::new();
     let mut depth: usize = 0;
     let global_php_runtime = extract_lsws_php_runtime(&content);
 
@@ -184,13 +187,24 @@ fn discover_lsws_from_httpd_config(
                 }
             } else if depth == 1 && kind == "listener" {
                 in_listener = true;
+                let lname = parts.next().unwrap_or("").to_ascii_lowercase();
+                listener_is_ssl = lname.contains("ssl") || lname.contains("443");
+                listener_current_maps.clear();
             }
             continue;
         }
         if line == "}" {
             if depth == 1 {
+                if in_listener && listener_is_ssl {
+                    for d in listener_current_maps.drain(..) {
+                        ssl_listener_domains.insert(d.to_ascii_lowercase());
+                    }
+                } else {
+                    listener_current_maps.clear();
+                }
                 active_vh = None;
                 in_listener = false;
+                listener_is_ssl = false;
             }
             depth = depth.saturating_sub(1);
             continue;
@@ -204,24 +218,44 @@ fn discover_lsws_from_httpd_config(
             if depth == 1 {
                 if directive.eq_ignore_ascii_case("vhRoot") {
                     if let Some(val) = parts.next() {
-                        let expanded = unquote(val).replace("$SERVER_ROOT", "/usr/local/lsws");
+                        let expanded =
+                            expand_lsws_vars(&unquote(val), &format!("/home/{vh_name}"), vh_name);
                         vhosts.entry(vh_name.clone()).or_default().vh_root = Some(expanded);
                     }
                 } else if directive.eq_ignore_ascii_case("configFile") {
                     if let Some(val) = parts.next() {
-                        let expanded = unquote(val).replace("$SERVER_ROOT", "/usr/local/lsws");
+                        let vh_root_cur = vhosts
+                            .get(vh_name)
+                            .and_then(|v| v.vh_root.clone())
+                            .unwrap_or_else(|| format!("/home/{vh_name}"));
+                        let expanded = expand_lsws_vars(&unquote(val), &vh_root_cur, vh_name);
                         vhosts.entry(vh_name.clone()).or_default().config_file = Some(expanded);
                     }
                 }
             }
-        } else if in_listener && depth == 1 && directive.eq_ignore_ascii_case("map") {
-            if let Some(vh_name) = parts.next() {
-                let entry = listener_maps.entry(vh_name.to_string()).or_default();
-                for raw_tok in parts {
-                    for sub in raw_tok.split(',') {
-                        let clean = unquote(sub.trim());
-                        if is_valid_domain_token(&clean) && !entry.contains(&clean) {
-                            entry.push(clean);
+        } else if in_listener && depth == 1 {
+            if directive.eq_ignore_ascii_case("secure") {
+                if parts.next() == Some("1") {
+                    listener_is_ssl = true;
+                }
+            } else if directive.eq_ignore_ascii_case("address") {
+                if let Some(addr) = parts.next() {
+                    if addr.ends_with(":443") {
+                        listener_is_ssl = true;
+                    }
+                }
+            } else if directive.eq_ignore_ascii_case("map") {
+                if let Some(vh_name) = parts.next() {
+                    let entry = listener_maps.entry(vh_name.to_string()).or_default();
+                    for raw_tok in parts {
+                        for sub in raw_tok.split(',') {
+                            let clean = unquote(sub.trim());
+                            if is_valid_domain_token(&clean) {
+                                if !entry.contains(&clean) {
+                                    entry.push(clean.clone());
+                                }
+                                listener_current_maps.push(clean);
+                            }
                         }
                     }
                 }
@@ -289,16 +323,26 @@ fn discover_lsws_from_httpd_config(
         let resolved_docroot = docroot
             .map(|d| expand_lsws_vars(&d, &vh_root, &vh_name))
             .unwrap_or_else(|| format!("{vh_root}/public_html"));
-        let php_runtime = resolve_site_php_priority(
+        let php_info = resolve_site_php_priority(
             root,
             &resolved_docroot,
             &vhconf_text,
             global_php_runtime.as_deref(),
-        )
-        .map(|(ver, _source)| ver);
+        );
+        let php_runtime = php_info.as_ref().map(|(ver, _)| ver.clone());
+        let php_source = php_info.as_ref().map(|(_, src)| String::from(*src));
         for domain in domains {
             let (is_live, live_reason) =
                 evaluate_site_live_status(root, &resolved_docroot, &domain, cert_file.as_deref());
+            let has_ssl_listener = ssl_listener_domains.contains(&domain.to_ascii_lowercase());
+            let ssl_enabled = cert_file.is_some()
+                || has_ssl_listener
+                || live_reason.to_ascii_lowercase().contains("ssl");
+            let final_live_reason = if is_live && ssl_enabled && !live_reason.contains("ssl") {
+                String::from("docroot + ssl")
+            } else {
+                live_reason
+            };
             out.push(DomainInventoryItem {
                 domain,
                 docroot: resolved_docroot.clone(),
@@ -306,8 +350,11 @@ fn discover_lsws_from_httpd_config(
                 runtime_version: php_runtime.clone(),
                 vhost_config_path: config_rel.clone(),
                 is_live: Some(is_live),
-                live_reason: Some(live_reason),
+                live_reason: Some(final_live_reason),
                 php_runtime: php_runtime.clone(),
+                php_source: php_source.clone(),
+                ssl_enabled: Some(ssl_enabled),
+                cert_file: cert_file.clone(),
             });
         }
     }
@@ -938,6 +985,9 @@ fn build_items(
             is_live: None,
             live_reason: None,
             php_runtime: runtime_version.clone(),
+            php_source: None,
+            ssl_enabled: None,
+            cert_file: None,
         });
     }
     Ok(out)
@@ -1296,5 +1346,75 @@ scripthandler {
         );
         let _ = fs::remove_dir_all(&root);
         assert_eq!(ht_res, Some((String::from("lsphp84"), "htaccess")));
+    }
+
+    #[test]
+    fn expands_server_root_and_vh_name_in_httpd_config_and_reports_ssl_and_php_source() {
+        let root = std::env::temp_dir().join(format!(
+            "honjo-cyberpanel-full-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let lsws_conf = root.join("usr/local/lsws/conf");
+        let vh_dir = lsws_conf.join("vhosts/site-c.example.test");
+        fs::create_dir_all(&vh_dir).expect("vh dir");
+        fs::write(
+            lsws_conf.join("httpd_config.conf"),
+            r#"
+virtualhost site-c.example.test {
+    vhRoot /home/$VH_NAME
+    configFile $SERVER_ROOT/conf/vhosts/$VH_NAME/vhconf.conf
+}
+listener SSL {
+    address *:443
+    secure 1
+    map site-c.example.test site-c.example.test
+}
+"#,
+        )
+        .expect("httpd_config");
+        fs::write(
+            vh_dir.join("vhconf.conf"),
+            r#"
+docRoot $VH_ROOT/public_html
+extprocessor app_php {
+    type lsapi
+    path /usr/local/lsws/lsphp82/bin/lsphp
+}
+scripthandler {
+    add lsapi:app_php php
+}
+vhssl {
+    keyFile /etc/letsencrypt/live/$VH_NAME/privkey.pem
+    certFile /etc/letsencrypt/live/$VH_NAME/fullchain.pem
+}
+"#,
+        )
+        .expect("vhconf");
+        let docroot = root.join("home/site-c.example.test/public_html");
+        fs::create_dir_all(&docroot).expect("docroot");
+        fs::write(docroot.join("index.php"), "<?php echo 'ok';").expect("index");
+
+        let mut warnings = Vec::new();
+        let domains = discover_domains(&root, &mut warnings);
+        let _ = fs::remove_dir_all(&root);
+
+        assert_eq!(domains.len(), 1);
+        let d = &domains[0];
+        assert_eq!(d.docroot, "/home/site-c.example.test/public_html");
+        assert_eq!(
+            d.vhost_config_path,
+            "/usr/local/lsws/conf/vhosts/site-c.example.test/vhconf.conf"
+        );
+        assert_eq!(d.is_live, Some(true));
+        assert_eq!(d.php_runtime.as_deref(), Some("lsphp82"));
+        assert_eq!(d.php_source.as_deref(), Some("vhost"));
+        assert_eq!(d.ssl_enabled, Some(true));
+        assert_eq!(
+            d.cert_file.as_deref(),
+            Some("/etc/letsencrypt/live/site-c.example.test/fullchain.pem")
+        );
     }
 }

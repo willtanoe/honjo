@@ -322,6 +322,9 @@ mod tests {
             is_live: None,
             live_reason: None,
             php_runtime: None,
+            php_source: None,
+            ssl_enabled: None,
+            cert_file: None,
         }
     }
 
