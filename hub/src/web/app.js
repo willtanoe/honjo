@@ -1898,7 +1898,7 @@
     try {
       const payload = {
         node_id: nodeId,
-        monitored_services: svcInput ? svcInput.value.trim() : "lsws,nginx,mariadb",
+        monitored_services: svcInput && svcInput.value.trim() ? svcInput.value.trim() : "auto",
         ttl_minutes: ttlSelect ? Number.parseInt(ttlSelect.value, 10) : 15,
       };
       const data = await apiCall("/api/admin/enrollments", {

@@ -8,7 +8,7 @@ export const NODE_ID_PATTERN = /^[a-zA-Z0-9._-]{1,64}$/;
 export const MONITORED_SERVICES_PATTERN = /^[a-zA-Z0-9._,-]{0,256}$/;
 export const DEFAULT_ENROLLMENT_TTL_MINUTES = 15;
 export const MAX_ENROLLMENT_TTL_MINUTES = 1440;
-export const DEFAULT_MONITORED_SERVICES = "lsws,nginx,mariadb";
+export const DEFAULT_MONITORED_SERVICES = "auto";
 export const MAX_CSR_PEM_BYTES = 16 * 1024;
 
 export const ALLOWED_RELEASE_ARTIFACTS: Readonly<Record<string, string>> = {

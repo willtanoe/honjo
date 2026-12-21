@@ -628,8 +628,9 @@ export function renderOperationalConsoleHtml(): string {
             <input id="enroll-node-id" type="text" class="text-input mono" placeholder="webhost-04" required pattern="[a-zA-Z0-9._-]{1,64}" autocomplete="off">
           </div>
           <div class="enroll-field">
-            <label class="field-label" for="enroll-services">Monitored Services</label>
-            <input id="enroll-services" type="text" class="text-input mono" value="lsws,nginx,mariadb" placeholder="lsws,nginx,mariadb" autocomplete="off">
+            <label class="field-label" for="enroll-services">Monitored Services (Optional)</label>
+            <input id="enroll-services" type="text" class="text-input mono" placeholder="Auto-detect installed webhost services (or e.g. auto,custom-app)" autocomplete="off">
+            <span class="enroll-history-meta">Leave blank to auto-detect installed web servers, lsphp*/php-fpm, databases, mail, and security daemons.</span>
           </div>
           <div class="enroll-field">
             <label class="field-label" for="enroll-ttl">Token TTL</label>

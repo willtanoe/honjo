@@ -173,10 +173,11 @@ describe("Phase 9/11: Zero-Trust One-Line Node Enrollment & Release Mirror", () 
 
       const created = await callServer(server, "POST", "/api/admin/enrollments", {
         token: ADMIN_TOKEN,
-        body: { node_id: "webhost-04", ttl_minutes: 15, monitored_services: "lsws,nginx,mariadb" },
+        body: { node_id: "webhost-04", ttl_minutes: 15 },
       });
       assert.equal(created.statusCode, 201);
       assert.equal(created.json["node_id"], "webhost-04");
+      assert.equal(created.json["monitored_services"], "auto");
       const command = String(created.json["command"]);
       assert.match(command, /^curl -fsSL https:\/\/honjo\.example\.com\/enroll\/[A-Za-z0-9_-]+\/install\.sh \| sudo bash$/);
 
