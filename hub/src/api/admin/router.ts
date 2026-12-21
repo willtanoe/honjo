@@ -40,11 +40,8 @@ import {
 } from "./releases.ts";
 import { handleDownloadReport, handleListReports } from "./reports.ts";
 import { handleAdminRunTriage } from "./triage.ts";
-import {
-  handleListUpdateReleases,
-  handlePublishUpdateRelease,
-  handleRolloutAgentUpdate,
-} from "./updates.ts";
+import { handleListUpdateReleases, handlePublishUpdateRelease, handleRolloutAgentUpdate } from "./updates.ts";
+import { handleListWebsites } from "./websites.ts";
 
 const APPROVE_JOB_REGEX = /^\/api\/admin\/acc\/jobs\/([^/]+)\/approve$/;
 const REJECT_JOB_REGEX = /^\/api\/admin\/acc\/jobs\/([^/]+)\/reject$/;
@@ -180,6 +177,10 @@ export async function routeAdminApiRequest(
 
   if (pathname === "/api/admin/itop/assets" && method === "GET") {
     return handleListItopAssets(deps.repository);
+  }
+
+  if (pathname === "/api/admin/websites" && method === "GET") {
+    return handleListWebsites(deps.repository);
   }
 
   const itopAssetMatch = ITOP_ASSET_NODE_REGEX.exec(pathname);

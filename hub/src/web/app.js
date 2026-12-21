@@ -23,7 +23,16 @@
     baselineFile: null,
     healthData: null,
     healthPollTimer: null,
+    chatPollTimer: null,
     servicesDrawer: null,
+    websites: [],
+    websiteSummary: { total: 0, live: 0, inactive: 0 },
+    websiteWebhosts: [],
+    websitePhpRuntimes: [],
+    websiteFilterStatus: "all",
+    websiteFilterWebhost: "",
+    websiteFilterPhp: "",
+    websiteFilterSearch: "",
   };
 
   const el = (id) => document.getElementById(id);
@@ -81,6 +90,7 @@
     chat: "Chat",
     laptri: "Laptri",
     assets: "Assets",
+    website: "Website",
   };
 
   function updateDocumentTitle(tabName) {
@@ -319,7 +329,7 @@
     return { expired: false, text: `TTL ${mins}m ${secs}s` };
   }
 
-  const VALID_TABS = new Set(["health", "inbox", "chat", "laptri", "assets"]);
+  const VALID_TABS = new Set(["health", "inbox", "chat", "laptri", "assets", "website"]);
 
   function parseHashRoute() {
     const raw = String(window.location.hash || "").replace(/^#\/?/, "");
@@ -354,13 +364,13 @@
     if (state.authenticated) {
       updateDocumentTitle(safeTab);
     }
-    for (const name of ["health", "inbox", "chat", "laptri", "assets"]) {
+    for (const name of ["health", "inbox", "chat", "laptri", "assets", "website"]) {
       const btn = el(`tab-${name}`);
       if (btn) {
         btn.setAttribute("aria-selected", String(name === safeTab));
       }
     }
-    for (const name of ["health", "inbox", "chat", "laptri", "assets"]) {
+    for (const name of ["health", "inbox", "chat", "laptri", "assets", "website"]) {
       const view = el(`view-${name}`);
       if (view) {
         view.hidden = name !== safeTab;
@@ -373,6 +383,9 @@
       void loadAssets();
       void loadDiff();
     }
+    if (safeTab === "website" && state.authenticated) {
+      void loadWebsites();
+    }
     if (safeTab === "laptri" && state.authenticated) {
       renderLaptri();
       void loadReports();
@@ -382,6 +395,249 @@
         void loadChatSessions();
       }
       renderChat();
+    } else {
+      stopChatPolling();
+    }
+  }
+
+  function stopChatPolling() {
+    if (state.chatPollTimer) {
+      window.clearInterval(state.chatPollTimer);
+      state.chatPollTimer = null;
+    }
+  }
+
+  function maybeStartChatPolling() {
+    const s = state.chatSession;
+    const msgs = s && Array.isArray(s.messages) ? s.messages : [];
+    const last = msgs.length > 0 ? msgs[msgs.length - 1] : null;
+    const hasPendingTool =
+      state.activeTab === "chat" &&
+      s &&
+      last &&
+      last.role === "assistant" &&
+      Array.isArray(last.tool_calls) &&
+      last.tool_calls.length > 0 &&
+      !msgs.slice(msgs.indexOf(last) + 1).some((m) => m.role === "tool_result");
+    if (!hasPendingTool) {
+      stopChatPolling();
+      return;
+    }
+    if (state.chatPollTimer) {
+      return;
+    }
+    const targetId = s.id;
+    state.chatPollTimer = window.setInterval(async () => {
+      if (!state.authenticated || state.activeTab !== "chat" || !state.chatSession || state.chatSession.id !== targetId) {
+        stopChatPolling();
+        return;
+      }
+      try {
+        const data = await apiCall(`/api/admin/chat/sessions/${encodeURIComponent(targetId)}`);
+        state.chatSession = data.session;
+        renderChat();
+        maybeStartChatPolling();
+      } catch {
+        stopChatPolling();
+      }
+    }, 2000);
+  }
+
+  async function loadWebsites() {
+    if (!state.authenticated) {
+      return;
+    }
+    try {
+      const data = await apiCall("/api/admin/websites");
+      state.websites = Array.isArray(data.websites) ? data.websites : [];
+      state.websiteSummary = data.summary || { total: state.websites.length, live: 0, inactive: 0 };
+      state.websiteWebhosts = Array.isArray(data.webhosts) ? data.webhosts : [];
+      state.websitePhpRuntimes = Array.isArray(data.php_runtimes) ? data.php_runtimes : [];
+      renderWebsites();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load websites");
+    }
+  }
+
+  function renderWebsites() {
+    const tbody = el("website-tbody");
+    if (!tbody) {
+      return;
+    }
+    const sum = state.websiteSummary || { total: 0, live: 0, inactive: 0 };
+    const allBtn = el("website-filter-all");
+    const liveBtn = el("website-filter-live");
+    const inactiveBtn = el("website-filter-inactive");
+    if (allBtn) {
+      allBtn.textContent = `All (${sum.total})`;
+      allBtn.setAttribute("aria-pressed", String(state.websiteFilterStatus === "all"));
+    }
+    if (liveBtn) {
+      liveBtn.textContent = `Live (${sum.live})`;
+      liveBtn.setAttribute("aria-pressed", String(state.websiteFilterStatus === "live"));
+    }
+    if (inactiveBtn) {
+      inactiveBtn.textContent = `Inactive (${sum.inactive})`;
+      inactiveBtn.setAttribute("aria-pressed", String(state.websiteFilterStatus === "inactive"));
+    }
+
+    const whSel = el("website-filter-webhost");
+    if (whSel) {
+      const prev = state.websiteFilterWebhost;
+      whSel.textContent = "";
+      const allOpt = document.createElement("option");
+      allOpt.value = "";
+      allOpt.textContent = "All Webhosts";
+      whSel.appendChild(allOpt);
+      for (const wh of state.websiteWebhosts) {
+        const opt = document.createElement("option");
+        opt.value = wh.node_id;
+        opt.textContent = `${wh.node_id} (${wh.site_count})`;
+        whSel.appendChild(opt);
+      }
+      whSel.value = prev;
+    }
+
+    const phpSel = el("website-filter-php");
+    if (phpSel) {
+      const prev = state.websiteFilterPhp;
+      phpSel.textContent = "";
+      const allOpt = document.createElement("option");
+      allOpt.value = "";
+      allOpt.textContent = "All PHP";
+      phpSel.appendChild(allOpt);
+      for (const rt of state.websitePhpRuntimes) {
+        const opt = document.createElement("option");
+        opt.value = rt;
+        opt.textContent = rt;
+        phpSel.appendChild(opt);
+      }
+      phpSel.value = prev;
+    }
+
+    const q = (state.websiteFilterSearch || "").trim().toLowerCase();
+    const filtered = state.websites.filter((w) => {
+      if (state.websiteFilterStatus === "live" && w.is_live !== true) {
+        return false;
+      }
+      if (state.websiteFilterStatus === "inactive" && w.is_live !== false) {
+        return false;
+      }
+      if (state.websiteFilterWebhost && w.node_id !== state.websiteFilterWebhost) {
+        return false;
+      }
+      if (state.websiteFilterPhp && w.php_runtime !== state.websiteFilterPhp) {
+        return false;
+      }
+      if (
+        q &&
+        !String(w.domain || "").toLowerCase().includes(q) &&
+        !String(w.docroot || "").toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+    tbody.textContent = "";
+    if (filtered.length === 0) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 6;
+      td.className = "empty-cell";
+      td.textContent = "No websites match the active filter.";
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+      return;
+    }
+
+    for (const w of filtered) {
+      const tr = document.createElement("tr");
+
+      const siteTd = document.createElement("td");
+      const link = document.createElement("a");
+      link.href = `https://${w.domain}`;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.className = "mono";
+      link.textContent = w.domain;
+      const badge = document.createElement("span");
+      badge.className = w.is_live === true ? "pill pill-ok" : "pill";
+      badge.textContent = w.is_live === true ? "Live" : w.is_live === false ? "Inactive" : "Unknown";
+      badge.style.marginLeft = "8px";
+      siteTd.append(link, badge);
+      if (w.is_live === false && w.live_reason) {
+        const sub = document.createElement("div");
+        sub.className = "view-sub";
+        sub.textContent = w.live_reason;
+        siteTd.appendChild(sub);
+      }
+      tr.appendChild(siteTd);
+
+      const whTd = document.createElement("td");
+      whTd.className = "mono";
+      whTd.textContent = w.node_id;
+      tr.appendChild(whTd);
+
+      const phpTd = document.createElement("td");
+      const phpPill = document.createElement("span");
+      phpPill.className = "pill mono";
+      phpPill.textContent = w.php_runtime || DASH;
+      if (w.php_source) {
+        phpPill.title = `Source: ${w.php_source}`;
+      }
+      phpTd.appendChild(phpPill);
+      tr.appendChild(phpTd);
+
+      const docTd = document.createElement("td");
+      docTd.className = "mono";
+      docTd.textContent = w.docroot || DASH;
+      tr.appendChild(docTd);
+
+      const sslTd = document.createElement("td");
+      const sslPill = document.createElement("span");
+      sslPill.className = w.ssl_enabled ? "pill pill-ok mono" : "pill mono";
+      sslPill.textContent = w.ssl_enabled ? "HTTPS" : "HTTP";
+      sslTd.appendChild(sslPill);
+      tr.appendChild(sslTd);
+
+      const actTd = document.createElement("td");
+      const diagBtn = document.createElement("button");
+      diagBtn.type = "button";
+      diagBtn.className = "btn btn-ghost btn-sm";
+      diagBtn.textContent = "Diagnose";
+      diagBtn.addEventListener("click", () => void diagnoseWebsite(w.node_id, w.domain));
+      actTd.appendChild(diagBtn);
+      tr.appendChild(actTd);
+
+      tbody.appendChild(tr);
+    }
+  }
+
+  async function diagnoseWebsite(nodeId, domain) {
+    setError(null);
+    try {
+      const data = await apiCall("/api/admin/chat/sessions", {
+        method: "POST",
+        body: JSON.stringify({ node_id: nodeId, domain }),
+      });
+      state.chatSession = data.session;
+      state.lastTurnCallsCount = 0;
+      switchTab("chat");
+      const nodeSelect = el("chat-node-select");
+      if (nodeSelect) {
+        nodeSelect.value = nodeId;
+        populateChatDomainOptions();
+      }
+      const domainSelect = el("chat-domain-input");
+      if (domainSelect) {
+        domainSelect.value = domain;
+      }
+      updateHash("chat", data.session.id);
+      renderChatHistory();
+      renderChat();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to open site diagnosis");
     }
   }
 
@@ -1125,6 +1381,7 @@
       state.chatSending = false;
       state.pendingChatUserMessage = null;
       renderChat();
+      maybeStartChatPolling();
       input.focus();
     }
   }
@@ -2936,8 +3193,50 @@
     }
     el("btn-refresh-reports").addEventListener("click", () => void loadReports());
 
-    for (const tab of ["health", "inbox", "chat", "laptri", "assets"]) {
-      el(`tab-${tab}`).addEventListener("click", () => switchTab(tab));
+    for (const tab of ["health", "inbox", "chat", "laptri", "assets", "website"]) {
+      const tabEl = el(`tab-${tab}`);
+      if (tabEl) {
+        tabEl.addEventListener("click", () => switchTab(tab));
+      }
+    }
+    if (el("btn-website-refresh")) {
+      el("btn-website-refresh").addEventListener("click", () => void loadWebsites());
+    }
+    if (el("website-filter-all")) {
+      el("website-filter-all").addEventListener("click", () => {
+        state.websiteFilterStatus = "all";
+        renderWebsites();
+      });
+    }
+    if (el("website-filter-live")) {
+      el("website-filter-live").addEventListener("click", () => {
+        state.websiteFilterStatus = "live";
+        renderWebsites();
+      });
+    }
+    if (el("website-filter-inactive")) {
+      el("website-filter-inactive").addEventListener("click", () => {
+        state.websiteFilterStatus = "inactive";
+        renderWebsites();
+      });
+    }
+    if (el("website-filter-webhost")) {
+      el("website-filter-webhost").addEventListener("change", (ev) => {
+        state.websiteFilterWebhost = ev.target.value || "";
+        renderWebsites();
+      });
+    }
+    if (el("website-filter-php")) {
+      el("website-filter-php").addEventListener("change", (ev) => {
+        state.websiteFilterPhp = ev.target.value || "";
+        renderWebsites();
+      });
+    }
+    if (el("website-filter-search")) {
+      el("website-filter-search").addEventListener("input", (ev) => {
+        state.websiteFilterSearch = ev.target.value || "";
+        renderWebsites();
+      });
     }
     if (el("btn-health-refresh")) {
       el("btn-health-refresh").addEventListener("click", () => void loadHealth());

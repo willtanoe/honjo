@@ -112,6 +112,10 @@ export function renderOperationalConsoleHtml(): string {
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7l8-4 8 4-8 4-8-4z"/><path d="M4 12l8 4 8-4"/><path d="M4 17l8 4 8-4"/></svg>
         <span>Assets</span>
       </button>
+      <button id="tab-website" type="button" role="tab" aria-selected="false" class="nav-tab">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18"/><path d="M12 3a14 14 0 0 0 0 18"/></svg>
+        <span>Website</span>
+      </button>
     </nav>
 
     <div class="topbar-right">
@@ -355,6 +359,51 @@ export function renderOperationalConsoleHtml(): string {
             <button id="btn-cancel-acc" type="button" class="btn btn-ghost">Cancel</button>
             <button id="btn-confirm-sign" type="button" class="btn btn-primary">Confirm &amp; Sign (Ed25519)</button>
           </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="view-website" class="view view-health" hidden aria-labelledby="heading-website">
+      <div class="health-shell">
+        <div class="health-head">
+          <div>
+            <h2 id="heading-website" class="view-title">Website</h2>
+            <p class="view-sub">All discovered domains, active PHP runtimes, docroots, and SSL state across webhosts</p>
+          </div>
+          <div class="health-head-actions">
+            <button id="btn-website-refresh" type="button" class="btn btn-ghost btn-sm">Refresh</button>
+          </div>
+        </div>
+
+        <div class="toolbar">
+          <div class="segmented" role="group" aria-label="Filter website status">
+            <button id="website-filter-all" type="button" class="seg-btn" aria-pressed="true">All (0)</button>
+            <button id="website-filter-live" type="button" class="seg-btn" aria-pressed="false">Live (0)</button>
+            <button id="website-filter-inactive" type="button" class="seg-btn" aria-pressed="false">Inactive (0)</button>
+          </div>
+          <select id="website-filter-webhost" class="select-control mono" aria-label="Filter by webhost">
+            <option value="">All Webhosts</option>
+          </select>
+          <select id="website-filter-php" class="select-control mono" aria-label="Filter by PHP version">
+            <option value="">All PHP</option>
+          </select>
+          <input id="website-filter-search" type="search" class="input-control" placeholder="Search domain or docroot..." aria-label="Search websites">
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>WEBSITE</th>
+                <th>WEBHOST</th>
+                <th>PHP</th>
+                <th>DOCROOT</th>
+                <th>SSL</th>
+                <th>ACTIONS</th>
+              </tr>
+            </thead>
+            <tbody id="website-tbody"></tbody>
+          </table>
         </div>
       </div>
     </section>

@@ -177,4 +177,176 @@ describe("Persistent Chat History & Sessions API", () => {
       await close(server);
     }
   });
+
+  it("serves GET /api/admin/websites sorted with summary, webhosts, and php_runtimes", async () => {
+    const repo = new InMemoryAgentRepository();
+    await repo.recordTelemetry(
+      { nodeId: "webhost-b", certFingerprintSha256: "BB:22" },
+      {
+        schema_version: "1.0.0",
+        collected_at: new Date().toISOString(),
+        agent_version: "0.2.6",
+        os_info: {
+          hostname: "webhost-b",
+          distro: "AlmaLinux",
+          version: "9.4",
+          kernel: "5.14.0",
+          arch: "x86_64",
+          uptime_seconds: 1000,
+        },
+        domains: [
+          {
+            domain: "z-site.example.test",
+            docroot: "/home/z-site.example.test/public_html",
+            web_server: "lsws",
+            runtime_version: "lsphp82",
+            vhost_config_path: "/usr/local/lsws/conf/vhosts/z-site.example.test/vhconf.conf",
+          },
+          {
+            domain: "a-site.example.test",
+            docroot: "/home/a-site.example.test/public_html",
+            web_server: "lsws",
+            runtime_version: "lsphp83",
+            vhost_config_path: "/usr/local/lsws/conf/vhosts/a-site.example.test/vhconf.conf",
+          },
+        ],
+        os_packages: [],
+        webroot_deltas: [],
+        persistence: { cron_entries: [], systemd_units: [] },
+        collector_warnings: [],
+      },
+    );
+
+    const server = createAdminServer({
+      adminToken: "super-secret-admin-token-1234",
+      repository: repo,
+      signer: makeSigner(),
+      llmClient: mockLlm,
+    });
+    const baseUrl = await listen(server);
+    try {
+      const res = await fetch(`${baseUrl}/api/admin/websites`, {
+        headers: { authorization: "Bearer super-secret-admin-token-1234" },
+      });
+      assert.equal(res.status, 200);
+      const body = (await res.json()) as {
+        summary: { total: number };
+        webhosts: { node_id: string; site_count: number }[];
+        php_runtimes: string[];
+        websites: { domain: string; php_runtime: string; docroot: string }[];
+      };
+      assert.equal(body.summary.total, 2);
+      assert.deepEqual(body.webhosts, [{ node_id: "webhost-b", site_count: 2 }]);
+      assert.deepEqual(body.php_runtimes, ["lsphp82", "lsphp83"]);
+      assert.equal(body.websites[0]!.domain, "a-site.example.test");
+      assert.equal(body.websites[1]!.domain, "z-site.example.test");
+    } finally {
+      await close(server);
+    }
+  });
+
+  it("waits for diagnostic job completion and synthesizes final LLM reply", async () => {
+    const { executeScopedChatTurn, startWebhostChatSession } = await import(
+      "../src/engine/llm/scoped-chat.ts"
+    );
+    const repo = new InMemoryAgentRepository();
+    await repo.recordTelemetry(
+      { nodeId: "webhost-synth", certFingerprintSha256: "CC:33" },
+      {
+        schema_version: "1.0.0",
+        collected_at: new Date().toISOString(),
+        agent_version: "0.2.6",
+        os_info: {
+          hostname: "webhost-synth",
+          distro: "AlmaLinux",
+          version: "9.4",
+          kernel: "5.14.0",
+          arch: "x86_64",
+          uptime_seconds: 1000,
+        },
+        domains: [
+          {
+            domain: "site-synth.example.test",
+            docroot: "/home/site-synth.example.test/public_html",
+            web_server: "lsws",
+            runtime_version: "lsphp82",
+            vhost_config_path: "/usr/local/lsws/conf/vhosts/site-synth.example.test/vhconf.conf",
+          },
+        ],
+        os_packages: [],
+        webroot_deltas: [],
+        persistence: { cron_entries: [], systemd_units: [] },
+        collector_warnings: [],
+      },
+    );
+
+    let llmCalls = 0;
+    const synthLlm: LlmProviderClient = {
+      async triageTelemetry() {
+        throw new Error("unused");
+      },
+      async runScopedChatTurn(input) {
+        llmCalls += 1;
+        if (llmCalls === 1) {
+          return {
+            reply: "Checking site config...",
+            diagnostic_calls: [
+              { tool: "inspect_site_config", args: { vhost: "site-synth.example.test" } },
+            ],
+            proposed_plan: null,
+            report_calls: [],
+          };
+        }
+        const toolMsg = input.history.find((m) => m.role === "tool_result");
+        assert.ok(toolMsg?.content.includes("lsphp84"));
+        return {
+          reply: "site-synth.example.test aktif memakai lsphp84 (source: htaccess).",
+          diagnostic_calls: [],
+          proposed_plan: null,
+          report_calls: [],
+        };
+      },
+    };
+
+    const session = await startWebhostChatSession(repo, "webhost-synth", "site-synth.example.test", "admin");
+
+    // Simulate the Agent fast-polling and completing the diagnostic job 60ms later.
+    const agentTimer = setInterval(async () => {
+      const next = await repo.claimNextDiagnosticJob({
+        nodeId: "webhost-synth",
+        certFingerprintSha256: "CC:33",
+      });
+      if (next) {
+        clearInterval(agentTimer);
+        await repo.completeDiagnosticJob(
+          { nodeId: "webhost-synth", certFingerprintSha256: "CC:33" },
+          next.job_id,
+          {
+            schema_version: "1.0.0",
+            completed_at: new Date().toISOString(),
+            status: "ok",
+            tool: "inspect_site_config",
+            output: "php_runtime: lsphp84\nphp_source: htaccess",
+            truncated: false,
+          },
+        );
+      }
+    }, 30);
+
+    try {
+      const turn = await executeScopedChatTurn(
+        repo,
+        synthLlm,
+        session.id,
+        "cek php site-synth",
+        "admin",
+        new Date(),
+        { diagnosticWaitMs: 2000, pollIntervalMs: 40 },
+      );
+      assert.equal(llmCalls, 2);
+      assert.equal(turn.reply, "site-synth.example.test aktif memakai lsphp84 (source: htaccess).");
+    } finally {
+      clearInterval(agentTimer);
+    }
+  });
 });
