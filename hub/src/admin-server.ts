@@ -113,7 +113,7 @@ function writeStaticAsset(
   contentType: string,
   content: string,
   cacheControl?: string,
-  opts?: { readonly secure?: boolean; readonly cspNonce?: string },
+  opts?: { readonly secure?: boolean; readonly cspNonce?: string; readonly headOnly?: boolean },
 ): void {
   res.writeHead(200, {
     "content-type": contentType,
@@ -121,6 +121,10 @@ function writeStaticAsset(
     ...buildSecurityHeaders(opts),
     ...(cacheControl ? { "cache-control": cacheControl } : {}),
   });
+  if (opts?.headOnly) {
+    res.end();
+    return;
+  }
   res.end(content);
 }
 
@@ -171,44 +175,46 @@ export function createAdminServer(config: AdminServerConfig): HttpServer {
         return;
       }
 
-      if (req.method === "GET" && pathname === "/") {
+      const isGetOrHead = req.method === "GET" || req.method === "HEAD";
+      const headOnly = req.method === "HEAD";
+      if (isGetOrHead && pathname === "/") {
         const cspNonce = randomBytes(16).toString("base64");
         writeStaticAsset(
           res,
           "text/html; charset=utf-8",
           renderOperationalConsoleHtml(cspNonce),
           undefined,
-          { secure: isSecure, cspNonce },
+          { secure: isSecure, cspNonce, headOnly },
         );
         return;
       }
-      if (req.method === "GET" && pathname === "/styles.css") {
+      if (isGetOrHead && pathname === "/styles.css") {
         writeStaticAsset(
           res,
           "text/css; charset=utf-8",
           getConsoleStylesCss(),
           undefined,
-          { secure: isSecure },
+          { secure: isSecure, headOnly },
         );
         return;
       }
-      if (req.method === "GET" && pathname === "/app.js") {
+      if (isGetOrHead && pathname === "/app.js") {
         writeStaticAsset(
           res,
           "application/javascript; charset=utf-8",
           getConsoleAppJs(),
           undefined,
-          { secure: isSecure },
+          { secure: isSecure, headOnly },
         );
         return;
       }
-      if (req.method === "GET" && pathname === "/favicon.svg") {
+      if (isGetOrHead && pathname === "/favicon.svg") {
         writeStaticAsset(
           res,
           "image/svg+xml; charset=utf-8",
           getConsoleFaviconSvg(),
           "public, max-age=86400",
-          { secure: isSecure },
+          { secure: isSecure, headOnly },
         );
         return;
       }

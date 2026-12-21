@@ -141,9 +141,27 @@ function createOptionalLlmClient(): {
   };
 }
 
+const SHUTDOWN_FORCE_CLOSE_MS = 3000;
+
 function closeServer(server: Server): Promise<void> {
   return new Promise((resolvePromise) => {
-    server.close(() => resolvePromise());
+    let settled = false;
+    const finish = (): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(forceTimer);
+      resolvePromise();
+    };
+    const forceTimer = setTimeout(() => {
+      server.closeAllConnections?.();
+      finish();
+    }, SHUTDOWN_FORCE_CLOSE_MS);
+    forceTimer.unref();
+
+    server.close(() => finish());
+    server.closeIdleConnections?.();
   });
 }
 
