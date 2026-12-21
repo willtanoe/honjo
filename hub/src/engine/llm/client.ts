@@ -106,6 +106,9 @@ const SCOPED_CHAT_RESPONSE_SCHEMA = {
               "list_recent_modified",
               "check_persistence",
               "tail_error_log",
+              "inspect_site_config",
+              "tail_site_logs",
+              "check_node_services",
             ],
           },
           args: {
@@ -145,6 +148,9 @@ const SCOPED_CHAT_RESPONSE_SCHEMA = {
 } as const;
 
 export const ALLOWED_READ_ONLY_TOOLS = new Set<string>([
+  "inspect_site_config",
+  "tail_site_logs",
+  "check_node_services",
   "http_probe",
   "read_file_snippet",
   "list_recent_modified",
@@ -154,11 +160,15 @@ export const ALLOWED_READ_ONLY_TOOLS = new Set<string>([
 
 export const DIAGNOSTIC_TOOL_CATALOG_TEXT = [
   "Available read-only diagnostic tools (EXACT names only; never invent other tool names):",
-  '- check_persistence: args={} — host-level persistence check (cron/systemd/SSH/writable dirs). Allowed in webhost-wide and site-focus modes.',
-  '- http_probe: args={"path":"/","method":"GET"|"HEAD"} — HTTP health probe against a hosted site.',
-  '- read_file_snippet: args={"path":"<relative-or-docroot-path>","start_line":1,"end_line":80} — read a bounded snippet inside site docroot/vhost.',
-  '- list_recent_modified: args={"path":"<relative-or-docroot-path>","hours":24,"limit":50} — list recently modified files inside site docroot.',
-  '- tail_error_log: args={"lines":50} — read tail of the site error log.',
+  '- inspect_site_config: args={"vhost":"<domain>"} — PRIMARY tool for site PHP version, vhconf.conf, docroot, phpIniOverride, SSL, and .htaccess preview.',
+  '- tail_site_logs: args={"vhost":"<domain>","lines":50} — PRIMARY tool for HTTP 500/503 errors, PHP fatals, and OpenLiteSpeed error/stderr logs.',
+  '- check_node_services: args={} — PRIMARY host-wide tool for systemd unit states (lsws, mariadb, crond, pdns, etc.) and active lsphp worker count.',
+  '- check_persistence: args={"user":"root"} — host-level persistence check (cron/systemd/writable dirs).',
+  '- http_probe: args={"url":"https://<domain>/"} — external HTTP status probe (use only when explicitly checking live HTTP response).',
+  '- read_file_snippet: args={"path":"<docroot-path>","start_line":1,"end_line":80} — read a bounded snippet inside site docroot/vhost.',
+  '- list_recent_modified: args={"docroot":"<docroot-path>","hours":24} — list recently modified files inside site docroot.',
+  '- tail_error_log: args={"vhost":"<domain>","lines":50} — read tail of the site error log.',
+  "Style: write like a concise senior Linux/webhost engineer. Match the user's language (casual Indonesian or technical). Resolve short follow-ups ('mana', 'cek lagi', 'yang satunya') against the latest webhost/domain in chat history. Never repeat stock opening phrases from prior assistant replies.",
 ].join("\n");
 
 export function formatHostedDomainsContext(

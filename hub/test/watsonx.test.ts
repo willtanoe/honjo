@@ -158,8 +158,8 @@ describe("IBM watsonx.ai LLM provider", () => {
       assert.equal(chatRequests[2]!.auth, "Bearer iam-tok-2");
       assert.equal(chatRequests[0]!.body["project_id"], "proj-honjo-01");
       assert.equal(chatRequests[0]!.body["model_id"], "ibm/granite-3-8b-instruct");
-      assert.equal(chatRequests[0]!.body["max_tokens"], 1024);
-      assert.equal(chatRequests[0]!.body["temperature"], 0.2);
+      assert.equal(chatRequests[0]!.body["max_tokens"], 4096);
+      assert.equal(chatRequests[0]!.body["temperature"], 0.35);
       assert.ok(Array.isArray(chatRequests[0]!.body["messages"]));
     } finally {
       await close(server);
@@ -258,7 +258,7 @@ describe("IBM watsonx.ai LLM provider", () => {
                 message: {
                   role: "assistant",
                   content: JSON.stringify({
-                    reply: "bobbyganteng.id memakai lsphp83.",
+                    reply: "site-a.example.test memakai lsphp83.",
                     diagnostic_calls: [
                       { tool: "tail_error_log", args: { lines: 20 } },
                     ],
@@ -304,11 +304,11 @@ describe("IBM watsonx.ai LLM provider", () => {
           },
           domains: [
             {
-              domain: "bobbyganteng.id",
-              docroot: "/home/bobbyganteng.id/public_html",
+              domain: "site-a.example.test",
+              docroot: "/home/site-a.example.test/public_html",
               web_server: "lsws",
               runtime_version: "lsphp83",
-              vhost_config_path: "/usr/local/lsws/conf/vhosts/bobbyganteng.id/vhconf.conf",
+              vhost_config_path: "/usr/local/lsws/conf/vhosts/site-a.example.test/vhconf.conf",
             },
           ],
           os_packages: [],
@@ -335,22 +335,105 @@ describe("IBM watsonx.ai LLM provider", () => {
         repo,
         client,
         session.id,
-        "coba cek bobbyganteng pake php berapa dan cek error log",
+        "coba cek site-a pake php berapa dan cek error log",
         "admin",
       );
 
       // 1) System prompt contains exact tool catalog and hosted domain inventory.
       assert.match(prompts[0] ?? "", /check_persistence/);
       assert.match(prompts[0] ?? "", /tail_error_log/);
-      assert.match(prompts[0] ?? "", /bobbyganteng\.id/);
+      assert.match(prompts[0] ?? "", /site-a\.example\.test/);
       assert.match(prompts[0] ?? "", /lsphp83/);
       // 2) Invalid tool triggered 1x retry instead of throwing Invalid diagnostic_call tool.
       assert.equal(chatCallCount, 2);
-      assert.equal(turn.reply, "bobbyganteng.id memakai lsphp83.");
+      assert.equal(turn.reply, "site-a.example.test memakai lsphp83.");
       // 3) Valid site-level diagnostic queued against hosted domain from webhost-wide mode.
       assert.equal(turn.queuedDiagnostics.length, 1);
       assert.equal(turn.queuedDiagnostics[0]!.tool, "tail_error_log");
-      assert.equal(turn.queuedDiagnostics[0]!.domain, "bobbyganteng.id");
+      assert.equal(turn.queuedDiagnostics[0]!.domain, "site-a.example.test");
+    } finally {
+      await close(server);
+    }
+  });
+
+  it("supports openai/gpt-oss-120b Harmony format, reasoning_effort=low, and retries empty promise replies", async () => {
+    const payloads: Record<string, unknown>[] = [];
+    let callIdx = 0;
+
+    const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+      const raw = await readBody(req);
+      if (req.url === "/identity/token") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ access_token: "tok-oss", expires_in: 3600 }));
+        return;
+      }
+      if (req.url?.startsWith("/ml/v1/text/chat?version=2024-05-31")) {
+        callIdx += 1;
+        payloads.push(JSON.parse(raw) as Record<string, unknown>);
+        res.writeHead(200, { "content-type": "application/json" });
+        if (callIdx === 1) {
+          res.end(
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    role: "assistant",
+                    content:
+                      "<|channel|>analysis<|message|>user asked about php version<|end|><|start|>assistant<|channel|>final<|message|>{\"reply\":\"Sedang memeriksa versi PHP situs ini...\",\"diagnostic_calls\":[],\"proposed_plan\":null,\"report_calls\":[]}<|return|>",
+                  },
+                },
+              ],
+            }),
+          );
+          return;
+        }
+        res.end(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  role: "assistant",
+                  content:
+                    "<|channel|>analysis<|message|>call inspect_site_config<|end|><|start|>assistant<|channel|>final<|message|>{\"reply\":\"Oke, aku cek konfigurasi vhost site-a.example.test sekarang.\",\"diagnostic_calls\":[{\"tool\":\"inspect_site_config\",\"args\":{\"vhost\":\"site-a.example.test\"}}],\"proposed_plan\":null,\"report_calls\":[]}<|return|>",
+                },
+              },
+            ],
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end("not found");
+    });
+
+    const baseUrl = await listen(server);
+    try {
+      const client = new WatsonxLlmClient({
+        apiKey: "ibm-oss-key",
+        projectId: "proj-oss",
+        baseUrl,
+        iamUrl: `${baseUrl}/identity/token`,
+        modelId: "openai/gpt-oss-120b",
+      });
+
+      const out = await client.runScopedChatTurn({
+        domain: "site-a.example.test",
+        nodeId: "webhost-01",
+        scopedDocroot: "/home/site-a.example.test/public_html",
+        vhostConfigPath: "/usr/local/lsws/conf/vhosts/site-a.example.test/vhconf.conf",
+        mode: "domain",
+        siteCount: 5,
+        phpRuntimes: ["lsphp82", "lsphp83"],
+        history: [],
+        userMessage: "site-a pake php berapa?",
+      });
+
+      assert.equal(callIdx, 2);
+      assert.equal(payloads[0]!["max_tokens"], 4096);
+      assert.equal(payloads[0]!["reasoning_effort"], "low");
+      assert.equal(out.diagnostic_calls.length, 1);
+      assert.equal(out.diagnostic_calls[0]!.tool, "inspect_site_config");
+      assert.equal(out.reply.includes("<|channel|>"), false);
     } finally {
       await close(server);
     }

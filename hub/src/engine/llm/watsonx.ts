@@ -40,6 +40,7 @@ export interface WatsonxLlmClientConfig {
   readonly modelId?: string;
   readonly iamUrl?: string;
   readonly apiVersion?: string;
+  readonly reasoningEffort?: string;
   readonly maxTokens?: number;
   readonly temperature?: number;
   readonly timeoutMs?: number;
@@ -57,11 +58,31 @@ interface ChatMessage {
   readonly content: string;
 }
 
-function stripJsonCodeFence(raw: string): string {
-  const trimmed = raw.trim();
-  const match = /^```(?:json)?\s*\n([\s\S]*?)\n```$/i.exec(trimmed);
-  return match?.[1] ? match[1].trim() : trimmed;
+export function stripHarmonyTags(raw: string): string {
+  let out = raw;
+  // Drop reasoning/analysis channel blocks emitted by Harmony models (e.g. gpt-oss-120b).
+  out = out.replace(/<\|channel\|>analysis[\s\S]*?(?:<\|end\|>|<\|start\|>assistant<\|channel\|>final<\|message\|>)/gi, "");
+  const finalMarker = /<\|channel\|>final<\|message\|>/i;
+  const finalIdx = out.search(finalMarker);
+  if (finalIdx >= 0) {
+    const match = finalMarker.exec(out);
+    if (match) {
+      out = out.slice(finalIdx + match[0].length);
+    }
+  }
+  out = out.replace(/<\|(?:start|end|return|message|call|constrain)\|>/gi, "");
+  out = out.replace(/<\|channel\|>[a-zA-Z0-9_-]+/gi, "");
+  return out.trim();
 }
+
+function stripJsonCodeFence(raw: string): string {
+  const cleaned = stripHarmonyTags(raw);
+  const match = /^```(?:json)?\s*\n([\s\S]*?)\n```$/i.exec(cleaned);
+  return match?.[1] ? match[1].trim() : cleaned;
+}
+
+const EMPTY_PROMISE_RE =
+  /\b(sedang memeriksa|mengecek versi php|akan ditampilkan|melalui http probe|checking\b|let me check|i will check|i'll check)\b/i;
 
 const ALLOWED_ACTION_TYPES = new Set<string>([
   "quarantine_file",
@@ -204,6 +225,7 @@ export class WatsonxLlmClient implements LlmProviderClient {
   private readonly modelId: string;
   private readonly iamUrl: string;
   private readonly apiVersion: string;
+  private readonly reasoningEffort: string | null;
   private readonly maxTokens: number;
   private readonly temperature: number;
   private readonly timeoutMs: number;
@@ -234,8 +256,15 @@ export class WatsonxLlmClient implements LlmProviderClient {
       process.env["IBM_IAM_URL"]?.trim() ||
       DEFAULT_IBM_IAM_URL;
     this.apiVersion = config.apiVersion?.trim() || DEFAULT_IBM_API_VERSION;
-    this.maxTokens = config.maxTokens ?? 1024;
-    this.temperature = config.temperature ?? 0.2;
+    const configuredReasoning =
+      config.reasoningEffort?.trim() || process.env["IBM_REASONING_EFFORT"]?.trim();
+    this.reasoningEffort = configuredReasoning
+      ? configuredReasoning
+      : this.modelId.toLowerCase().includes("gpt-oss")
+        ? "low"
+        : null;
+    this.maxTokens = config.maxTokens ?? 4096;
+    this.temperature = config.temperature ?? 0.35;
     this.timeoutMs = config.timeoutMs ?? 30_000;
     this.fetchImpl = config.fetchImpl ?? fetch;
     this.nowFn = config.nowFn ?? (() => Date.now());
@@ -330,21 +359,31 @@ export class WatsonxLlmClient implements LlmProviderClient {
 
     const firstContent = await this.callTextChat(messages);
     const firstResult = parseAndSanitizeScopedChatResponse(firstContent);
-    if (firstResult.invalidTools.length === 0) {
+    const hasEmptyPromise =
+      !isGeneral &&
+      firstResult.invalidTools.length === 0 &&
+      firstResult.output.diagnostic_calls.length === 0 &&
+      EMPTY_PROMISE_RE.test(firstResult.output.reply);
+
+    if (firstResult.invalidTools.length === 0 && !hasEmptyPromise) {
       return firstResult.output;
     }
 
-    // One automatic correction retry when the model hallucinates an unknown tool name.
+    // One automatic correction retry for invalid tool names or empty promise replies.
+    const correctionReason =
+      firstResult.invalidTools.length > 0
+        ? `Your previous response contained invalid diagnostic_call tool name(s): ${firstResult.invalidTools.join(", ")}.`
+        : "Your previous reply promised to check/inspect something without emitting diagnostic_calls.";
     const retryMessages: ChatMessage[] = [
       ...messages,
       { role: "assistant", content: firstContent },
       {
         role: "user",
         content: [
-          `Your previous response contained invalid diagnostic_call tool name(s): ${firstResult.invalidTools.join(", ")}.`,
+          correctionReason,
           `ONLY these exact read-only tool names are allowed: ${VALID_TOOLS_LIST}.`,
-          "Retry and respond ONLY with valid JSON: {\"reply\":\"...\",\"diagnostic_calls\":[],\"proposed_plan\":null,\"report_calls\":[]}.",
-          "If no valid tool is needed (for example, when the hosted sites inventory already answers the question), return diagnostic_calls: [].",
+          "Emit the actual diagnostic_calls JSON right now (for example inspect_site_config, tail_site_logs, or check_node_services) instead of promising to check later.",
+          "Respond ONLY with valid JSON: {\"reply\":\"...\",\"diagnostic_calls\":[],\"proposed_plan\":null,\"report_calls\":[]}.",
         ].join(" "),
       },
     ];
@@ -446,11 +485,22 @@ export class WatsonxLlmClient implements LlmProviderClient {
     }
   }
 
-  private async callTextChat(messages: readonly ChatMessage[]): Promise<string> {
+  private async callTextChat(
+    messages: readonly ChatMessage[],
+    retriedForLength: boolean = false,
+  ): Promise<string> {
     const accessToken = await this.getIamAccessToken();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     const endpoint = `${this.baseUrl}/ml/v1/text/chat?version=${encodeURIComponent(this.apiVersion)}`;
+    const payload: Record<string, unknown> = {
+      model_id: this.modelId,
+      project_id: this.projectId,
+      messages,
+      max_tokens: this.maxTokens,
+      temperature: this.temperature,
+      ...(this.reasoningEffort ? { reasoning_effort: this.reasoningEffort } : {}),
+    };
 
     try {
       const response = await this.fetchImpl(endpoint, {
@@ -460,13 +510,7 @@ export class WatsonxLlmClient implements LlmProviderClient {
           "content-type": "application/json",
           accept: "application/json",
         },
-        body: JSON.stringify({
-          model_id: this.modelId,
-          project_id: this.projectId,
-          messages,
-          max_tokens: this.maxTokens,
-          temperature: this.temperature,
-        }),
+        body: JSON.stringify(payload),
         signal: controller.signal,
       });
 
@@ -481,13 +525,34 @@ export class WatsonxLlmClient implements LlmProviderClient {
       }
 
       const body = (await response.json()) as {
-        choices?: readonly { message?: { content?: unknown } }[];
+        choices?: readonly {
+          finish_reason?: unknown;
+          message?: { content?: unknown };
+        }[];
       };
-      const content = body.choices?.[0]?.message?.content;
-      if (typeof content !== "string" || content.trim().length === 0) {
+      const firstChoice = body.choices?.[0];
+      const rawContent =
+        typeof firstChoice?.message?.content === "string"
+          ? firstChoice.message.content
+          : "";
+      const cleaned = stripHarmonyTags(rawContent);
+      if (cleaned.length === 0) {
+        if (!retriedForLength && firstChoice?.finish_reason === "length") {
+          return this.callTextChat(
+            [
+              ...messages,
+              {
+                role: "user",
+                content:
+                  "Keep reasoning minimal and respond concisely with valid JSON only.",
+              },
+            ],
+            true,
+          );
+        }
         throw new Error("IBM watsonx.ai returned empty choices[0].message.content");
       }
-      return content;
+      return cleaned;
     } catch (err) {
       const msg = err instanceof Error ? err.message : "IBM watsonx.ai request failed";
       throw new Error(sanitizeSecrets(msg, [this.apiKey, accessToken]));
