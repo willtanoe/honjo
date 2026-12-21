@@ -66,6 +66,7 @@ impl MtlsHubClient {
         let http = Client::builder()
             .use_rustls_tls()
             .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
             .tls_built_in_root_certs(false)
             .add_root_certificate(ca_cert)
             .identity(identity)

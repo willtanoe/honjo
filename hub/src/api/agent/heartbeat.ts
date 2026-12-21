@@ -56,7 +56,7 @@ export async function handleAgentHeartbeat(
         alert.nodeId === identity.nodeId &&
         (alert.severity === "critical" || alert.severity === "warning"),
     );
-    const status = degraded ? "degraded" : state.status === "offline" ? "online" : "online";
+    const status = degraded ? "degraded" : "online";
     if (status !== state.status) {
       await repository.setNodeHealthStatus(identity.nodeId, status, now);
     }
