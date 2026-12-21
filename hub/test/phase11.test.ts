@@ -15,7 +15,10 @@ import {
   InMemoryAgentRepository,
   type LlmProviderClient,
 } from "../src/index.ts";
-import { hashEnrollmentToken } from "../src/engine/enrollment/service.ts";
+import {
+  hashEnrollmentToken,
+  renderEnrollmentInstallScript,
+} from "../src/engine/enrollment/service.ts";
 import { computeCertDaysRemaining } from "../src/api/admin/health.ts";
 import {
   AGENT_BINARY_NAME,
@@ -200,7 +203,10 @@ describe("Phase 9/11: Zero-Trust One-Line Node Enrollment & Release Mirror", () 
       const scriptRes = await callServer(server, "GET", scriptUrl.pathname);
       assert.equal(scriptRes.statusCode, 200);
       assert.match(scriptRes.text, /set -euo pipefail/);
+      assert.match(scriptRes.text, /RELEASE_BASE_URL='https:\/\/github\.com\/willtanoe\/honjo\/releases\/latest\/download'/);
       assert.match(scriptRes.text, /sha256sum -c SHA256SUMS --ignore-missing/);
+      assert.match(scriptRes.text, /honjo-agent\\\.service/);
+      assert.match(scriptRes.text, /"\$\{HUB_PUBLIC_URL\}\/enroll\/\$\{ENROLL_TOKEN\}\/exchange"/);
       assert.match(scriptRes.text, /NODE_ID='webhost-04'/);
       assert.match(scriptRes.text, /HONJO_HUB_URL="\$\{HUB_AGENT_URL\}"/);
       assert.match(scriptRes.text, /openssl ecparam -name prime256v1 -genkey/);
@@ -235,6 +241,27 @@ describe("Phase 9/11: Zero-Trust One-Line Node Enrollment & Release Mirror", () 
       const enrollments = listed.json["enrollments"] as { status: string; node_id: string }[];
       assert.equal(enrollments[0]?.node_id, "webhost-04");
       assert.equal(enrollments[0]?.status, "active");
+
+      // Verify manifest.sig Ed25519 verification block is embedded when releasePubkey is configured.
+      const dummyPubB64 = Buffer.alloc(32, 7).toString("base64");
+      const signedScript = renderEnrollmentInstallScript({
+        publicUrl: "https://honjo.example.com",
+        agentPublicUrl: "https://honjo.example.com:8443",
+        token: rawToken,
+        nodeId: "webhost-04",
+        monitoredServices: "auto",
+        releaseSource: "github",
+        githubRepo: "willtanoe/honjo",
+        releaseTag: "v0.2.2",
+        releasePubkey: dummyPubB64,
+      });
+      assert.match(
+        signedScript,
+        /RELEASE_BASE_URL='https:\/\/github\.com\/willtanoe\/honjo\/releases\/download\/v0\.2\.2'/,
+      );
+      assert.match(signedScript, /RELEASE_PUBKEY_B64=/);
+      assert.match(signedScript, /openssl pkeyutl -verify -pubin -inkey/);
+      assert.match(signedScript, /manifest\.json sha256 mismatch/);
     } finally {
       server.close();
     }

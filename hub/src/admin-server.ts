@@ -245,21 +245,30 @@ export function createAdminServer(config: AdminServerConfig): HttpServer {
             });
             return;
           }
-          const resolvedService = resolveReleaseArtifact(
-            "honjo-agent.service",
-            enrollConfig.releasesDir,
-            enrollConfig.fallbackServicePath,
-          );
-          const expectedServiceSha256 =
-            !("error" in resolvedService)
-              ? createHash("sha256").update(readFileSync(resolvedService.path)).digest("hex")
-              : undefined;
+          const releaseSource = enrollConfig.releaseSource ?? "github";
+          let expectedServiceSha256: string | undefined;
+          if (releaseSource === "hub") {
+            const resolvedService = resolveReleaseArtifact(
+              "honjo-agent.service",
+              enrollConfig.releasesDir,
+              enrollConfig.fallbackServicePath,
+            );
+            if (!("error" in resolvedService)) {
+              expectedServiceSha256 = createHash("sha256")
+                .update(readFileSync(resolvedService.path))
+                .digest("hex");
+            }
+          }
           const script = renderEnrollmentInstallScript({
             publicUrl: enrollConfig.publicUrl,
             agentPublicUrl: enrollConfig.agentPublicUrl,
             token: rawToken,
             nodeId: tokenRecord.nodeId,
             monitoredServices: tokenRecord.monitoredServices ?? DEFAULT_MONITORED_SERVICES,
+            releaseSource,
+            ...(enrollConfig.githubRepo ? { githubRepo: enrollConfig.githubRepo } : {}),
+            ...(enrollConfig.releaseTag ? { releaseTag: enrollConfig.releaseTag } : {}),
+            ...(enrollConfig.releasePubkey ? { releasePubkey: enrollConfig.releasePubkey } : {}),
             ...(expectedServiceSha256 ? { expectedServiceSha256 } : {}),
           });
           res.writeHead(200, {

@@ -220,6 +220,12 @@ async function main(): Promise<void> {
   const githubRepo = process.env["HONJO_GITHUB_REPO"]?.trim();
   const githubToken = process.env["HONJO_GITHUB_TOKEN"]?.trim();
   const releasePubkey = process.env["HONJO_RELEASE_PUBKEY"]?.trim();
+  const releaseSourceRaw = (process.env["HONJO_RELEASE_SOURCE"]?.trim() || "github").toLowerCase();
+  if (releaseSourceRaw !== "github" && releaseSourceRaw !== "hub") {
+    throw new Error(`Invalid HONJO_RELEASE_SOURCE '${releaseSourceRaw}' (expected 'github' or 'hub')`);
+  }
+  const releaseSource = releaseSourceRaw;
+  const releaseTag = process.env["HONJO_AGENT_RELEASE_TAG"]?.trim();
   const allowUnsignedReleases = process.env["HONJO_ALLOW_UNSIGNED_RELEASES"] === "true";
   const adminServer = createAdminServer({
     adminToken,
@@ -235,6 +241,10 @@ async function main(): Promise<void> {
       ...(caKeyPem ? { caKeyPem } : {}),
       releasesDir,
       ...(existsSync(fallbackServiceFile) ? { fallbackServicePath: fallbackServiceFile } : {}),
+      releaseSource,
+      ...(githubRepo ? { githubRepo } : {}),
+      ...(releaseTag ? { releaseTag } : {}),
+      ...(releasePubkey ? { releasePubkey } : {}),
     },
     releases: {
       releasesDir,

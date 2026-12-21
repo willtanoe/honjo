@@ -20,6 +20,13 @@ export const ALLOWED_RELEASE_ARTIFACTS: Readonly<Record<string, string>> = {
   "honjo-agent.service": "text/plain; charset=utf-8",
 };
 
+export type ReleaseSource = "github" | "hub";
+export const DEFAULT_GITHUB_REPO = "willtanoe/honjo";
+export const DEFAULT_RELEASE_SOURCE: ReleaseSource = "github";
+const GITHUB_REPO_PATTERN = /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/;
+const RELEASE_TAG_PATTERN = /^[a-zA-Z0-9._-]+$/;
+const BASE64_PUBKEY_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
+
 export interface EnrollmentConfig {
   readonly publicUrl: string;
   readonly agentPublicUrl: string;
@@ -27,6 +34,10 @@ export interface EnrollmentConfig {
   readonly caKeyPem?: string;
   readonly releasesDir: string;
   readonly fallbackServicePath?: string;
+  readonly releaseSource?: ReleaseSource;
+  readonly githubRepo?: string;
+  readonly releaseTag?: string;
+  readonly releasePubkey?: string;
 }
 
 export function isValidNodeId(nodeId: string): boolean {
@@ -281,6 +292,10 @@ export function renderEnrollmentInstallScript(input: {
   readonly nodeId: string;
   readonly monitoredServices: string;
   readonly expectedServiceSha256?: string;
+  readonly releaseSource?: ReleaseSource;
+  readonly githubRepo?: string;
+  readonly releaseTag?: string;
+  readonly releasePubkey?: string;
 }): string {
   if (!isValidNodeId(input.nodeId)) {
     throw new Error("Invalid node_id for install script");
@@ -292,7 +307,61 @@ export function renderEnrollmentInstallScript(input: {
     throw new Error("Invalid URL characters for install script");
   }
 
-const EXPECTED_SERVICE_SHA256_BLOCK = input.expectedServiceSha256
+  const releaseSource: ReleaseSource = input.releaseSource ?? DEFAULT_RELEASE_SOURCE;
+  let releaseBaseUrl: string;
+  if (releaseSource === "github") {
+    const repo = (input.githubRepo ?? DEFAULT_GITHUB_REPO).trim();
+    if (!GITHUB_REPO_PATTERN.test(repo)) {
+      throw new Error(`Invalid githubRepo for install script: ${repo}`);
+    }
+    const tag = input.releaseTag?.trim() ?? "";
+    if (tag.length > 0 && !RELEASE_TAG_PATTERN.test(tag)) {
+      throw new Error(`Invalid releaseTag for install script: ${tag}`);
+    }
+    releaseBaseUrl = tag.length > 0
+      ? `https://github.com/${repo}/releases/download/${tag}`
+      : `https://github.com/${repo}/releases/latest/download`;
+  } else {
+    releaseBaseUrl = `${baseUrl}/enroll/releases`;
+  }
+
+  const releasePubkey = input.releasePubkey?.trim() ?? "";
+  if (releasePubkey.length > 0 && !BASE64_PUBKEY_PATTERN.test(releasePubkey)) {
+    throw new Error("Invalid releasePubkey format for install script");
+  }
+
+  const manifestVerifyBlock = releasePubkey.length > 0
+    ? `echo "[2/5] Verifying Ed25519 manifest.sig..."
+RELEASE_PUBKEY_B64=${shellSingleQuote(releasePubkey)}
+curl -fsSL -o "$WORKDIR/manifest.json" "\${RELEASE_BASE_URL}/manifest.json"
+curl -fsSL -o "$WORKDIR/manifest.sig" "\${RELEASE_BASE_URL}/manifest.sig"
+if ! grep -Eq "(^|[[:space:]])manifest\\.json$" "$WORKDIR/SHA256SUMS"; then
+  echo "error: SHA256SUMS does not contain an entry for manifest.json" >&2
+  exit 1
+fi
+(
+  PUB_RAW="$WORKDIR/release.pub.raw"
+  PUB_DER="$WORKDIR/release.pub.der"
+  SIG_BIN="$WORKDIR/manifest.sig.bin"
+  printf '%s' "$RELEASE_PUBKEY_B64" | openssl base64 -d -A -out "$PUB_RAW"
+  if [ "$(wc -c < "$PUB_RAW" | tr -d '[:space:]')" -ne 32 ]; then
+    echo "error: RELEASE_PUBKEY_B64 must decode to 32 raw Ed25519 bytes" >&2
+    exit 1
+  fi
+  printf '\\x30\\x2a\\x30\\x05\\x06\\x03\\x2b\\x65\\x70\\x03\\x21\\x00' > "$PUB_DER"
+  cat "$PUB_RAW" >> "$PUB_DER"
+  tr -d '\\r\\n[:space:]' < "$WORKDIR/manifest.sig" | openssl base64 -d -A -out "$SIG_BIN"
+  openssl pkeyutl -verify -pubin -inkey "$PUB_DER" -keyform DER -rawin -in "$WORKDIR/manifest.json" -sigfile "$SIG_BIN" >/dev/null
+)
+BIN_SHA="$(sha256sum "$WORKDIR/$BINARY_NAME" | awk '{print $1}')"
+MANIFEST_SHA="$(sed -n 's/.*"sha256"[[:space:]]*:[[:space:]]*"\\([0-9a-fA-F]\\{64\\}\\)".*/\\1/p' "$WORKDIR/manifest.json" | head -n1 | tr 'A-F' 'a-f')"
+if [ -z "$MANIFEST_SHA" ] || [ "$BIN_SHA" != "$MANIFEST_SHA" ]; then
+  echo "error: manifest.json sha256 mismatch (binary=$BIN_SHA manifest=$MANIFEST_SHA)" >&2
+  exit 1
+fi`
+    : "";
+
+  const EXPECTED_SERVICE_SHA256_BLOCK = input.expectedServiceSha256
     ? `EXPECTED_SERVICE_SHA256=${shellSingleQuote(input.expectedServiceSha256.toLowerCase())}
 printf '%s  %s\\n' "$EXPECTED_SERVICE_SHA256" "$WORKDIR/honjo-agent.service" | sha256sum -c -`
     : "";
@@ -302,6 +371,7 @@ set -euo pipefail
 NODE_ID=${shellSingleQuote(input.nodeId)}
 HUB_PUBLIC_URL=${shellSingleQuote(baseUrl)}
 HUB_AGENT_URL=${shellSingleQuote(agentUrl)}
+RELEASE_BASE_URL=${shellSingleQuote(releaseBaseUrl)}
 ENROLL_TOKEN=${shellSingleQuote(input.token)}
 MONITORED_SERVICES=${shellSingleQuote(safeServices)}
 BINARY_NAME="honjo-agent-linux-x86_64-musl"
@@ -335,17 +405,22 @@ cleanup() { rm -rf "$WORKDIR"; }
 trap cleanup EXIT
 
 echo "[1/5] Downloading Honjo Agent release artifacts..."
-curl -fsSL -o "$WORKDIR/$BINARY_NAME" "\${HUB_PUBLIC_URL}/enroll/releases/\${BINARY_NAME}"
-curl -fsSL -o "$WORKDIR/SHA256SUMS" "\${HUB_PUBLIC_URL}/enroll/releases/SHA256SUMS"
-curl -fsSL -o "$WORKDIR/honjo-agent.service" "\${HUB_PUBLIC_URL}/enroll/releases/honjo-agent.service"
+curl -fsSL -o "$WORKDIR/$BINARY_NAME" "\${RELEASE_BASE_URL}/\${BINARY_NAME}"
+curl -fsSL -o "$WORKDIR/SHA256SUMS" "\${RELEASE_BASE_URL}/SHA256SUMS"
+curl -fsSL -o "$WORKDIR/honjo-agent.service" "\${RELEASE_BASE_URL}/honjo-agent.service"
 
 echo "[2/5] Verifying SHA-256 checksum..."
-if ! grep -Eq "(^|[[:space:]])${shellSingleQuote("$BINARY_NAME").slice(1, -1)}$" "$WORKDIR/SHA256SUMS"; then
+if ! grep -Eq "(^|[[:space:]])$BINARY_NAME$" "$WORKDIR/SHA256SUMS"; then
   echo "error: SHA256SUMS does not contain an entry for $BINARY_NAME" >&2
+  exit 1
+fi
+if ! grep -Eq "(^|[[:space:]])honjo-agent\\.service$" "$WORKDIR/SHA256SUMS"; then
+  echo "error: SHA256SUMS does not contain an entry for honjo-agent.service" >&2
   exit 1
 fi
 (cd "$WORKDIR" && sha256sum -c SHA256SUMS --ignore-missing)
 ${EXPECTED_SERVICE_SHA256_BLOCK}
+${manifestVerifyBlock}
 
 echo "[3/5] Generating node keypair and CSR locally (private key never leaves this host)..."
 install -d -m 0700 /etc/honjo

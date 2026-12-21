@@ -70,8 +70,10 @@ Isi variabel sesuai template di [deploy/.env.example](deploy/.env.example):
 | Enrollment dan mirror | `HONJO_PUBLIC_URL` | URL publik Admin dan endpoint `/enroll/*` (misal `https://honjo.example.com`) |
 | | `HONJO_AGENT_PUBLIC_URL` | URL mTLS Agent yang ditulis ke `agent.env` (misal `https://honjo.example.com:8443`) |
 | | `HONJO_CA_KEY` | Path private key CA Hub untuk menandatangani CSR node baru |
-| | `HONJO_RELEASES_DIR` | Default `./storage/releases` (tempat binary agent dan `SHA256SUMS`) |
-| | `HONJO_GITHUB_REPO`, `HONJO_GITHUB_TOKEN` | Sumber sync GitHub Releases (default `willtanoe/honjo`; token opsional untuk repo private, hanya dibaca di server Hub) |
+| | `HONJO_RELEASE_SOURCE` | Default `github` (node mengunduh binary/unit/checksums langsung dari GitHub Releases). Set `hub` untuk fallback mirror lokal di `HONJO_RELEASES_DIR` |
+| | `HONJO_AGENT_RELEASE_TAG` | Tag rilis GitHub yang dipin (opsional; kosong = `releases/latest/download`) |
+| | `HONJO_RELEASES_DIR` | Default `./storage/releases` (mirror lokal saat `HONJO_RELEASE_SOURCE=hub`) |
+| | `HONJO_GITHUB_REPO`, `HONJO_GITHUB_TOKEN`, `HONJO_RELEASE_PUBKEY` | Repo/token sync GitHub Releases (default `willtanoe/honjo`) dan public key Ed25519 raw base64 untuk verifikasi `manifest.sig` |
 | Ed25519 signing | `HONJO_JOB_SIGNING_PRIVATE_KEY_PEM`, `HONJO_JOB_SIGNING_PUBLIC_KEY_PEM` | Simpan persisten di secret manager; jangan buat ulang tiap restart |
 | | `HONJO_RELEASE_SIGNING_PRIVATE_KEY_PEM`, `HONJO_RELEASE_SIGNING_PUBLIC_KEY_PEM` | Opsional bila memakai self-update lewat Hub |
 | Health dan laporan | `HONJO_OFFLINE_THRESHOLD_SECS` | Default `180` |
