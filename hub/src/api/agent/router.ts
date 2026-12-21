@@ -8,8 +8,10 @@ import {
   AGENT_NEXT_UPDATE_PATH,
   handleAgentNextUpdate,
   handleAgentUpdateDownload,
+  handleAgentUpdateStatus,
   isKnownAgentUpdateRoute,
   matchAgentUpdateDownloadPath,
+  matchAgentUpdateStatusPath,
 } from "./updates.ts";
 
 export const AGENT_HEARTBEAT_PATH = "/api/agent/heartbeat";
@@ -69,6 +71,14 @@ export async function routeAgentRequest(
         __contentType: "application/octet-stream",
       },
     };
+  }
+
+  const statusVersion = matchAgentUpdateStatusPath(pathname);
+  if (statusVersion !== null) {
+    if (method !== "POST") {
+      return { statusCode: 405, body: { error: "method_not_allowed" } };
+    }
+    return handleAgentUpdateStatus(identity, statusVersion, parsedBody);
   }
 
   if (pathname === AGENT_NEXT_JOB_PATH) {

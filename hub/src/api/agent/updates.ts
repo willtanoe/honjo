@@ -1,3 +1,9 @@
+import {
+  recordUpdateDownloading,
+  recordUpdateRestarting,
+  recordUpdateStatus,
+  type UpdateStage,
+} from "../../engine/updates/progress.ts";
 import type { AgentRepository } from "../../db/repository.ts";
 import type { Ed25519BundleSigner } from "../../engine/signer/ed25519.ts";
 import type { VerifiedAgentIdentity } from "../../security/mtls.ts";
@@ -15,11 +21,58 @@ export function matchAgentUpdateDownloadPath(pathname: string): string | null {
   return match[1];
 }
 
+export function matchAgentUpdateStatusPath(pathname: string): string | null {
+  const match = /^\/api\/agent\/updates\/([^/]+)\/status$/.exec(pathname);
+  return match?.[1] ? decodeURIComponent(match[1]) : null;
+}
+
 export function isKnownAgentUpdateRoute(pathname: string): boolean {
   return (
     pathname === AGENT_NEXT_UPDATE_PATH ||
-    matchAgentUpdateDownloadPath(pathname) !== null
+    matchAgentUpdateDownloadPath(pathname) !== null ||
+    matchAgentUpdateStatusPath(pathname) !== null
   );
+}
+
+const VALID_UPDATE_STAGES = new Set<string>([
+  "queued",
+  "downloading",
+  "verifying",
+  "restarting",
+  "completed",
+  "failed",
+]);
+
+export function handleAgentUpdateStatus(
+  identity: VerifiedAgentIdentity,
+  versionOrId: string,
+  rawBody: unknown,
+  now: Date = new Date(),
+): { readonly statusCode: number; readonly body: Record<string, unknown> } {
+  const obj =
+    rawBody && typeof rawBody === "object" ? (rawBody as Record<string, unknown>) : {};
+  const stageRaw = typeof obj["stage"] === "string" ? obj["stage"].trim().toLowerCase() : "";
+  if (!VALID_UPDATE_STAGES.has(stageRaw)) {
+    return { statusCode: 400, body: { error: "invalid_update_stage" } };
+  }
+  const targetVersion =
+    typeof obj["target_version"] === "string" && obj["target_version"].trim().length > 0
+      ? obj["target_version"].trim()
+      : versionOrId;
+  const progressPct =
+    typeof obj["progress_pct"] === "number" ? obj["progress_pct"] : undefined;
+  const stageLabel =
+    typeof obj["stage_label"] === "string" ? obj["stage_label"] : undefined;
+  const errorMessage =
+    typeof obj["error_message"] === "string" ? obj["error_message"] : null;
+
+  const progress = recordUpdateStatus(identity.nodeId, targetVersion, stageRaw as UpdateStage, {
+    ...(progressPct !== undefined ? { progressPct } : {}),
+    ...(stageLabel !== undefined ? { stageLabel } : {}),
+    errorMessage,
+    nowMs: now.getTime(),
+  });
+  return { statusCode: 200, body: { ok: true, active_update: progress } };
 }
 
 export async function handleAgentNextUpdate(
@@ -36,6 +89,8 @@ export async function handleAgentNextUpdate(
   if (!release) {
     return { statusCode: 200, body: { manifest: null } };
   }
+
+  recordUpdateDownloading(identity.nodeId, release.version, now.getTime());
 
   const manifest = signer.signSelfUpdateManifest(
     {
@@ -65,5 +120,6 @@ export async function handleAgentUpdateDownload(
   if (!artifact) {
     return { statusCode: 404, artifact: null };
   }
+  recordUpdateRestarting(identity.nodeId, version);
   return { statusCode: 200, artifact };
 }

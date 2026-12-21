@@ -1,3 +1,7 @@
+import {
+  recordUpdateCompletedIfReached,
+  recordUpdateDownloading,
+} from "../../engine/updates/progress.ts";
 import { validateHeartbeat, validateHeartbeatPayload } from "../../contracts/validator.ts";
 import type { AgentRepository } from "../../db/repository.ts";
 import type { HubRepository } from "../../db/repository.ts";
@@ -43,6 +47,7 @@ export async function handleAgentHeartbeat(
       return { statusCode: 500, body: { error: "health_repository_unavailable" } };
     }
     const state = await repository.recordHealthHeartbeat(identity, payload, now);
+    recordUpdateCompletedIfReached(identity.nodeId, payload.agent_version, now.getTime());
     const thresholds = resolveHealthThresholds();
     await applyHealthHeartbeatAlerts(repository, identity.nodeId, payload, thresholds, now);
     const openAlerts = await repository.listHealthAlerts({ status: "open" });
@@ -60,6 +65,7 @@ export async function handleAgentHeartbeat(
     if (signer && repository.getCanaryUpdateRelease) {
       const release = await repository.getCanaryUpdateRelease(identity.nodeId, now);
       if (release) {
+        recordUpdateDownloading(identity.nodeId, release.version, now.getTime());
         selfUpdate = {
           ...signer.signSelfUpdateManifest(
             {

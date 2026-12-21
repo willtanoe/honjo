@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { recordUpdateQueued } from "../../engine/updates/progress.ts";
 import { compareSemver, type HubRepository, type UpdateReleaseRecord } from "../../db/repository.ts";
 import type { Ed25519BundleSigner } from "../../engine/signer/ed25519.ts";
 import {
@@ -291,6 +292,11 @@ export async function handleRolloutAgentUpdate(
     artifact,
     canaryNodeIds,
   });
+
+  const nowMs = Date.now();
+  for (const nodeId of outdatedNodeIds) {
+    recordUpdateQueued(nodeId, published.version, nowMs);
+  }
 
   await repository.appendAuditLog({
     actorType: "admin",

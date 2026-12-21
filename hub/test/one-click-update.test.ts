@@ -418,4 +418,53 @@ describe("One-Click Agent Update rollout", () => {
       rmSync(releasesDir, { recursive: true, force: true });
     }
   });
+
+  it("tracks multi-stage update progress from queued (15%) to completed (100%)", async () => {
+    const {
+      clearUpdateProgressForTests,
+      getActiveUpdateProgress,
+      recordUpdateCompletedIfReached,
+      recordUpdateDownloading,
+      recordUpdateQueued,
+      recordUpdateRestarting,
+    } = await import("../src/engine/updates/progress.ts");
+    const { handleAgentUpdateStatus } = await import("../src/api/agent/updates.ts");
+
+    clearUpdateProgressForTests();
+    const baseMs = 1_700_000_000_000;
+
+    recordUpdateQueued("webhost-prog", "0.2.9", baseMs);
+    let p = getActiveUpdateProgress("webhost-prog", baseMs);
+    assert.equal(p?.stage, "queued");
+    assert.equal(p?.progress_pct, 15);
+
+    recordUpdateDownloading("webhost-prog", "0.2.9", baseMs + 1000);
+    p = getActiveUpdateProgress("webhost-prog", baseMs + 1000);
+    assert.equal(p?.stage, "downloading");
+    assert.equal(p?.progress_pct, 45);
+
+    const statusRes = handleAgentUpdateStatus(
+      { nodeId: "webhost-prog", certFingerprintSha256: "AA:BB" },
+      "0.2.9",
+      { stage: "verifying", progress_pct: 65, stage_label: "Verifying checksum" },
+      new Date(baseMs + 2000),
+    );
+    assert.equal(statusRes.statusCode, 200);
+    p = getActiveUpdateProgress("webhost-prog", baseMs + 2000);
+    assert.equal(p?.stage, "verifying");
+    assert.equal(p?.progress_pct, 65);
+
+    recordUpdateRestarting("webhost-prog", "0.2.9", baseMs + 3000);
+    p = getActiveUpdateProgress("webhost-prog", baseMs + 3000);
+    assert.equal(p?.stage, "restarting");
+    assert.equal(p?.progress_pct, 80);
+
+    recordUpdateCompletedIfReached("webhost-prog", "0.2.9", baseMs + 4000);
+    p = getActiveUpdateProgress("webhost-prog", baseMs + 5000);
+    assert.equal(p?.stage, "completed");
+    assert.equal(p?.progress_pct, 100);
+
+    // Cleared automatically after 15s display window.
+    assert.equal(getActiveUpdateProgress("webhost-prog", baseMs + 25_000), null);
+  });
 });

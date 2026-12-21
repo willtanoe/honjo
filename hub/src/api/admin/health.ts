@@ -1,3 +1,4 @@
+import { getActiveUpdateProgress } from "../../engine/updates/progress.ts";
 import {
   compareSemver,
   type HealthAlertRecord,
@@ -113,6 +114,19 @@ export async function handleGetHealth(
         r.canaryNodeIds.includes(asset.node.id) &&
         (!agentVersion || compareSemver(r.version, agentVersion) > 0),
     );
+    const trackedProgress = getActiveUpdateProgress(asset.node.id, now.getTime());
+    const activeUpdate =
+      trackedProgress ??
+      (pendingRelease
+        ? {
+            target_version: pendingRelease.version,
+            stage: "queued" as const,
+            progress_pct: 15,
+            stage_label: "Waiting for heartbeat",
+            error_message: null,
+            updated_at: now.toISOString(),
+          }
+        : null);
     const domains = asset.domains.map((d) => {
       const ext = d as unknown as {
         isLive?: boolean | null;
@@ -139,6 +153,7 @@ export async function handleGetHealth(
       pending_update: pendingRelease
         ? { target_version: pendingRelease.version, status: "queued" }
         : null,
+      active_update: activeUpdate,
       status: derivedStatus,
       site_count: domains.length,
       sites_total: domains.length,
