@@ -511,10 +511,13 @@ export function renderOperationalConsoleHtml(): string {
                 <option value="">All sites (webhost-wide)</option>
               </select>
               <button type="submit" class="btn btn-primary btn-sm">Lock Webhost</button>
+              <button id="btn-chat-unlock" type="button" class="btn btn-ghost btn-sm" hidden>Unlock</button>
             </form>
-            <div id="chat-scope-pill" class="scope-pill mono" aria-live="polite" hidden></div>
+            <div id="chat-scope-meta" class="chat-scope-meta mono" aria-live="polite" hidden>
+              <span id="chat-scope-docroot" class="chat-scope-docroot" hidden></span>
+              <span id="chat-scope-calls" class="chat-scope-calls"></span>
+            </div>
           </div>
-          <div id="chat-scope-banner" class="scope-banner" aria-live="polite" hidden></div>
           <div id="chat-stream" class="chat-stream" aria-live="polite"></div>
 
           <form id="chat-form" class="chat-composer">

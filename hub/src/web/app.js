@@ -1424,30 +1424,39 @@
   }
 
   function renderChat() {
-    const banner = el("chat-scope-banner");
-    const pill = el("chat-scope-pill");
+    const meta = el("chat-scope-meta");
+    const docrootEl = el("chat-scope-docroot");
+    const callsEl = el("chat-scope-calls");
+    const unlockBtn = el("btn-chat-unlock");
     const stream = el("chat-stream");
     const msgInput = el("chat-message-input");
     const sendBtn = el("btn-chat-send");
-    if (!banner || !stream || !msgInput || !sendBtn) {
+    if (!stream || !msgInput || !sendBtn) {
       return;
     }
 
     const s = state.chatSession;
     const locked = Boolean(s && s.node_id);
+    const isViewer = Boolean(state.currentUser && state.currentUser.role === "viewer");
     msgInput.disabled = !locked || state.chatSending;
     sendBtn.disabled = !locked || state.chatSending;
     stream.textContent = "";
-    banner.hidden = !locked;
-    if (pill) {
-      pill.hidden = !locked;
-      pill.textContent = locked
-        ? `WEBHOST ${s.node_id} · ${s.site_count || 0} sites · GLOBAL PHP ${(s.php_runtimes || []).join(", ") || "none reported"}`
-        : "";
+    if (unlockBtn) {
+      unlockBtn.hidden = !locked;
+    }
+    if (meta) {
+      meta.hidden = !locked;
     }
 
     if (!locked) {
-      banner.textContent = "";
+      if (docrootEl) {
+        docrootEl.textContent = "";
+        docrootEl.removeAttribute("title");
+        docrootEl.hidden = true;
+      }
+      if (callsEl) {
+        callsEl.textContent = "";
+      }
       const empty = document.createElement("div");
       empty.className = "empty-state";
       const icon = document.createElement("span");
@@ -1458,17 +1467,28 @@
       title.textContent = "No webhost locked";
       const sub = document.createElement("div");
       sub.className = "empty-sub";
-      sub.textContent = "Lock a webhost to inspect global PHP runtimes, services, resources, or host-wide persistence.";
+      sub.textContent = isViewer
+        ? "Select a webhost and site to start a read-only diagnostic chat."
+        : "Lock a webhost to inspect global PHP runtimes, services, resources, or host-wide persistence.";
       empty.append(icon, title, sub);
       stream.appendChild(empty);
       return;
     }
 
-    const globalPhp = (s.php_runtimes || []).join(", ") || "none reported";
     const maxCalls = Number(s.max_tool_calls || s.max_calls_per_turn || 20);
-    banner.textContent = s.focus_domain
-      ? `Focus: ${s.focus_domain} on ${s.node_id} (${s.scoped_docroot}) | ${s.site_count} sites on webhost | global PHP: ${globalPhp} | ${state.lastTurnCallsCount}/${maxCalls} calls`
-      : `Webhost-wide: ${s.node_id} | ${s.site_count} sites | global PHP: ${globalPhp} | host-level read-only checks only | ${state.lastTurnCallsCount}/${maxCalls} calls`;
+    if (docrootEl) {
+      const docroot = s.focus_domain && s.scoped_docroot ? String(s.scoped_docroot) : "";
+      docrootEl.hidden = !docroot;
+      docrootEl.textContent = docroot;
+      if (docroot) {
+        docrootEl.title = docroot;
+      } else {
+        docrootEl.removeAttribute("title");
+      }
+    }
+    if (callsEl) {
+      callsEl.textContent = `${state.lastTurnCallsCount}/${maxCalls} calls`;
+    }
 
     const hasMessages = Array.isArray(s.messages) && s.messages.length > 0;
     if (!hasMessages && !state.pendingChatUserMessage && !state.chatSending) {
@@ -1481,11 +1501,15 @@
       title.className = "empty-title";
       title.textContent = s.focus_domain
         ? `Focused on ${s.focus_domain}`
-        : `Webhost ${s.node_id} · ${s.site_count} sites`;
+        : isViewer
+          ? `Webhost ${s.node_id}`
+          : `Webhost ${s.node_id} · ${s.site_count} sites`;
       const sub = document.createElement("div");
       sub.className = "empty-sub";
       sub.textContent = s.focus_domain
-        ? `Ask about modified PHP files, error logs, or this vhost. Global PHP or service changes affect all ${s.site_count} sites on ${s.node_id}.`
+        ? isViewer
+          ? "Ask about files, configuration, or error logs for this site."
+          : `Ask about modified PHP files, error logs, or this vhost. Global PHP or service changes affect all ${s.site_count} sites on ${s.node_id}.`
         : "Ask about global PHP runtimes, lsws/nginx/apache2 services, resources, or host-wide persistence. Select a focus domain for docroot/log diagnostics.";
       empty.append(icon, title, sub);
       stream.appendChild(empty);
@@ -3604,6 +3628,17 @@
     el("scope-form").addEventListener("submit", (ev) => {
       void lockDomainScope(ev);
     });
+    const unlockBtn = el("btn-chat-unlock");
+    if (unlockBtn) {
+      unlockBtn.addEventListener("click", () => {
+        state.chatSession = null;
+        state.lastTurnCallsCount = 0;
+        state.pendingChatUserMessage = null;
+        updateHash("chat");
+        renderChatHistory();
+        renderChat();
+      });
+    }
     el("chat-node-select").addEventListener("change", () => populateChatDomainOptions());
     el("hosted-sites-filter").addEventListener("input", (ev) => {
       const asset = state.assets.find((item) => item.node_id === state.editingNodeId) || null;
