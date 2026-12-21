@@ -9,7 +9,7 @@ Baik collector maupun LLM bersifat read-only. Setiap rencana perubahan harus lol
 Dokumentasi teknis lengkap:
 - [docs/ARCHITECTURE_SPEC.md](docs/ARCHITECTURE_SPEC.md): endpoint, allowlist, state machine, dan model data.
 - [docs/SECURITY_INVARIANTS.md](docs/SECURITY_INVARIANTS.md): aturan keamanan yang tidak boleh dilanggar.
-- [DESIGN.md](DESIGN.md): token desain dan tata letak console enam tab (mode gelap dan terang).
+- [DESIGN.md](DESIGN.md): token desain dan tata letak console tujuh tab (mode gelap dan terang).
 - [AGENTS.md](AGENTS.md): aturan rekayasa dan keamanan di repositori ini.
 
 ---
@@ -85,6 +85,7 @@ Isi variabel sesuai template di [deploy/.env.example](deploy/.env.example):
 | | `IBM_BASE_URL`, `IBM_MODEL_ID` | Default `https://us-south.ml.cloud.ibm.com` dan `ibm/granite-3-8b-instruct` |
 | | `IBM_REASONING_EFFORT` | Opsional untuk model `gpt-oss` (mis. `openai/gpt-oss-120b`; default `low`) |
 | Diagnostik Chat | `HONJO_DIAGNOSTIC_WAIT_MS` | Waktu tunggu hasil tool diagnostik sebelum kembali ke UI (default `15000` ms) |
+| | `HONJO_CHAT_MAX_TOOL_CALLS` | Batas maksimum tool call per turn di Chat (default `20`, rentang `1..40`) |
 
 ### Sinkronisasi schema Prisma
 
@@ -338,13 +339,13 @@ Tambahkan di Settings, lalu Secrets and variables, lalu Actions:
 
 ### Checklist dan trigger rilis
 
-Sebelum membuat tag, pastikan `version` di [agent/Cargo.toml](agent/Cargo.toml) (saat ini `0.2.7`) sama dengan nomor tag tanpa awalan `v`. Jalankan seluruh pengecekan lokal (Hub dan Agent), pastikan Secrets/Variables di atas sudah terisi, dan cek bahwa [deploy/honjo-agent.service](deploy/honjo-agent.service) serta [deploy/.env.example](deploy/.env.example) masih sesuai.
+Sebelum membuat tag, pastikan `version` di [agent/Cargo.toml](agent/Cargo.toml) (saat ini `0.2.12`) sama dengan nomor tag tanpa awalan `v`. Jalankan seluruh pengecekan lokal (Hub dan Agent), pastikan Secrets/Variables di atas sudah terisi, dan cek bahwa [deploy/honjo-agent.service](deploy/honjo-agent.service) serta [deploy/.env.example](deploy/.env.example) masih sesuai.
 
 ```bash
 git checkout main
 git pull --ff-only
-git tag -a v0.2.7 -m "Release v0.2.7"
-git push origin v0.2.7
+git tag -a v0.2.12 -m "Release v0.2.12"
+git push origin v0.2.12
 ```
 
 Push tag tersebut menjalankan [.github/workflows/release.yml](.github/workflows/release.yml), yang memvalidasi versi, menguji Hub, membangun binary static `musl` (menerima `statically linked` maupun `static-pie linked` dan menolak `PT_INTERP` / `DT_NEEDED`), mengemas asset, lalu menerbitkan GitHub Release.
@@ -355,7 +356,7 @@ Jika perlu membangun dan menandatangani manifest self-update per-node secara lok
 rustup target add x86_64-unknown-linux-musl
 HONJO_JOB_PUBKEY="<base64>" HONJO_RELEASE_PUBKEY="<base64>" \
   HONJO_RELEASE_PRIVATE_KEY_FILE="$HOME/.honjo-keys/release-signing.pem" \
-  HONJO_VERSION=0.2.7 HONJO_NODE_ID=node-01 ./scripts/build-agent-musl.sh
+  HONJO_VERSION=0.2.12 HONJO_NODE_ID=node-01 ./scripts/build-agent-musl.sh
 ```
 
 ---
@@ -372,14 +373,15 @@ scripts/              gen-dev-certs.sh dan build-agent-musl.sh
 .github/workflows/    release.yml (CI dan GitHub Releases)
 ```
 
-Operational Console di `hub/src/web/` menyediakan enam tab dengan tema gelap (default) dan terang, serta sinkronisasi hash URL (`#/health`, `#/inbox`, `#/chat`, `#/chat/<id>`, `#/laptri`, `#/assets`, `#/website`):
+Operational Console di `hub/src/web/` menyediakan tujuh tab dengan tema gelap (default) dan terang, RBAC multi-user (`admin`, `operator`, `viewer`), fallback clipboard untuk origin HTTP non-HTTPS, serta sinkronisasi hash URL (`#/health`, `#/inbox`, `#/chat`, `#/chat/<id>`, `#/laptri`, `#/assets`, `#/website`, `#/users`):
 
-1. **Health** (halaman utama): ringkasan status armada (`Online`, `Degraded`, `Offline`, `Open Alerts`), polling `Live · 30s`, daftar alert aktif, tabel webhost, tombol **`Update`** / **`Update All`** on-demand (menampilkan `Queued vX.Y.Z` atau `This is latest`), dan slide-over drawer Services (`Details`, filter `All`/`Down`/`Active`/`Unknown`, tag `Global PHP`, dan tombol `Inspect in Chat`).
+1. **Health** (halaman utama): ringkasan status armada (`Online`, `Degraded`, `Offline`, `Open Alerts`), polling `Live · 30s` (naik otomatis ke `Updating · 2s` saat rollout berjalan), kolom `INODE` dengan subteks `Used / Total`, tooltip angka pasti + mountpoint, dan threshold warna (`>= 75%` amber, `>= 90%` merah), tombol **`Update`** / **`Update All`** on-demand dengan progress bar bertahap (`queued` → `downloading` → `verifying` → `restarting` → `completed`), serta drawer **Inspect / Services** yang memuat kartu ringkasan `Storage · /` (disk + inode), pengenalan `lsws`/`lshttpd`, filter `All`/`Down`/`Active`/`Unknown`, tag `Global PHP`, dan tombol `Inspect in Chat`.
 2. **Inbox**: layout full-bleed split-pane berisi antrean temuan `pending_acc`, bukti untrusted, precondition SHA-256, TTL, serta tombol `Reject` dan `ACC & Sign`.
-3. **Chat**: layout full-bleed split-pane yang seragam dengan `Inbox` (sidebar kiri riwayat percakapan + `+ New Chat`, toolbar scope webhost-first/domain di kanan, persistent bottom composer, animasi `Thinking…` di dalam thread, dan loop tool diagnostik read-only seperti `inspect_site_config`, `tail_site_logs`, dan `check_node_services`).
+3. **Chat**: layout full-bleed split-pane yang seragam dengan `Inbox` (sidebar kiri riwayat percakapan + `+ New Chat`, satu baris toolbar scope ringkas dengan dropdown webhost/domain lebar, tombol `Lock Webhost`/`Unlock`, `docroot` tooltip, dan counter `used/max calls` dengan default `20` per turn lewat `HONJO_CHAT_MAX_TOOL_CALLS`). Output tool diagnostik dirangkum ke dalam collapsible `<details>` (tanpa bubble `TOOL RESULT` JSON mentah). Untuk role `viewer`, opsi `All sites (webhost-wide)` disembunyikan, domain pertama otomatis dipilih, dan akses tool dikunci ke direktori situs yang diizinkan (`list_site_files`, `read_site_file`, `search_site_files`, `inspect_site_config`, `tail_site_logs`).
 4. **Laptri**: pembuatan laporan triwulan `.xlsx` tiga sheet di sisi Hub (read-only) beserta daftar Generated Reports.
-5. **Assets**: tabel satu baris per webhost, rasio site `live`, upload baseline/diff/auto-fill/export CSV iTop (`Servers`, `Services`, `Domains`, `Delta`, `Full Merged`), dan slide-over drawer tiga bagian (`System & Global PHP`, `Hosted Sites`, `Asset Metadata`).
-6. **Website**: inventaris seluruh domain lintas webhost (`GET /api/admin/websites`) dengan filter status (`All`/`Live`/`Inactive`), dropdown webhost, filter versi PHP per site (urutan prioritas `.htaccess` > `vhconf.conf` > global `httpd_config.conf` dengan ekspansi `$VH_NAME` & `$VH_ROOT`), pencarian instan, status SSL, dan tombol **`Diagnose`** yang membuka `#/chat` dengan scope terkunci.
+5. **Assets**: tabel satu baris per webhost dengan kolom `STACK & PHP` 2 baris (Baris 1: service inti `LSWS`/`Nginx`/`MariaDB` dengan dukungan alias `lshttpd`; Baris 2: chip versi PHP ringkas `7.4`–`8.5` beserta jumlah situs aktif, warna amber untuk versi EOL `< 8.1`, dapat diklik untuk memfilter tab `Website`), fallback specs/service dari heartbeat, rasio site `live`, upload baseline/diff/auto-fill/export CSV iTop (`Servers`, `Services`, `Domains`, `Delta`, `Full Merged`), dan slide-over drawer tiga bagian (`System & Global PHP`, `Hosted Sites`, `Asset Metadata`).
+6. **Website**: inventaris seluruh domain lintas webhost (`GET /api/admin/websites`) dengan deteksi visibilitas DNS & HTTP (`Public`, `Public · Auth`, `Internal`, `Unpointed`, `Error`, cache 10 menit, concurrency limit `8`, `?refresh=1` via tombol **`Refresh`**, isolasi error per-domain), filter pill visibilitas (`All`, `Public`, `Internal`, `Unpointed`, `Error`), dropdown webhost & versi PHP, pencarian instan, status SSL, dan tombol **`Diagnose`** yang membuka `#/chat` dengan scope terkunci.
+7. **Users** (khusus `admin`): manajemen akun multi-user dengan hashing password `scrypt`, role `admin` / `operator` / `viewer`, serta pengaturan scope `All Webhosts / All Websites` atau `allowed_nodes` / `allowed_domains`. Role `viewer` otomatis diarahkan ke `#/website` atau `#/chat` tanpa polling endpoint admin-only maupun banner `403`.
 
 ---
 
