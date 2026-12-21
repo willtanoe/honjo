@@ -1,6 +1,6 @@
 [package]
 name = "honjo-agent"
-version = "0.2.7"
+version = "0.2.8"
 edition = "2021"
 description = "Honjo Zero-Trust outbound-only mTLS agent (Phase 2 Read-Only Diagnostics)"
 
