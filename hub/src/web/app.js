@@ -4308,7 +4308,7 @@
     if (topAttention.length === 0) {
       const empty = document.createElement("div");
       empty.className = "overview-empty";
-      empty.textContent = "All systems nominal — no pending approvals or critical alerts.";
+      empty.textContent = "All systems nominal - no pending approvals or critical alerts.";
       attentionList.appendChild(empty);
     } else {
       for (const item of topAttention) {

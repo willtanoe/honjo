@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, sign } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import {
   Agent as HttpAgent,
@@ -625,10 +625,21 @@ describe("Phase 3: Execution Dispatch, Precondition Digest & Signed Self-Update"
       repository: repo,
       signer,
       llmClient: stubLlm(),
+      releases: {
+        releasesDir: ".",
+        releasePubkey: publicKeyPem,
+      },
     });
     const tls = { ca: caCert, cert: nodeCert, key: nodeKey };
     const artifact = Buffer.from("honjo-agent-0.3.0-binary");
     const artifactSha = createHash("sha256").update(artifact).digest("hex");
+    const manifestBytes = Buffer.from(
+      JSON.stringify({
+        version: "0.3.0",
+        sha256: artifactSha,
+      }) + "\n",
+    );
+    const sigBytes = Buffer.from(`${sign(null, manifestBytes, privateKeyPem).toString("base64")}\n`);
 
     const publish = await callPlainHttpServer(
       adminServer,
@@ -639,6 +650,8 @@ describe("Phase 3: Execution Dispatch, Precondition Digest & Signed Self-Update"
         body: {
           version: "0.3.0",
           artifact_base64: artifact.toString("base64"),
+          manifest_base64: manifestBytes.toString("base64"),
+          signature_base64: sigBytes.toString("base64"),
           canary_node_ids: ["node-01"],
         },
       },
