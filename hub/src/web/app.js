@@ -88,6 +88,7 @@
   }
 
   const TAB_TITLES = {
+    overview: "Overview",
     health: "Health",
     inbox: "Inbox",
     chat: "Chat",
@@ -341,15 +342,15 @@
     return { expired: false, text: `TTL ${mins}m ${secs}s` };
   }
 
-  const VALID_TABS = new Set(["health", "inbox", "chat", "laptri", "assets", "website", "users"]);
+  const VALID_TABS = new Set(["overview", "health", "inbox", "chat", "laptri", "assets", "website", "users"]);
 
   function parseHashRoute() {
     const raw = String(window.location.hash || "").replace(/^#\/?/, "");
     if (!raw) {
-      return { tab: "health", sessionId: null };
+      return { tab: "overview", sessionId: null };
     }
     const parts = raw.split("/").filter(Boolean);
-    const tab = parts[0] && VALID_TABS.has(parts[0]) ? parts[0] : "health";
+    const tab = parts[0] && VALID_TABS.has(parts[0]) ? parts[0] : "overview";
     const sessionId =
       tab === "chat" && parts[1] ? decodeURIComponent(parts[1]) : null;
     return { tab, sessionId };
@@ -367,17 +368,17 @@
 
   function switchTab(tabName, opts) {
     const role = state.currentUser && state.currentUser.role ? state.currentUser.role : null;
-    const requestedTab = VALID_TABS.has(tabName) ? tabName : role === "viewer" ? "website" : "health";
+    const requestedTab = VALID_TABS.has(tabName) ? tabName : "overview";
     let safeTab = requestedTab;
     let redirected = false;
     if (!role) {
       safeTab = "website";
       redirected = true;
-    } else if (role === "viewer" && safeTab !== "website" && safeTab !== "chat") {
-      safeTab = "website";
+    } else if (role === "viewer" && safeTab !== "overview" && safeTab !== "website" && safeTab !== "chat") {
+      safeTab = "overview";
       redirected = true;
     } else if (role !== "admin" && safeTab === "users") {
-      safeTab = role === "viewer" ? "website" : "health";
+      safeTab = "overview";
       redirected = true;
     }
     const updateHashFlag = !opts || opts.updateHash !== false || redirected;
@@ -389,7 +390,7 @@
     if (state.authenticated) {
       updateDocumentTitle(safeTab);
     }
-    for (const name of ["health", "inbox", "chat", "laptri", "assets", "website", "users"]) {
+    for (const name of ["overview", "health", "inbox", "chat", "laptri", "assets", "website", "users"]) {
       const btn = el(`tab-${name}`);
       if (btn) {
         const active = name === safeTab;
@@ -397,11 +398,14 @@
         btn.setAttribute("tabindex", active ? "0" : "-1");
       }
     }
-    for (const name of ["health", "inbox", "chat", "laptri", "assets", "website", "users"]) {
+    for (const name of ["overview", "health", "inbox", "chat", "laptri", "assets", "website", "users"]) {
       const view = el(`view-${name}`);
       if (view) {
         view.hidden = name !== safeTab;
       }
+    }
+    if (safeTab === "overview" && state.authenticated) {
+      void loadOverview();
     }
     if (safeTab === "health" && state.authenticated && !isViewerRole()) {
       void loadHealth();
@@ -748,6 +752,7 @@
         t.hidden = !visible;
       }
     };
+    showTab("tab-overview", isAdmin || isOperator || isViewer);
     showTab("tab-health", canSeeOps);
     showTab("tab-inbox", canSeeOps);
     showTab("tab-laptri", canSeeOps);
@@ -4054,6 +4059,376 @@
     }
   }
 
+  async function openWebhostChat(nodeId) {
+    setError(null);
+    try {
+      const data = await apiCall("/api/admin/chat/sessions", {
+        method: "POST",
+        body: JSON.stringify({ node_id: nodeId }),
+      });
+      state.chatSession = data.session;
+      state.lastTurnCallsCount = 0;
+      switchTab("chat");
+      const nodeSelect = el("chat-node-select");
+      if (nodeSelect) {
+        nodeSelect.value = nodeId;
+        populateChatDomainOptions();
+      }
+      updateHash("chat", data.session.id);
+      renderChatHistory();
+      renderChat();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to open webhost chat");
+    }
+  }
+
+  function formatCompactPct(val) {
+    return typeof val === "number" && Number.isFinite(val) ? `${Math.round(val)}%` : DASH;
+  }
+
+  function renderOverview(data) {
+    const kpiGrid = el("overview-kpi-grid");
+    const attentionList = el("overview-attention-list");
+    const attentionCount = el("overview-attention-count");
+    const fleetList = el("overview-fleet-list");
+    const fleetCount = el("overview-fleet-count");
+    const updatedAt = el("overview-updated-at");
+    if (!kpiGrid || !attentionList || !fleetList) {
+      return;
+    }
+
+    if (updatedAt) {
+      updatedAt.textContent = `Updated ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+    }
+
+    const health = data.health;
+    const websitesData = data.websites;
+    const accData = data.acc;
+    const alertsData = data.alerts;
+    const viewer = isViewerRole();
+
+    // --- Row 1: KPI Summary Cards ---
+    kpiGrid.textContent = "";
+    const addKpi = ({ label, value, metaText, pillText, pillClass, targetTab }) => {
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = "overview-kpi-card";
+      card.addEventListener("click", () => switchTab(targetTab));
+
+      const lbl = document.createElement("div");
+      lbl.className = "overview-kpi-label";
+      lbl.textContent = label;
+
+      const val = document.createElement("div");
+      val.className = "overview-kpi-value mono";
+      val.textContent = value;
+
+      const meta = document.createElement("div");
+      meta.className = "overview-kpi-meta";
+      if (pillText) {
+        const pill = document.createElement("span");
+        pill.className = pillClass || "pill mono";
+        pill.textContent = pillText;
+        meta.appendChild(pill);
+      }
+      if (metaText) {
+        const span = document.createElement("span");
+        span.textContent = metaText;
+        meta.appendChild(span);
+      }
+
+      card.append(lbl, val, meta);
+      kpiGrid.appendChild(card);
+    };
+
+    if (health && !viewer) {
+      const sum = health.summary || {};
+      const online = Number(sum.online || 0);
+      const degraded = Number(sum.degraded || 0);
+      const offline = Number(sum.offline || 0);
+      const total = online + degraded + offline;
+      const healthy = degraded === 0 && offline === 0;
+      addKpi({
+        label: "Webhosts Online",
+        value: `${online} / ${total}`,
+        pillText: healthy ? "Healthy" : offline > 0 ? `${offline} Offline` : `${degraded} Degraded`,
+        pillClass: healthy ? "pill badge-safe mono" : offline > 0 ? "pill status-pill-danger mono" : "pill badge-drift mono",
+        metaText: degraded > 0 && offline > 0 ? `${degraded} degraded` : "",
+        targetTab: "health",
+      });
+    }
+
+    if (accData && !viewer) {
+      const jobs = Array.isArray(accData.jobs) ? accData.jobs : [];
+      const pending = jobs.length;
+      addKpi({
+        label: "Pending ACC",
+        value: String(pending),
+        pillText: pending > 0 ? "Action Required" : "Clear",
+        pillClass: pending > 0 ? "pill badge-drift mono" : "pill badge-safe mono",
+        metaText: pending > 0 ? "Click to review & sign" : "No queued approvals",
+        targetTab: "inbox",
+      });
+    }
+
+    if (alertsData && !viewer) {
+      const alerts = Array.isArray(alertsData.alerts) ? alertsData.alerts : [];
+      const crit = alerts.filter((a) => a.severity === "critical").length;
+      addKpi({
+        label: "Open Alerts",
+        value: String(alerts.length),
+        pillText: crit > 0 ? `${crit} Critical` : alerts.length > 0 ? "Warning" : "Nominal",
+        pillClass: crit > 0 ? "pill status-pill-danger mono" : alerts.length > 0 ? "pill badge-drift mono" : "pill badge-safe mono",
+        metaText: alerts.length > 0 ? "Active host alerts" : "Zero open alerts",
+        targetTab: "health",
+      });
+    }
+
+    if (websitesData) {
+      const sum = websitesData.summary || {};
+      const totalSites = Number(sum.total || 0);
+      const errSites = Number(sum.error || 0);
+      const unpointed = Number(sum.unpointed || 0);
+      addKpi({
+        label: "Websites",
+        value: String(totalSites),
+        pillText: errSites > 0 ? `${errSites} Error` : unpointed > 0 ? `${unpointed} Unpointed` : "Healthy",
+        pillClass: errSites > 0 ? "pill status-pill-danger mono" : unpointed > 0 ? "pill badge-drift mono" : "pill badge-safe mono",
+        metaText: errSites > 0 && unpointed > 0 ? `${unpointed} unpointed` : `${Number(sum.public || 0)} public`,
+        targetTab: "website",
+      });
+    }
+
+    // --- Row 2 Left: Needs Attention (max 8 items) ---
+    const attentionItems = [];
+    if (accData && !viewer && Array.isArray(accData.jobs)) {
+      for (const job of accData.jobs) {
+        attentionItems.push({
+          priority: 1,
+          badge: "ACC Pending",
+          badgeClass: "pill badge-drift mono",
+          title: job.summary || `${job.action_type} on ${job.node_id}`,
+          detail: `${job.node_id}${job.domain ? ` · ${job.domain}` : ""} · ${job.severity || "high"}`,
+          actionLabel: "Review",
+          onAction: () => {
+            state.selectedJobId = job.id;
+            switchTab("inbox");
+          },
+        });
+      }
+    }
+    if (alertsData && !viewer && Array.isArray(alertsData.alerts)) {
+      for (const alert of alertsData.alerts) {
+        const isCrit = alert.severity === "critical";
+        attentionItems.push({
+          priority: isCrit ? 0 : 2,
+          badge: isCrit ? "Critical" : "Alert",
+          badgeClass: isCrit ? "pill status-pill-danger mono" : "pill badge-drift mono",
+          title: alert.summary || alert.kind || "Host alert",
+          detail: `${alert.node_id}${alert.detail ? ` · ${alert.detail}` : ""}`,
+          actionLabel: "Inspect",
+          onAction: () => switchTab("health"),
+        });
+      }
+    }
+    if (websitesData && Array.isArray(websitesData.websites)) {
+      for (const w of websitesData.websites) {
+        if (w.visibility === "error") {
+          attentionItems.push({
+            priority: 3,
+            badge: "Site Error",
+            badgeClass: "pill status-pill-danger mono",
+            title: w.domain,
+            detail: `${w.node_id}${w.visibility_reason ? ` · ${w.visibility_reason}` : ""}`,
+            actionLabel: "Inspect",
+            onAction: () => {
+              state.websiteFilterWebhost = w.node_id;
+              state.websiteFilterStatus = "error";
+              switchTab("website");
+            },
+          });
+        }
+      }
+    }
+    attentionItems.sort((a, b) => a.priority - b.priority);
+    const topAttention = attentionItems.slice(0, 8);
+    if (attentionCount) {
+      attentionCount.textContent = String(attentionItems.length);
+    }
+    attentionList.textContent = "";
+    if (topAttention.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "overview-empty";
+      empty.textContent = "All systems nominal — no pending approvals or critical alerts.";
+      attentionList.appendChild(empty);
+    } else {
+      for (const item of topAttention) {
+        const row = document.createElement("div");
+        row.className = "attention-item";
+        const main = document.createElement("div");
+        main.className = "attention-item-main";
+        const titleRow = document.createElement("div");
+        titleRow.className = "attention-item-title-row";
+        const badge = document.createElement("span");
+        badge.className = item.badgeClass;
+        badge.textContent = item.badge;
+        const title = document.createElement("span");
+        title.className = "attention-item-title mono";
+        title.textContent = item.title;
+        titleRow.append(badge, title);
+        const detail = document.createElement("div");
+        detail.className = "attention-item-detail";
+        detail.textContent = item.detail;
+        main.append(titleRow, detail);
+
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "btn btn-ghost btn-sm";
+        btn.textContent = item.actionLabel;
+        btn.addEventListener("click", item.onAction);
+
+        row.append(main, btn);
+        attentionList.appendChild(row);
+      }
+    }
+
+    // --- Row 2 Right: Fleet Matrix ---
+    const fleetRows = [];
+    if (health && !viewer && Array.isArray(health.webhosts)) {
+      for (const wh of health.webhosts) {
+        const h = wh.health || {};
+        fleetRows.push({
+          nodeId: wh.node_id,
+          status: wh.status || "offline",
+          siteCount: Number(wh.site_count || 0),
+          agentVersion: wh.agent_version || null,
+          cpuPct: h.cpu_usage_pct,
+          ramPct: h.ram_used_pct,
+          diskPct: h.disk_used_pct,
+        });
+      }
+    } else if (websitesData && Array.isArray(websitesData.webhosts)) {
+      for (const wh of websitesData.webhosts) {
+        fleetRows.push({
+          nodeId: wh.node_id,
+          status: "online",
+          siteCount: Number(wh.site_count || 0),
+          agentVersion: null,
+          cpuPct: null,
+          ramPct: null,
+          diskPct: null,
+        });
+      }
+    }
+    if (fleetCount) {
+      fleetCount.textContent = String(fleetRows.length);
+    }
+    fleetList.textContent = "";
+    if (fleetRows.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "overview-empty";
+      empty.textContent = "No webhosts available in your current scope.";
+      fleetList.appendChild(empty);
+    } else {
+      for (const node of fleetRows) {
+        const row = document.createElement("div");
+        row.className = "fleet-matrix-row";
+
+        const main = document.createElement("div");
+        main.className = "fleet-matrix-main";
+        const titleRow = document.createElement("div");
+        titleRow.className = "fleet-matrix-title-row";
+        const name = document.createElement("span");
+        name.className = "fleet-matrix-name mono";
+        name.textContent = node.nodeId;
+        const statusPill = document.createElement("span");
+        statusPill.className =
+          node.status === "online"
+            ? "pill badge-safe mono"
+            : node.status === "degraded"
+              ? "pill badge-drift mono"
+              : "pill status-pill-danger mono";
+        statusPill.textContent = node.status;
+        titleRow.append(name, statusPill);
+        if (node.agentVersion) {
+          const ver = document.createElement("span");
+          ver.className = "pill mono";
+          ver.textContent = `v${node.agentVersion}`;
+          titleRow.appendChild(ver);
+        }
+
+        const metrics = document.createElement("div");
+        metrics.className = "fleet-matrix-metrics mono";
+        const parts = [`${node.siteCount} site${node.siteCount === 1 ? "" : "s"}`];
+        if (!viewer) {
+          parts.push(`CPU ${formatCompactPct(node.cpuPct)}`);
+          parts.push(`RAM ${formatCompactPct(node.ramPct)}`);
+          parts.push(`Disk ${formatCompactPct(node.diskPct)}`);
+        }
+        metrics.textContent = parts.join(" · ");
+        main.append(titleRow, metrics);
+
+        const actions = document.createElement("div");
+        actions.className = "fleet-matrix-actions";
+        if (!viewer) {
+          const chatBtn = document.createElement("button");
+          chatBtn.type = "button";
+          chatBtn.className = "btn btn-ghost btn-sm";
+          chatBtn.textContent = "Chat";
+          chatBtn.addEventListener("click", () => void openWebhostChat(node.nodeId));
+          actions.appendChild(chatBtn);
+        }
+        const sitesBtn = document.createElement("button");
+        sitesBtn.type = "button";
+        sitesBtn.className = "btn btn-ghost btn-sm";
+        sitesBtn.textContent = "Websites";
+        sitesBtn.addEventListener("click", () => {
+          state.websiteFilterWebhost = node.nodeId;
+          state.websiteFilterStatus = "all";
+          const sel = el("website-filter-webhost");
+          if (sel) sel.value = node.nodeId;
+          switchTab("website");
+        });
+        actions.appendChild(sitesBtn);
+
+        row.append(main, actions);
+        fleetList.appendChild(row);
+      }
+    }
+  }
+
+  async function loadOverview() {
+    if (!state.authenticated) {
+      return;
+    }
+    const viewer = isViewerRole();
+    const calls = viewer
+      ? [apiCall("/api/admin/websites")]
+      : [
+          apiCall("/api/admin/health"),
+          apiCall("/api/admin/websites"),
+          apiCall("/api/admin/acc/jobs?status=pending_acc"),
+          apiCall("/api/admin/health/alerts?status=open"),
+        ];
+    const results = await Promise.allSettled(calls);
+    const val = (res) => (res && res.status === "fulfilled" ? res.value : null);
+    if (viewer) {
+      renderOverview({
+        health: null,
+        websites: val(results[0]),
+        acc: null,
+        alerts: null,
+      });
+    } else {
+      renderOverview({
+        health: val(results[0]),
+        websites: val(results[1]),
+        acc: val(results[2]),
+        alerts: val(results[3]),
+      });
+    }
+  }
+
   async function enterApp() {
     try {
       const me = await apiCall("/api/admin/me");
@@ -4071,10 +4446,10 @@
     applyRoleUi();
     const role = state.currentUser.role;
     const route = parseHashRoute();
-    const defaultTab = role === "viewer" ? "website" : "health";
+    const defaultTab = "overview";
     const targetTab =
-      role === "viewer" && route.tab !== "website" && route.tab !== "chat"
-        ? "website"
+      role === "viewer" && route.tab !== "overview" && route.tab !== "website" && route.tab !== "chat"
+        ? defaultTab
         : role !== "admin" && route.tab === "users"
           ? defaultTab
           : route.tab || defaultTab;
@@ -4335,7 +4710,19 @@
     }
     el("btn-refresh-reports").addEventListener("click", () => void loadReports());
 
-    for (const tab of ["health", "inbox", "chat", "laptri", "assets", "website", "users"]) {
+    const brandHomeLink = el("brand-home-link");
+    if (brandHomeLink) {
+      brandHomeLink.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        switchTab("overview");
+      });
+    }
+    const overviewRefreshBtn = el("btn-overview-refresh");
+    if (overviewRefreshBtn) {
+      overviewRefreshBtn.addEventListener("click", () => void loadOverview());
+    }
+
+    for (const tab of ["overview", "health", "inbox", "chat", "laptri", "assets", "website", "users"]) {
       const tabEl = el(`tab-${tab}`);
       if (tabEl) {
         tabEl.addEventListener("click", () => switchTab(tab));

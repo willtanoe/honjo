@@ -180,14 +180,20 @@ export function renderOperationalConsoleHtml(cspNonce?: string): string {
 
   <header class="topbar">
     <div class="topbar-left">
-      <span class="logo-mark" aria-hidden="true">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 4v5c0 4.2-2.8 7.5-7 9-4.2-1.5-7-4.8-7-9V7l7-4z"/><path d="M9.5 12.5l1.8 1.8 3.4-3.6"/></svg>
-      </span>
-      <h1 class="app-title">Honjo</h1>
+      <a id="brand-home-link" href="#/overview" class="topbar-brand-link" aria-label="Honjo Overview">
+        <span class="logo-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 4v5c0 4.2-2.8 7.5-7 9-4.2-1.5-7-4.8-7-9V7l7-4z"/><path d="M9.5 12.5l1.8 1.8 3.4-3.6"/></svg>
+        </span>
+        <h1 class="app-title">Honjo</h1>
+      </a>
     </div>
 
     <nav class="nav-tabs" role="tablist" aria-label="Primary views">
-      <button id="tab-health" type="button" role="tab" aria-selected="true" aria-controls="view-health" tabindex="0" class="nav-tab">
+      <button id="tab-overview" type="button" role="tab" data-tab="overview" aria-selected="true" aria-controls="view-overview" tabindex="0" class="nav-tab">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+        <span>Overview</span>
+      </button>
+      <button id="tab-health" type="button" role="tab" data-tab="health" aria-selected="false" aria-controls="view-health" tabindex="-1" class="nav-tab">
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l2.5-6 4 12 2.5-6h5"/></svg>
         <span>Health</span>
       </button>
@@ -254,7 +260,50 @@ export function renderOperationalConsoleHtml(cspNonce?: string): string {
   </div>
 
   <main id="main-workspace" class="main-shell">
-    <section id="view-health" class="view view-health" aria-labelledby="heading-health">
+    <section id="view-overview" class="view view-overview" aria-labelledby="heading-overview">
+      <div class="overview-shell">
+        <div class="health-head">
+          <div>
+            <h2 id="heading-overview" class="view-title">Overview</h2>
+            <p class="view-sub">Action-oriented summary across webhosts, pending approvals, alerts, and websites</p>
+          </div>
+          <div class="health-head-actions">
+            <span id="overview-updated-at" class="view-sub mono"></span>
+            <button id="btn-overview-refresh" type="button" class="icon-btn" aria-label="Refresh overview" title="Refresh overview">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <div id="overview-kpi-grid" class="overview-kpi-grid" aria-live="polite"></div>
+
+        <div class="overview-main-grid">
+          <section class="overview-panel" aria-labelledby="overview-attention-title">
+            <div class="overview-panel-head">
+              <div>
+                <div class="section-label">Priority Queue</div>
+                <h3 id="overview-attention-title" class="overview-panel-title">Needs Attention</h3>
+              </div>
+              <span id="overview-attention-count" class="pill mono">0</span>
+            </div>
+            <div id="overview-attention-list" class="attention-list"></div>
+          </section>
+
+          <section class="overview-panel" aria-labelledby="overview-fleet-title">
+            <div class="overview-panel-head">
+              <div>
+                <div class="section-label">Infrastructure</div>
+                <h3 id="overview-fleet-title" class="overview-panel-title">Fleet Matrix</h3>
+              </div>
+              <span id="overview-fleet-count" class="pill mono">0</span>
+            </div>
+            <div id="overview-fleet-list" class="fleet-matrix-list"></div>
+          </section>
+        </div>
+      </div>
+    </section>
+
+    <section id="view-health" class="view view-health" aria-labelledby="heading-health" hidden>
       <div class="health-shell">
         <div class="health-head">
           <div>
