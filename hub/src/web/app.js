@@ -189,7 +189,15 @@
       ...options,
       headers,
     });
-    const payload = await resp.json().catch(() => ({}));
+    const rawText = await resp.text().catch(() => "");
+    let payload = {};
+    if (rawText) {
+      try {
+        payload = JSON.parse(rawText);
+      } catch {
+        payload = { message: rawText.slice(0, 300) };
+      }
+    }
     if (resp.status === 401) {
       handleUnauthorized();
       throw new Error("unauthorized_admin");
@@ -384,7 +392,9 @@
     for (const name of ["health", "inbox", "chat", "laptri", "assets", "website", "users"]) {
       const btn = el(`tab-${name}`);
       if (btn) {
-        btn.setAttribute("aria-selected", String(name === safeTab));
+        const active = name === safeTab;
+        btn.setAttribute("aria-selected", String(active));
+        btn.setAttribute("tabindex", active ? "0" : "-1");
       }
     }
     for (const name of ["health", "inbox", "chat", "laptri", "assets", "website", "users"]) {
@@ -395,6 +405,8 @@
     }
     if (safeTab === "health" && state.authenticated && !isViewerRole()) {
       void loadHealth();
+    } else {
+      stopHealthPolling();
     }
     if (safeTab === "assets" && state.authenticated && !isViewerRole()) {
       void loadAssets();
@@ -637,10 +649,14 @@
       const tr = document.createElement("tr");
 
       const siteTd = document.createElement("td");
-      const link = document.createElement("a");
-      link.href = `https://${w.domain}`;
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
+      const validHost = /^[a-zA-Z0-9.-]+$/.test(String(w.domain || "")) && !String(w.domain || "").includes("..");
+      const scheme = w.ssl_enabled ? "https" : "http";
+      const link = document.createElement(validHost ? "a" : "span");
+      if (validHost) {
+        link.href = `${scheme}://${w.domain}`;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+      }
       link.className = "mono";
       link.textContent = w.domain;
       const vis = w.visibility || "unpointed";
@@ -772,12 +788,15 @@
     if (user.role === "admin" || user.all_access) {
       return "All Webhosts";
     }
-    const nodes = Array.isArray(user.allowed_node_ids) ? user.allowed_node_ids.length : 0;
-    const domains = Array.isArray(user.allowed_domains) ? user.allowed_domains.length : 0;
-    const parts = [];
-    if (nodes > 0) parts.push(`${nodes} webhost${nodes === 1 ? "" : "s"}`);
-    if (domains > 0) parts.push(`${domains} website${domains === 1 ? "" : "s"}`);
-    return parts.length > 0 ? parts.join(", ") : "None";
+    const nodes = Array.isArray(user.allowed_node_ids) ? user.allowed_node_ids : [];
+    const domains = Array.isArray(user.allowed_domains) ? user.allowed_domains : [];
+    const items = [...nodes, ...domains];
+    if (items.length === 0) {
+      return "None";
+    }
+    const visible = items.slice(0, 3);
+    const remaining = items.length - visible.length;
+    return remaining > 0 ? `${visible.join(", ")} +${remaining}` : visible.join(", ");
   }
 
   function renderUsers() {
@@ -811,7 +830,33 @@
       tr.appendChild(roleTd);
 
       const scopeTd = document.createElement("td");
-      scopeTd.textContent = formatUserScope(u);
+      if (u.role === "admin" || u.all_access) {
+        scopeTd.textContent = "All Webhosts";
+      } else {
+        const nodes = Array.isArray(u.allowed_node_ids) ? u.allowed_node_ids : [];
+        const domains = Array.isArray(u.allowed_domains) ? u.allowed_domains : [];
+        const items = [...nodes, ...domains];
+        if (items.length === 0) {
+          scopeTd.textContent = "None";
+        } else {
+          const wrapScope = document.createElement("div");
+          wrapScope.className = "health-actions-inline";
+          for (const item of items.slice(0, 3)) {
+            const chip = document.createElement("span");
+            chip.className = "pill mono";
+            chip.textContent = item;
+            wrapScope.appendChild(chip);
+          }
+          if (items.length > 3) {
+            const more = document.createElement("span");
+            more.className = "pill mono";
+            more.textContent = `+${items.length - 3}`;
+            more.title = items.slice(3).join(", ");
+            wrapScope.appendChild(more);
+          }
+          scopeTd.appendChild(wrapScope);
+        }
+      }
       tr.appendChild(scopeTd);
 
       const statusTd = document.createElement("td");
@@ -851,7 +896,10 @@
     }
   }
 
+  let lastUserModalTrigger = null;
+
   function openUserModal(user) {
+    lastUserModalTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     state.editingUserId = user ? user.id : null;
     if (el("user-modal-title")) el("user-modal-title").textContent = user ? `Edit ${user.username}` : "New User";
     const uname = el("user-username");
@@ -873,13 +921,23 @@
     }
     if (el("user-active")) el("user-active").checked = user ? Boolean(user.is_active) : true;
     const modal = el("user-modal");
-    if (modal) modal.hidden = false;
+    if (modal) {
+      modal.hidden = false;
+      const firstInput = user ? el("user-password") : uname;
+      if (firstInput && typeof firstInput.focus === "function") {
+        firstInput.focus();
+      }
+    }
   }
 
   function closeUserModal() {
     const modal = el("user-modal");
     if (modal) modal.hidden = true;
     state.editingUserId = null;
+    if (lastUserModalTrigger && typeof lastUserModalTrigger.focus === "function") {
+      lastUserModalTrigger.focus();
+      lastUserModalTrigger = null;
+    }
   }
 
   async function saveUserForm(ev) {
@@ -935,6 +993,9 @@
   }
 
   async function deleteUserAccount(user) {
+    if (!window.confirm(`Delete user '${user.username}'? This action cannot be undone and revokes all active sessions.`)) {
+      return;
+    }
     setError(null);
     try {
       await apiCall(`/api/admin/users/${encodeURIComponent(user.id)}`, {
@@ -3965,9 +4026,61 @@
     input.type = showing ? "password" : "text";
     button.setAttribute("aria-pressed", String(!showing));
     button.setAttribute("aria-label", showing ? "Show password" : "Hide password");
+    button.innerHTML = showing
+      ? '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="2.5"/></svg>'
+      : '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.94 10.94 0 0 1 12 18c-6.4 0-10-6-10-6a21.8 21.8 0 0 1 5.06-5.94"/><path d="M9.9 4.24A10.94 10.94 0 0 1 12 4c6.4 0 10 6 10 6a21.8 21.8 0 0 1-2.16 3.19"/><line x1="2" y1="2" x2="22" y2="22"/></svg>';
+  }
+
+  function setupKeyboardA11y() {
+    const tablist = document.querySelector('[role="tablist"]');
+    if (tablist) {
+      tablist.addEventListener("keydown", (ev) => {
+        if (ev.key !== "ArrowRight" && ev.key !== "ArrowLeft") return;
+        const tabs = Array.from(tablist.querySelectorAll('[role="tab"]')).filter((t) => !t.hidden);
+        if (tabs.length === 0) return;
+        const curIdx = tabs.indexOf(document.activeElement);
+        if (curIdx === -1) return;
+        ev.preventDefault();
+        const delta = ev.key === "ArrowRight" ? 1 : -1;
+        const nextTab = tabs[(curIdx + delta + tabs.length) % tabs.length];
+        if (nextTab) {
+          nextTab.focus();
+          nextTab.click();
+        }
+      });
+    }
+
+    document.addEventListener("keydown", (ev) => {
+      const userModal = el("user-modal");
+      if (ev.key === "Escape" && userModal && !userModal.hidden) {
+        ev.preventDefault();
+        closeUserModal();
+        return;
+      }
+      if (ev.key === "Tab") {
+        const activeDialog = Array.from(document.querySelectorAll('[role="dialog"][aria-modal="true"]')).find(
+          (d) => !d.hidden && (!d.parentElement || !d.parentElement.hidden) && d.offsetParent !== null,
+        );
+        if (!activeDialog) return;
+        const focusable = Array.from(
+          activeDialog.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'),
+        ).filter((node) => node.offsetParent !== null);
+        if (focusable.length === 0) return;
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (ev.shiftKey && document.activeElement === first) {
+          ev.preventDefault();
+          last.focus();
+        } else if (!ev.shiftKey && document.activeElement === last) {
+          ev.preventDefault();
+          first.focus();
+        }
+      }
+    });
   }
 
   window.addEventListener("DOMContentLoaded", () => {
+    setupKeyboardA11y();
     el("login-form").addEventListener("submit", (ev) => {
       void submitLogin(ev);
     });
