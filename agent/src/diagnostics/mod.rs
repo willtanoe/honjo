@@ -145,14 +145,37 @@ async fn run_http_probe(
         .unwrap_or("unknown")
         .to_string();
 
-    let body_bytes = resp.bytes().await.map_err(|e| {
+    const MAX_HTTP_PROBE_BODY_BYTES: usize = 64 * 1024;
+    if let Some(len) = resp.content_length() {
+        if len > (MAX_HTTP_PROBE_BODY_BYTES as u64) * 16 {
+            return Err((
+                DiagnosticStatus::Error,
+                format!("http_probe response body exceeds safe bound ({len} bytes)"),
+            ));
+        }
+    }
+    let mut body_bytes: Vec<u8> = Vec::new();
+    let mut stream_truncated = false;
+    while let Some(chunk) = resp.chunk().await.map_err(|e| {
         (
             DiagnosticStatus::Error,
             format!("probe body read error: {e}"),
         )
-    })?;
+    })? {
+        let remaining = MAX_HTTP_PROBE_BODY_BYTES.saturating_sub(body_bytes.len());
+        if remaining == 0 {
+            stream_truncated = true;
+            break;
+        }
+        if chunk.len() > remaining {
+            body_bytes.extend_from_slice(&chunk[..remaining]);
+            stream_truncated = true;
+            break;
+        }
+        body_bytes.extend_from_slice(&chunk);
+    }
     let preview_limit = 2048;
-    let truncated = body_bytes.len() > preview_limit;
+    let truncated = stream_truncated || body_bytes.len() > preview_limit;
     let preview = String::from_utf8_lossy(&body_bytes[..body_bytes.len().min(preview_limit)]);
 
     Ok((
@@ -420,17 +443,48 @@ fn run_tail_error_log(
     let canonical_log = locate_scoped_error_log(fs_root, &task.domain, &task.vhost_config_path)
         .map_err(|reason| (DiagnosticStatus::DeniedPolicy, reason))?;
 
-    let content = fs::read_to_string(&canonical_log).map_err(|e| {
+    const MAX_TAIL_ERROR_BYTES: u64 = 256 * 1024;
+    let mut file = fs::File::open(&canonical_log).map_err(|e| {
         (
             DiagnosticStatus::Error,
-            format!("failed to read error log: {e}"),
+            format!("failed to open error log: {e}"),
         )
     })?;
-
+    let file_len = file
+        .metadata()
+        .map_err(|e| {
+            (
+                DiagnosticStatus::Error,
+                format!("failed to stat error log: {e}"),
+            )
+        })?
+        .len();
+    let start_offset = file_len.saturating_sub(MAX_TAIL_ERROR_BYTES);
+    let mut tail_buf = Vec::new();
+    {
+        use std::io::{Read, Seek, SeekFrom};
+        file.seek(SeekFrom::Start(start_offset)).map_err(|e| {
+            (
+                DiagnosticStatus::Error,
+                format!("failed to seek error log: {e}"),
+            )
+        })?;
+        let mut limited = file.take(MAX_TAIL_ERROR_BYTES);
+        limited.read_to_end(&mut tail_buf).map_err(|e| {
+            (
+                DiagnosticStatus::Error,
+                format!("failed to read error log tail: {e}"),
+            )
+        })?;
+    }
+    let content = String::from_utf8_lossy(&tail_buf);
     let all_lines: Vec<&str> = content.lines().collect();
     let start_idx = all_lines.len().saturating_sub(max_lines);
     let tail_slice = &all_lines[start_idx..];
-    Ok((tail_slice.join("\n"), all_lines.len() > max_lines))
+    Ok((
+        tail_slice.join("\n"),
+        start_offset > 0 || all_lines.len() > max_lines,
+    ))
 }
 
 fn locate_scoped_error_log(

@@ -415,6 +415,60 @@ pub fn extract_htaccess_php_runtime(htaccess_text: &str) -> Option<String> {
     None
 }
 
+const MAX_HTACCESS_BYTES: u64 = 256 * 1024;
+
+fn read_bounded_htaccess(root: &Path, docroot: &str) -> Option<String> {
+    let clean_docroot = docroot.trim_end_matches('/');
+    let rel = format!("{clean_docroot}/.htaccess");
+    let htaccess_path = root.join(rel.trim_start_matches('/'));
+    let file = open_regular_nofollow(&htaccess_path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.file_type().is_file() || meta.len() > MAX_HTACCESS_BYTES {
+        return None;
+    }
+    let mut limited = std::io::Read::take(file, MAX_HTACCESS_BYTES + 1);
+    let mut buf = Vec::new();
+    if std::io::Read::read_to_end(&mut limited, &mut buf).is_err() {
+        return None;
+    }
+    if buf.len() as u64 > MAX_HTACCESS_BYTES {
+        return None;
+    }
+    String::from_utf8(buf).ok()
+}
+
+#[cfg(unix)]
+fn open_regular_nofollow(path: &Path) -> std::io::Result<fs::File> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::io::FromRawFd;
+
+    let c_path = CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "null byte in path"))?;
+    let fd = unsafe {
+        libc::open(
+            c_path.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(unsafe { fs::File::from_raw_fd(fd) })
+}
+
+#[cfg(not(unix))]
+fn open_regular_nofollow(path: &Path) -> std::io::Result<fs::File> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    fs::File::open(path)
+}
+
 /// Resolves active PHP runtime following LiteSpeed/CyberPanel priority:
 /// 1. `<docroot>/.htaccess` override (`"htaccess"`)
 /// 2. `vhconf.conf` scripthandler/extprocessor (`"vhost"`)
@@ -425,8 +479,7 @@ pub fn resolve_site_php_priority(
     vhconf_text: &str,
     httpd_global_php: Option<&str>,
 ) -> Option<(String, &'static str)> {
-    let htaccess_path = root.join(docroot.trim_start_matches('/')).join(".htaccess");
-    if let Ok(ht_text) = fs::read_to_string(htaccess_path) {
+    if let Some(ht_text) = read_bounded_htaccess(root, docroot) {
         if let Some(tag) = extract_htaccess_php_runtime(&ht_text) {
             return Some((tag, "htaccess"));
         }
