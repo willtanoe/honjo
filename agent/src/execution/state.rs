@@ -26,8 +26,11 @@ pub fn observe_precondition_digest(
             if !meta.file_type().is_file() {
                 return Err(String::from("target is not a regular file"));
             }
-            let bytes = fs::read(&path).map_err(|e| format!("failed to read target: {e}"))?;
-            serde_json::json!({ "file_sha256": sha256_hex(&bytes) })
+            let mut file =
+                fs::File::open(&path).map_err(|e| format!("failed to open target: {e}"))?;
+            let (file_sha, _) =
+                path_guard::streaming_sha256(&mut file, path_guard::MAX_EXECUTION_FILE_BYTES)?;
+            serde_json::json!({ "file_sha256": file_sha })
         }
         "restore_vault" => {
             let vault_job_id = bundle
@@ -254,6 +257,47 @@ fn is_valid_uuid(val: &str) -> bool {
     true
 }
 
+/// Restored files must land inside the docroot of `expected_domain` (never another tenant).
+pub fn validate_restore_target_for_domain(
+    fs_root: &Path,
+    expected_domain: &str,
+    original_path: &str,
+) -> Result<String, String> {
+    let clean = path_guard::validate_strict_posix_path(original_path)?;
+    let mut warnings = Vec::new();
+    let domains = crate::collector::vhost::discover_domains(fs_root, &mut warnings);
+    let scope = domains
+        .iter()
+        .find(|d| d.domain.eq_ignore_ascii_case(expected_domain))
+        .ok_or_else(|| {
+            format!("domain '{expected_domain}' not present in local vhost inventory")
+        })?;
+    let clean_docroot = path_guard::validate_strict_posix_path(&scope.docroot)?;
+    if clean == clean_docroot || !clean.starts_with(&format!("{clean_docroot}/")) {
+        return Err(format!(
+            "original_path '{clean}' is outside docroot '{clean_docroot}' for domain '{expected_domain}'"
+        ));
+    }
+    let docroot_disk = path_guard::map_onto_fs_root(fs_root, &clean_docroot);
+    let canonical_docroot = fs::canonicalize(&docroot_disk)
+        .map_err(|e| format!("failed to canonicalize docroot for '{expected_domain}': {e}"))?;
+    let mut ancestor = path_guard::map_onto_fs_root(fs_root, &clean);
+    while !ancestor.exists() {
+        if !ancestor.pop() || ancestor == fs_root || ancestor == fs_root.parent().unwrap_or(fs_root)
+        {
+            break;
+        }
+    }
+    let canonical_ancestor = fs::canonicalize(&ancestor)
+        .map_err(|e| format!("failed to resolve restore target ancestor: {e}"))?;
+    if !canonical_ancestor.starts_with(&canonical_docroot) {
+        return Err(format!(
+            "original_path '{clean}' escapes docroot for domain '{expected_domain}'"
+        ));
+    }
+    Ok(clean_docroot)
+}
+
 /// Restored files must land inside a currently discovered domain docroot, not arbitrary paths.
 pub fn validate_restore_target(fs_root: &Path, original_path: &str) -> Result<(), String> {
     let clean = path_guard::validate_strict_posix_path(original_path)?;
@@ -339,6 +383,26 @@ mod tests {
         );
         assert!(validate_restore_target(&root, "/var/www/other/index.php").is_err());
         assert!(validate_restore_target(&root, "/etc/nginx/sites-enabled/tenant.conf").is_err());
+
+        // Cross-domain restore on the same node must be rejected.
+        fs::create_dir_all(root.join("var/www/tenant-b/public_html")).expect("docroot b");
+        fs::write(
+            vhost_dir.join("tenant-b.conf"),
+            "server {\n  server_name tenant-b.example.com;\n  root /var/www/tenant-b/public_html;\n}\n",
+        )
+        .expect("vhost b");
+        assert!(validate_restore_target_for_domain(
+            &root,
+            "tenant-a.example.com",
+            "/var/www/tenant-b/public_html/index.php",
+        )
+        .is_err());
+        assert!(validate_restore_target_for_domain(
+            &root,
+            "tenant-a.example.com",
+            "/var/www/tenant-a/public_html/index.php",
+        )
+        .is_ok());
         let _ = fs::remove_dir_all(&root);
     }
 

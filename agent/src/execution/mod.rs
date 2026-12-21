@@ -29,6 +29,9 @@ pub trait SystemOps: Send + Sync {
     fn patch_packages(&self, manager: &str, packages: &[String]) -> Result<(), String>;
     fn rollback_packages(&self, manager: &str, prior: &[(String, String)]) -> Result<(), String>;
     fn reload_service(&self, service: &str) -> Result<(), String>;
+    fn restart_service(&self, service: &str) -> Result<(), String> {
+        self.reload_service(service)
+    }
     fn service_active(&self, service: &str) -> Result<bool, String>;
 }
 
@@ -101,6 +104,13 @@ impl SystemOps for RealSystemOps {
             return Err(format!("service '{service}' is not allowlisted"));
         }
         run_fixed("/usr/bin/systemctl", &["reload", service], &[], &[])
+    }
+
+    fn restart_service(&self, service: &str) -> Result<(), String> {
+        if !ALLOWED_SERVICES.contains(&service) {
+            return Err(format!("service '{service}' is not allowlisted"));
+        }
+        run_fixed("/usr/bin/systemctl", &["restart", service], &[], &[])
     }
 
     fn service_active(&self, service: &str) -> Result<bool, String> {
@@ -414,20 +424,36 @@ async fn execute_quarantine(
             None,
         );
     }
-    let bytes = match fs::read(&disk_target) {
-        Ok(b) => b,
+    let mut target_file = match fs::File::open(&disk_target) {
+        Ok(f) => f,
         Err(e) => {
             return build_result(
                 bundle,
                 "failed",
-                format!("failed to read target file: {e}"),
+                format!("failed to open target file: {e}"),
                 observed_digest.to_string(),
                 false,
                 None,
             );
         }
     };
-    let file_sha = sha256_hex(&bytes);
+    let (file_sha, file_size) = match path_guard::streaming_sha256(
+        &mut target_file,
+        path_guard::MAX_EXECUTION_FILE_BYTES,
+    ) {
+        Ok(v) => v,
+        Err(e) => {
+            return build_result(
+                bundle,
+                "failed",
+                format!("failed to hash target file: {e}"),
+                observed_digest.to_string(),
+                false,
+                None,
+            );
+        }
+    };
+    drop(target_file);
     // Close the TOCTOU gap between digest observation and mutation.
     let current_digest = state::quarantine_state_digest(bundle, &file_sha);
     if !current_digest.eq_ignore_ascii_case(&bundle.precondition_digest) {
@@ -462,7 +488,7 @@ async fn execute_quarantine(
         uid: file_uid(&meta),
         gid: file_gid(&meta),
         mode: file_mode(&meta),
-        size_bytes: bytes.len() as u64,
+        size_bytes: file_size,
         sha256: file_sha.clone(),
         quarantined_at: now_rfc3339(),
     };
@@ -495,8 +521,17 @@ async fn execute_quarantine(
     let moved = match fs::rename(&disk_target, &vault_file) {
         Ok(()) => Ok(()),
         Err(err) if err.raw_os_error() == Some(18) => {
-            // EXDEV: vault is on another filesystem; preserve data with write-then-unlink.
-            write_atomic(&vault_file, &bytes, 0o600)
+            // EXDEV: vault is on another filesystem; preserve data with bounded stream write-then-unlink.
+            fs::File::open(&disk_target)
+                .map_err(|e| e.to_string())
+                .and_then(|mut src| {
+                    write_atomic_stream(
+                        &vault_file,
+                        &mut src,
+                        path_guard::MAX_EXECUTION_FILE_BYTES,
+                        0o600,
+                    )
+                })
                 .and_then(|()| fs::remove_file(&disk_target).map_err(|e| e.to_string()))
         }
         Err(err) => Err(err.to_string()),
@@ -518,19 +553,27 @@ async fn execute_quarantine(
 
     let post_check_ok = !disk_target.exists()
         && vault_file.is_file()
-        && fs::read(&vault_file).is_ok_and(|v| sha256_hex(&v) == file_sha);
+        && fs::File::open(&vault_file).is_ok_and(|mut f| {
+            path_guard::streaming_sha256(&mut f, path_guard::MAX_EXECUTION_FILE_BYTES)
+                .is_ok_and(|(h, _)| h == file_sha)
+        });
     if !post_check_ok {
         let rollback_ok = restore_vault_payload(&vault_file, &disk_target, &meta_record).is_ok();
-        let _ = fs::remove_file(&vault_file);
-        let _ = fs::remove_file(&metadata_path);
-        let _ = fs::remove_dir(&vault_dir);
+        if rollback_ok {
+            let _ = fs::remove_file(&vault_file);
+            let _ = fs::remove_file(&metadata_path);
+            let _ = fs::remove_dir(&vault_dir);
+        }
         return build_result(
             bundle,
             if rollback_ok { "rolled_back" } else { "failed" },
             if rollback_ok {
                 String::from("quarantine post-check failed; file restored from vault")
             } else {
-                String::from("quarantine post-check and rollback failed")
+                format!(
+                    "quarantine post-check and rollback failed; vault preserved at /{VAULT_ROOT_REL}/{} for manual recovery",
+                    bundle.job_id
+                )
             },
             observed_digest.to_string(),
             rollback_ok,
@@ -610,7 +653,19 @@ async fn execute_restore(
             );
         }
     };
-    if let Err(reason) = state::validate_restore_target(fs_root, &clean_target) {
+    let Some(expected_domain) = bundle.domain.as_deref().filter(|d| !d.trim().is_empty()) else {
+        return build_result(
+            bundle,
+            "failed",
+            String::from("restore_vault requires bundle.domain scope"),
+            observed_digest.to_string(),
+            false,
+            None,
+        );
+    };
+    if let Err(reason) =
+        state::validate_restore_target_for_domain(fs_root, expected_domain, &clean_target)
+    {
         return build_result(
             bundle,
             "failed",
@@ -632,8 +687,11 @@ async fn execute_restore(
         );
     }
     let vault_file = vault_dir.join("payload.bin");
-    let payload = match fs::read(&vault_file) {
-        Ok(p) => p,
+    let vault_sha = match fs::File::open(&vault_file).and_then(|mut f| {
+        path_guard::streaming_sha256(&mut f, path_guard::MAX_EXECUTION_FILE_BYTES)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+    }) {
+        Ok((h, _)) => h,
         Err(e) => {
             return build_result(
                 bundle,
@@ -645,7 +703,7 @@ async fn execute_restore(
             );
         }
     };
-    if sha256_hex(&payload) != metadata.sha256 {
+    if vault_sha != metadata.sha256 {
         return build_result(
             bundle,
             "aborted_drift",
@@ -667,7 +725,17 @@ async fn execute_restore(
             );
         }
     }
-    if let Err(e) = write_atomic(&disk_target, &payload, metadata.mode) {
+    let restore_write_res = fs::File::open(&vault_file)
+        .map_err(|e| e.to_string())
+        .and_then(|mut src| {
+            write_atomic_stream(
+                &disk_target,
+                &mut src,
+                path_guard::MAX_EXECUTION_FILE_BYTES,
+                metadata.mode,
+            )
+        });
+    if let Err(e) = restore_write_res {
         return build_result(
             bundle,
             "failed",
@@ -690,7 +758,10 @@ async fn execute_restore(
     }
 
     let post_check_ok = disk_target.is_file()
-        && fs::read(&disk_target).is_ok_and(|v| sha256_hex(&v) == metadata.sha256);
+        && fs::File::open(&disk_target).is_ok_and(|mut f| {
+            path_guard::streaming_sha256(&mut f, path_guard::MAX_EXECUTION_FILE_BYTES)
+                .is_ok_and(|(h, _)| h == metadata.sha256)
+        });
     if !post_check_ok {
         let rollback_ok = fs::remove_file(&disk_target).is_ok();
         return build_result(
@@ -773,10 +844,19 @@ async fn execute_patch_pkg(
         .iter()
         .filter_map(|name| prior_versions.get(name).map(|v| (name.clone(), v.clone())))
         .collect();
+    if prior.len() != pkgs.len() {
+        return build_result(
+            bundle,
+            "aborted_drift",
+            String::from("one or more requested packages missing from pre-patch snapshot"),
+            observed_digest.to_string(),
+            false,
+            None,
+        );
+    }
 
     if let Err(reason) = ops.patch_packages(manager, pkgs) {
-        let rollback_ok =
-            prior.len() == pkgs.len() && ops.rollback_packages(manager, &prior).is_ok();
+        let rollback_ok = ops.rollback_packages(manager, &prior).is_ok();
         return build_result(
             bundle,
             if rollback_ok { "rolled_back" } else { "failed" },
@@ -795,24 +875,23 @@ async fn execute_patch_pkg(
     let all_present = post_versions
         .as_ref()
         .is_ok_and(|map| pkgs.iter().all(|name| map.contains_key(name)));
-    let changed = post_versions.as_ref().is_ok_and(|map| {
-        pkgs.iter().any(|name| {
+    let all_changed = post_versions.as_ref().is_ok_and(|map| {
+        pkgs.iter().all(|name| {
             prior_versions
                 .get(name)
                 .zip(map.get(name))
                 .is_some_and(|(before, after)| before != after)
         })
     });
-    if !all_present || !changed {
-        let rollback_ok =
-            prior.len() == pkgs.len() && ops.rollback_packages(manager, &prior).is_ok();
+    if !all_present || !all_changed {
+        let rollback_ok = ops.rollback_packages(manager, &prior).is_ok();
         return build_result(
             bundle,
             if rollback_ok { "rolled_back" } else { "failed" },
             if rollback_ok {
-                String::from("package post-check failed; rolled back to previous versions")
+                String::from("package post-check failed (not all packages changed); rolled back to previous versions")
             } else {
-                String::from("package post-check failed")
+                String::from("package post-check failed (not all packages changed)")
             },
             observed_digest.to_string(),
             rollback_ok,
@@ -820,7 +899,7 @@ async fn execute_patch_pkg(
                 http_status: None,
                 service_active: None,
                 detail: String::from(
-                    "post-check failed: installed versions did not change as expected",
+                    "post-check failed: not all requested package versions changed as expected",
                 ),
             }),
         );
@@ -859,25 +938,42 @@ async fn execute_reload_svc(
             None,
         );
     };
+    let was_active = ops.service_active(svc).unwrap_or(false);
     if let Err(reason) = ops.reload_service(svc) {
+        let recovery_ok = was_active
+            && ops.restart_service(svc).is_ok()
+            && ops.service_active(svc).unwrap_or(false);
         return build_result(
             bundle,
-            "failed",
-            reason,
+            if recovery_ok { "rolled_back" } else { "failed" },
+            if recovery_ok {
+                format!("reload failed for '{svc}'; service restarted to active state ({reason})")
+            } else {
+                reason
+            },
             observed_digest.to_string(),
-            false,
+            recovery_ok,
             None,
         );
     }
     let active = match ops.service_active(svc) {
         Ok(a) => a,
         Err(reason) => {
+            let recovery_ok = was_active
+                && ops.restart_service(svc).is_ok()
+                && ops.service_active(svc).unwrap_or(false);
             return build_result(
                 bundle,
-                "failed",
-                format!("service post-check failed: {reason}"),
+                if recovery_ok { "rolled_back" } else { "failed" },
+                if recovery_ok {
+                    format!(
+                        "service post-check errored for '{svc}'; recovered via restart ({reason})"
+                    )
+                } else {
+                    format!("service post-check failed: {reason}")
+                },
                 observed_digest.to_string(),
-                false,
+                recovery_ok,
                 None,
             );
         }
@@ -902,12 +998,23 @@ async fn execute_reload_svc(
         },
     };
     if !active || !http_ok {
+        let recovery_ok = was_active
+            && ops.restart_service(svc).is_ok()
+            && ops.service_active(svc).unwrap_or(false);
         return build_result(
             bundle,
-            "failed",
-            format!("reload_svc post-check failed for '{svc}' (active={active}, {probe_detail})"),
+            if recovery_ok { "rolled_back" } else { "failed" },
+            if recovery_ok {
+                format!(
+                    "reload_svc post-check failed for '{svc}' (active={active}, {probe_detail}); recovered via restart"
+                )
+            } else {
+                format!(
+                    "reload_svc post-check failed for '{svc}' (active={active}, {probe_detail})"
+                )
+            },
             observed_digest.to_string(),
-            false,
+            recovery_ok,
             Some(post_check),
         );
     }
@@ -950,6 +1057,64 @@ fn restore_vault_payload(
     }
     write_atomic(disk_target, &bytes, meta.mode)?;
     apply_owner_and_mode(disk_target, meta.uid, meta.gid, meta.mode)
+}
+
+fn write_atomic_stream<R: std::io::Read>(
+    path: &Path,
+    reader: &mut R,
+    max_bytes: u64,
+    mode: u32,
+) -> Result<(), String> {
+    let tmp = path.with_file_name(format!(
+        ".{}.honjo-tmp-{}-{}",
+        path.file_name().and_then(|n| n.to_str()).unwrap_or("file"),
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(|e| format!("failed to create temp file: {e}"))?;
+    use std::io::Write;
+    let mut buf = [0u8; 64 * 1024];
+    let mut total: u64 = 0;
+    let res: Result<(), String> = (|| {
+        loop {
+            let n = reader
+                .read(&mut buf)
+                .map_err(|e| format!("failed to read source stream: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            total = total
+                .checked_add(n as u64)
+                .ok_or_else(|| String::from("file size overflow"))?;
+            if total > max_bytes {
+                return Err(format!(
+                    "file exceeds maximum allowed size of {max_bytes} bytes"
+                ));
+            }
+            file.write_all(&buf[..n])
+                .map_err(|e| format!("failed to write temp file: {e}"))?;
+        }
+        file.sync_all()
+            .map_err(|e| format!("failed to sync temp file: {e}"))?;
+        Ok(())
+    })();
+    if let Err(e) = res {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    drop(file);
+    set_file_mode_raw(&tmp, mode);
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("failed to rename temp file into place: {e}"));
+    }
+    Ok(())
 }
 
 fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
