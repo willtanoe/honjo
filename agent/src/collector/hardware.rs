@@ -297,14 +297,22 @@ pub(crate) fn normalize_php_version(raw: &str) -> Option<String> {
     if digits.is_empty() || digits.chars().all(|c| c == '.') {
         return None;
     }
-    if digits.contains('.') {
-        return Some(digits);
+    let normalized = if digits.contains('.') {
+        digits
+    } else {
+        match digits.len() {
+            2 => format!("{}.{}", &digits[0..1], &digits[1..2]),
+            _ => return None,
+        }
+    };
+    let mut parts = normalized.split('.');
+    let major = parts.next()?.parse::<u8>().ok()?;
+    let minor = parts.next()?.parse::<u8>().ok()?;
+    // Reject non-PHP version junk (e.g. php 0, php 1.6, php 2.53, php 6, php 9).
+    if !matches!(major, 5 | 7 | 8) || minor > 9 {
+        return None;
     }
-    match digits.len() {
-        1 => Some(digits),
-        2 => Some(format!("{}.{}", &digits[0..1], &digits[1..2])),
-        _ => Some(format!("{}.{}", &digits[0..1], &digits[1..])),
-    }
+    Some(format!("{major}.{minor}"))
 }
 
 fn first_version_in(text: &str) -> Option<String> {
@@ -410,11 +418,59 @@ fn scan_directory_names(path: &Path, limit: usize) -> Vec<String> {
 pub fn collect_php_runtimes(root: &Path) -> Vec<String> {
     let mut runtimes: BTreeSet<String> = BTreeSet::new();
 
-    for name in scan_directory_names(&root.join("usr/local/lsws"), 1024) {
+    let lsws_dir = root.join("usr/local/lsws");
+    let mut versioned_lsphp: Vec<String> = Vec::new();
+    let mut has_generic_lsphp = false;
+    for name in scan_directory_names(&lsws_dir, 1024) {
         let lower = name.to_ascii_lowercase();
-        if lower.starts_with("lsphp") {
-            if let Some(runtime) = normalize_php_runtime_name(&lower) {
-                runtimes.insert(runtime);
+        if !lower.starts_with("lsphp") {
+            continue;
+        }
+        let dir = lsws_dir.join(&name);
+        let has_bin = dir.join("bin/lsphp").is_file() || dir.join("bin/php").is_file();
+        if !has_bin {
+            continue;
+        }
+        if lower == "lsphp" {
+            has_generic_lsphp = true;
+        } else if let Some(runtime) = normalize_php_runtime_name(&lower) {
+            versioned_lsphp.push(runtime);
+        }
+    }
+    if versioned_lsphp.is_empty() && has_generic_lsphp {
+        runtimes.insert(String::from("lsphp"));
+    } else {
+        for r in versioned_lsphp {
+            runtimes.insert(r);
+        }
+    }
+
+    for name in scan_directory_names(&root.join("usr/bin"), 4096) {
+        let lower = name.to_ascii_lowercase();
+        if let Some(rest) = lower.strip_prefix("php") {
+            if let Some(ver) = normalize_php_version(rest) {
+                runtimes.insert(format!("php {ver}"));
+            }
+        }
+    }
+
+    for name in scan_directory_names(&root.join("usr/sbin"), 4096) {
+        let lower = name.to_ascii_lowercase();
+        if let Some(rest) = lower.strip_prefix("php-fpm") {
+            if let Some(ver) = normalize_php_version(rest) {
+                runtimes.insert(format!("php-fpm {ver}"));
+            }
+        }
+    }
+
+    let opt_alt = root.join("opt/alt");
+    for name in scan_directory_names(&opt_alt, 256) {
+        let lower = name.to_ascii_lowercase();
+        if let Some(rest) = lower.strip_prefix("php") {
+            if opt_alt.join(&name).join("usr/bin/php").is_file() {
+                if let Some(ver) = normalize_php_version(rest) {
+                    runtimes.insert(format!("php {ver}"));
+                }
             }
         }
     }
@@ -702,12 +758,26 @@ mod tests {
         fs::create_dir_all(root.join("usr/local/lsws/lsphp83")).expect("lsphp83");
         fs::create_dir_all(root.join("usr/local/lsws/lsphp74")).expect("lsphp74");
         fs::create_dir_all(root.join("usr/local/lsws/admin")).expect("unrelated lsws dir");
+        let lsphp74 = root.join("usr/local/lsws/lsphp74/bin");
+        let lsphp83 = root.join("usr/local/lsws/lsphp83/bin");
+        let lsphp_empty = root.join("usr/local/lsws/lsphp99");
+        fs::create_dir_all(&lsphp74).expect("lsphp74 bin");
+        fs::create_dir_all(&lsphp83).expect("lsphp83 bin");
+        fs::create_dir_all(&lsphp_empty).expect("lsphp99 empty");
+        fs::write(lsphp74.join("lsphp"), "").expect("lsphp74 exe");
+        fs::write(lsphp83.join("lsphp"), "").expect("lsphp83 exe");
         fs::create_dir_all(root.join("etc/php/8.2/fpm")).expect("php fpm dir");
         fs::create_dir_all(root.join("etc/php/8.1/cli")).expect("php cli dir");
         fs::create_dir_all(root.join("opt/remi/php82")).expect("remi php82");
         let run_php = root.join("run/php");
         fs::create_dir_all(&run_php).expect("run php");
         fs::write(run_php.join("php-fpm8.4.sock"), "").expect("run sock");
+        // Bogus package/version files must never appear.
+        assert_eq!(normalize_php_version("0"), None);
+        assert_eq!(normalize_php_version("1.6"), None);
+        assert_eq!(normalize_php_version("2.53"), None);
+        assert_eq!(normalize_php_version("9"), None);
+        assert_eq!(normalize_php_version("1.10"), None);
 
         let proc_dir = root.join("proc");
         fs::create_dir_all(proc_dir.join("101")).expect("proc 101");
