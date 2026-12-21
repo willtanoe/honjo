@@ -2023,6 +2023,16 @@
     }
   }
 
+  function syncLaptriSendState() {
+    const msgInput = el("laptri-message-input");
+    const sendBtn = el("btn-laptri-send");
+    if (!sendBtn) {
+      return;
+    }
+    const hasText = Boolean(msgInput && msgInput.value.trim().length > 0);
+    sendBtn.disabled = Boolean(state.laptriSending) || !hasText;
+  }
+
   function renderLaptri() {
     const banner = el("laptri-scope-banner");
     const stream = el("laptri-stream");
@@ -2032,7 +2042,7 @@
       return;
     }
     msgInput.disabled = false;
-    sendBtn.disabled = false;
+    syncLaptriSendState();
     stream.textContent = "";
     const s = state.laptriSession;
     banner.textContent = s ? "Session active" : "Session ready";
@@ -2068,6 +2078,8 @@
       return;
     }
     setError(null);
+    state.laptriSending = true;
+    syncLaptriSendState();
     setLoading(true, "Generating quarterly report...");
     try {
       const session = await ensureLaptriSession();
@@ -2087,6 +2099,8 @@
     } catch (err) {
       setError(err instanceof Error ? err.message : "Laptri generation failed");
     } finally {
+      state.laptriSending = false;
+      syncLaptriSendState();
       setLoading(false);
     }
   }
@@ -4741,6 +4755,9 @@
     el("laptri-form").addEventListener("submit", (ev) => {
       ev.preventDefault();
       void sendLaptriMessage();
+    });
+    el("laptri-message-input").addEventListener("input", () => {
+      syncLaptriSendState();
     });
     el("laptri-message-input").addEventListener("keydown", (ev) => {
       if (ev.key === "Enter" && !ev.shiftKey) {

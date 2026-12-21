@@ -1845,11 +1845,11 @@ textarea:disabled {
   max-width: none;
   height: 100%;
   margin: 0;
-  padding: 16px;
+  padding: 0;
   box-sizing: border-box;
   display: grid;
-  grid-template-columns: 300px minmax(0, 1fr);
-  gap: 16px;
+  grid-template-columns: 340px minmax(0, 1fr);
+  gap: 0;
   align-items: stretch;
   overflow: hidden;
 }
@@ -1860,11 +1860,12 @@ textarea:disabled {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 16px;
-  border-radius: 14px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-default);
+  gap: 14px;
+  padding: 20px 14px;
+  border-radius: 0;
+  background: var(--bg-sidebar);
+  border: 0;
+  border-right: 1px solid var(--border-subtle);
   overflow: hidden;
 }
 
@@ -1882,14 +1883,15 @@ textarea:disabled {
   max-width: none;
   height: 100%;
   min-height: 0;
-  padding: 0;
-  border-radius: 14px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-default);
+  padding: 18px 28px 16px;
+  border-radius: 0;
+  background: var(--bg-canvas);
+  border: 0;
   display: flex;
   flex-direction: column;
-  gap: 0;
+  gap: 12px;
   overflow: hidden;
+  box-sizing: border-box;
 }
 
 .laptri-workspace-head {
@@ -1898,8 +1900,8 @@ textarea:disabled {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 12px;
-  padding: 16px 20px;
-  border-bottom: 1px solid var(--border-subtle);
+  padding: 0 0 6px;
+  border-bottom: 0;
   flex-shrink: 0;
 }
 
@@ -1911,7 +1913,7 @@ textarea:disabled {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: 20px;
+  padding: 8px 0;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -1926,9 +1928,9 @@ textarea:disabled {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 12px 20px 16px;
-  border-top: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
+  padding: 0;
+  border-top: 0;
+  background: transparent;
 }
 
 .generated-head {
