@@ -20,6 +20,11 @@ const AGENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
+    if std::env::args().any(|arg| arg == "--version" || arg == "-V") {
+        println!("honjo-agent {AGENT_VERSION}");
+        return ExitCode::SUCCESS;
+    }
+
     let config = match AgentConfig::from_env() {
         Ok(cfg) => cfg,
         Err(err) => {
