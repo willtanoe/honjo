@@ -7,7 +7,9 @@ import {
   AGENT_BINARY_NAME,
   fetchLatestReleaseVersion,
   getReleaseMirrorStatus,
+  sha256Hex,
   syncReleaseFromGitHub,
+  verifyManifestEd25519Signature,
 } from "../../release-sync.ts";
 import type { VerifiedAdminIdentity } from "../../security/admin-auth.ts";
 import type { AdminHttpResponse } from "./acc.ts";
@@ -33,6 +35,7 @@ function serializeRelease(
 export async function handlePublishUpdateRelease(
   rawBody: unknown,
   repository: HubRepository,
+  options?: { readonly releasePubkey?: string },
 ): Promise<AdminHttpResponse> {
   const bodyObj =
     typeof rawBody === "object" && rawBody !== null
@@ -82,6 +85,90 @@ export async function handlePublishUpdateRelease(
     };
   }
   const canaryNodeIds = [...new Set(canaryRaw as string[])];
+
+  const releasePubkey = (
+    options?.releasePubkey ?? process.env["HONJO_RELEASE_PUBKEY"] ?? ""
+  ).trim();
+  if (!releasePubkey) {
+    return {
+      statusCode: 503,
+      body: {
+        error: "release_pubkey_not_configured",
+        message: "HONJO_RELEASE_PUBKEY must be configured to verify published releases.",
+      },
+    };
+  }
+
+  const manifestBase64 = bodyObj["manifest_base64"];
+  const signatureBase64 = bodyObj["signature_base64"];
+  if (
+    typeof manifestBase64 !== "string" ||
+    manifestBase64.length === 0 ||
+    manifestBase64.length % 4 !== 0 ||
+    !BASE64_REGEX.test(manifestBase64) ||
+    typeof signatureBase64 !== "string" ||
+    signatureBase64.length === 0 ||
+    signatureBase64.length % 4 !== 0 ||
+    !BASE64_REGEX.test(signatureBase64)
+  ) {
+    return {
+      statusCode: 400,
+      body: {
+        error: "missing_release_signature",
+        message: "manifest_base64 and signature_base64 are required for release publication.",
+      },
+    };
+  }
+
+  const manifestBytes = Buffer.from(manifestBase64, "base64");
+  const sigBytes = Buffer.from(signatureBase64, "base64");
+  try {
+    verifyManifestEd25519Signature(manifestBytes, sigBytes, releasePubkey);
+  } catch (err) {
+    return {
+      statusCode: 403,
+      body: {
+        error: "invalid_release_signature",
+        message: err instanceof Error ? err.message : "Release signature verification failed.",
+      },
+    };
+  }
+
+  let parsedManifest: Record<string, unknown>;
+  try {
+    const raw = JSON.parse(manifestBytes.toString("utf8")) as unknown;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      throw new Error("manifest must be a JSON object");
+    }
+    parsedManifest = raw as Record<string, unknown>;
+  } catch (err) {
+    return {
+      statusCode: 400,
+      body: {
+        error: "invalid_release_manifest",
+        message: err instanceof Error ? err.message : "Malformed release manifest JSON.",
+      },
+    };
+  }
+
+  const manifestVersion =
+    typeof parsedManifest["version"] === "string"
+      ? parsedManifest["version"].replace(/^v/, "")
+      : "";
+  const manifestSha =
+    typeof parsedManifest["sha256"] === "string"
+      ? parsedManifest["sha256"].toLowerCase()
+      : "";
+  const actualSha = sha256Hex(artifact).toLowerCase();
+  if (manifestVersion !== version || manifestSha !== actualSha) {
+    return {
+      statusCode: 403,
+      body: {
+        error: "release_manifest_mismatch",
+        message: "Release manifest version or SHA-256 does not match the uploaded artifact.",
+      },
+    };
+  }
 
   const release = await repository.publishUpdateRelease({
     version,

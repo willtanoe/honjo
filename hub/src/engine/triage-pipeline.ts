@@ -82,9 +82,22 @@ export async function runTelemetryTriagePipeline(
     preFilter.filteredTelemetry.os_packages.map((p) => p.name),
   );
 
+  const vaultJobNodes = new Map<string, string>();
+  if (
+    triage.proposed_plan.action_type === "restore_vault" &&
+    triage.proposed_plan.action_params.vault_job_id
+  ) {
+    const vaultJob = await repository.getAccJob(triage.proposed_plan.action_params.vault_job_id);
+    if (vaultJob) {
+      vaultJobNodes.set(vaultJob.id, vaultJob.nodeId);
+    }
+  }
   const policy = evaluateProposedPlan(triage.proposed_plan, {
     domainDocroots,
+    nodeId,
+    siteCount: telemetry.domains.length,
     validatedDryRunPackages,
+    vaultJobNodes,
   });
 
   const digestOutcome = policy.allowed

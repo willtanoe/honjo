@@ -10,6 +10,8 @@ import {
   type AccJobRecord,
   type HubRepository,
 } from "../../db/repository.ts";
+import { evaluateProposedPlan } from "../../engine/policy/policy-engine.ts";
+import { computePreconditionDigestForPlan } from "../../engine/precondition.ts";
 import type { Ed25519BundleSigner } from "../../engine/signer/ed25519.ts";
 import type { VerifiedAdminIdentity } from "../../security/admin-auth.ts";
 
@@ -159,6 +161,89 @@ export async function handleApproveAccJob(
         expires_at: job.expiresAt.toISOString(),
       },
     };
+  }
+
+  // Re-evaluate PolicyEngine and verify current precondition/telemetry state before signing.
+  const asset = await repository.getAssetNode(job.nodeId);
+  const latestSnapshot = await repository.getLatestTelemetrySnapshot(job.nodeId);
+  const domainDocroots = new Map<string, string>();
+  for (const d of asset?.domains ?? []) {
+    domainDocroots.set(d.domain.toLowerCase(), d.docroot);
+  }
+  const validatedDryRunPackages = new Set<string>(
+    (latestSnapshot?.osPackagesJson ?? [])
+      .filter(
+        (p) =>
+          typeof p.candidate_version === "string" &&
+          p.candidate_version.length > 0 &&
+          p.candidate_version !== p.installed_version,
+      )
+      .map((p) => p.name),
+  );
+  const vaultJobNodes = new Map<string, string>();
+  if (job.actionType === "restore_vault" && job.actionParams.vault_job_id) {
+    const vaultJob = await repository.getAccJob(job.actionParams.vault_job_id);
+    if (vaultJob) {
+      vaultJobNodes.set(vaultJob.id, vaultJob.nodeId);
+    }
+  }
+  const recheck = evaluateProposedPlan(
+    {
+      action_type: job.actionType,
+      domain: job.domain,
+      rationale: job.summary,
+      action_params: {
+        target_path: job.actionParams.target_path ?? null,
+        service_name: job.actionParams.service_name ?? null,
+        package_names: job.actionParams.package_names ?? null,
+        vault_job_id: job.actionParams.vault_job_id ?? null,
+      },
+      precondition_digest: job.preconditionDigest,
+    },
+    {
+      domainDocroots,
+      nodeId: job.nodeId,
+      siteCount: asset?.domains.length ?? 0,
+      validatedDryRunPackages,
+      vaultJobNodes,
+    },
+  );
+  if (!recheck.allowed) {
+    return {
+      statusCode: 409,
+      body: {
+        error: "policy_recheck_failed",
+        message: recheck.reason,
+      },
+    };
+  }
+  if (latestSnapshot) {
+    const freshDigest = computePreconditionDigestForPlan(
+      recheck.actionType,
+      job.domain,
+      recheck.normalizedParams,
+      {
+        schema_version: "1.0.0",
+        collected_at: latestSnapshot.collectedAt.toISOString(),
+        agent_version: latestSnapshot.agentVersion,
+        os_info: latestSnapshot.osInfoJson,
+        domains: [],
+        os_packages: latestSnapshot.osPackagesJson,
+        webroot_deltas: latestSnapshot.webrootDeltasJson,
+        persistence: latestSnapshot.persistenceJson,
+        collector_warnings: latestSnapshot.collectorWarningsJson,
+        service_config_digests: latestSnapshot.serviceConfigDigestsJson,
+      },
+    );
+    if (freshDigest.ok && freshDigest.digest !== job.preconditionDigest.toLowerCase()) {
+      return {
+        statusCode: 409,
+        body: {
+          error: "precondition_drift_detected",
+          message: "Node state has drifted since this remediation job was created; rescan required.",
+        },
+      };
+    }
   }
 
   const ttlSeconds =

@@ -474,9 +474,22 @@ export async function executeScopedChatTurn(
         )
         .map((p) => p.name),
     );
+    const vaultJobNodes = new Map<string, string>();
+    if (
+      llmOut.proposed_plan.action_type === "restore_vault" &&
+      llmOut.proposed_plan.action_params.vault_job_id
+    ) {
+      const vaultJob = await repository.getAccJob(llmOut.proposed_plan.action_params.vault_job_id);
+      if (vaultJob) {
+        vaultJobNodes.set(vaultJob.id, vaultJob.nodeId);
+      }
+    }
     const policy = evaluateProposedPlan(llmOut.proposed_plan, {
       domainDocroots,
+      nodeId: session.nodeId,
+      siteCount,
       validatedDryRunPackages,
+      vaultJobNodes,
     });
     const planDomain =
       (hasFocusDomain ? session.domain : llmOut.proposed_plan.domain) ?? null;

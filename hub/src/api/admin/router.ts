@@ -274,7 +274,11 @@ export async function routeAdminApiRequest(
 
   if (pathname === "/api/admin/updates/releases" && method === "POST") {
     if (!isAdminRole(admin)) return forbiddenResponse("Only admin users may publish update releases.");
-    return handlePublishUpdateRelease(parsedBody, deps.repository);
+    return handlePublishUpdateRelease(
+      parsedBody,
+      deps.repository,
+      deps.releases?.releasePubkey ? { releasePubkey: deps.releases.releasePubkey } : undefined,
+    );
   }
 
   if (pathname === "/api/admin/updates/releases" && method === "GET") {

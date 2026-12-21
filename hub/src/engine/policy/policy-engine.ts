@@ -52,7 +52,15 @@ const LINUX_USER_REGEX = /^[a-z_][a-z0-9_-]{0,31}$/;
 
 export interface PolicyEvaluationContext {
   readonly domainDocroots: ReadonlyMap<string, string>;
+  readonly nodeId?: string;
+  readonly siteCount?: number;
   readonly validatedDryRunPackages?: ReadonlySet<string>;
+  readonly vaultJobNodes?: ReadonlyMap<string, string>;
+}
+
+export interface PolicyBlastRadius {
+  readonly scope: "node-wide" | "site";
+  readonly affectedSiteCount: number;
 }
 
 export type PolicyDecision =
@@ -61,6 +69,7 @@ export type PolicyDecision =
       readonly actionType: ExecutionAction;
       readonly normalizedParams: ExecutionActionParams;
       readonly normalizedDigest: string;
+      readonly blastRadius?: PolicyBlastRadius;
     }
   | {
       readonly allowed: false;
@@ -211,6 +220,12 @@ export function evaluateProposedPlan(
           reason: "patch_pkg requires 1..=200 package_names",
         };
       }
+      if (!ctx.validatedDryRunPackages) {
+        return {
+          allowed: false,
+          reason: "patch_pkg requires validatedDryRunPackages from telemetry dry-run",
+        };
+      }
       for (const pkg of pkgs) {
         if (typeof pkg !== "string" || !PKG_NAME_REGEX.test(pkg)) {
           return {
@@ -218,21 +233,26 @@ export function evaluateProposedPlan(
             reason: `invalid package name '${String(pkg)}'`,
           };
         }
-        if (
-          ctx.validatedDryRunPackages &&
-          !ctx.validatedDryRunPackages.has(pkg)
-        ) {
+        if (!ctx.validatedDryRunPackages.has(pkg)) {
           return {
             allowed: false,
             reason: `package '${pkg}' was not pre-validated in dry-run telemetry`,
           };
         }
       }
+      const affectedSiteCount =
+        typeof ctx.siteCount === "number" && ctx.siteCount >= 0
+          ? ctx.siteCount
+          : ctx.domainDocroots.size;
       return {
         allowed: true,
         actionType: "patch_pkg",
         normalizedParams: { package_names: [...pkgs] },
         normalizedDigest,
+        blastRadius: {
+          scope: "node-wide",
+          affectedSiteCount,
+        },
       };
     }
 
@@ -247,11 +267,27 @@ export function evaluateProposedPlan(
           reason: `service_name '${String(svc)}' is outside allowlisted web/runtime services`,
         };
       }
+      if (plan.domain !== null && plan.domain !== undefined && plan.domain.length > 0) {
+        if (!ctx.domainDocroots.has(plan.domain.toLowerCase())) {
+          return {
+            allowed: false,
+            reason: `domain '${plan.domain}' does not exist in node domains_inventory`,
+          };
+        }
+      }
+      const affectedSiteCount =
+        typeof ctx.siteCount === "number" && ctx.siteCount >= 0
+          ? ctx.siteCount
+          : ctx.domainDocroots.size;
       return {
         allowed: true,
         actionType: "reload_svc",
         normalizedParams: { service_name: svc as AllowlistedServiceName },
         normalizedDigest,
+        blastRadius: {
+          scope: "node-wide",
+          affectedSiteCount,
+        },
       };
     }
 
@@ -263,11 +299,38 @@ export function evaluateProposedPlan(
           reason: "restore_vault requires a valid UUID vault_job_id",
         };
       }
+      if (plan.domain !== null && plan.domain !== undefined && plan.domain.length > 0) {
+        if (!ctx.domainDocroots.has(plan.domain.toLowerCase())) {
+          return {
+            allowed: false,
+            reason: `domain '${plan.domain}' does not exist in node domains_inventory`,
+          };
+        }
+      }
+      if (ctx.nodeId) {
+        const ownerNode = ctx.vaultJobNodes?.get(vaultJobId);
+        if (!ownerNode || ownerNode !== ctx.nodeId) {
+          return {
+            allowed: false,
+            reason: `vault_job_id '${vaultJobId}' does not belong to target node '${ctx.nodeId}'`,
+          };
+        }
+      }
+      const hasDomain = Boolean(plan.domain && plan.domain.length > 0);
+      const affectedSiteCount = hasDomain
+        ? 1
+        : typeof ctx.siteCount === "number" && ctx.siteCount >= 0
+          ? ctx.siteCount
+          : ctx.domainDocroots.size;
       return {
         allowed: true,
         actionType: "restore_vault",
         normalizedParams: { vault_job_id: vaultJobId },
         normalizedDigest,
+        blastRadius: {
+          scope: hasDomain ? "site" : "node-wide",
+          affectedSiteCount,
+        },
       };
     }
   }
@@ -343,7 +406,7 @@ export function validateScopedDiagnosticCall(
         !Number.isInteger(endLine) ||
         startLine < 1 ||
         endLine < startLine ||
-        endLine - startLine > 200
+        endLine - startLine + 1 > 200
       ) {
         return {
           ok: false,
