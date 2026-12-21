@@ -450,19 +450,40 @@
     }, 2000);
   }
 
-  async function loadWebsites() {
+  async function loadWebsites(opts) {
     if (!state.authenticated) {
       return;
     }
+    const refresh = Boolean(opts && opts.refresh);
+    const refreshBtn = el("btn-website-refresh");
+    if (refreshBtn && refresh) {
+      refreshBtn.disabled = true;
+      refreshBtn.textContent = "Probing...";
+    }
     try {
-      const data = await apiCall("/api/admin/websites");
+      const endpoint = refresh ? "/api/admin/websites?refresh=1" : "/api/admin/websites";
+      const data = await apiCall(endpoint);
       state.websites = Array.isArray(data.websites) ? data.websites : [];
-      state.websiteSummary = data.summary || { total: state.websites.length, live: 0, inactive: 0 };
+      state.websiteSummary = data.summary || {
+        total: state.websites.length,
+        live: 0,
+        inactive: 0,
+        public: 0,
+        public_auth: 0,
+        internal: 0,
+        unpointed: 0,
+        error: 0,
+      };
       state.websiteWebhosts = Array.isArray(data.webhosts) ? data.webhosts : [];
       state.websitePhpRuntimes = Array.isArray(data.php_runtimes) ? data.php_runtimes : [];
       renderWebsites();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load websites");
+    } finally {
+      if (refreshBtn && refresh) {
+        refreshBtn.disabled = false;
+        refreshBtn.textContent = "Refresh";
+      }
     }
   }
 
@@ -471,21 +492,41 @@
     if (!tbody) {
       return;
     }
-    const sum = state.websiteSummary || { total: 0, live: 0, inactive: 0 };
-    const allBtn = el("website-filter-all");
-    const liveBtn = el("website-filter-live");
-    const inactiveBtn = el("website-filter-inactive");
-    if (allBtn) {
-      allBtn.textContent = `All (${sum.total})`;
-      allBtn.setAttribute("aria-pressed", String(state.websiteFilterStatus === "all"));
-    }
-    if (liveBtn) {
-      liveBtn.textContent = `Live (${sum.live})`;
-      liveBtn.setAttribute("aria-pressed", String(state.websiteFilterStatus === "live"));
-    }
-    if (inactiveBtn) {
-      inactiveBtn.textContent = `Inactive (${sum.inactive})`;
-      inactiveBtn.setAttribute("aria-pressed", String(state.websiteFilterStatus === "inactive"));
+    const sum = state.websiteSummary || {
+      total: 0,
+      live: 0,
+      inactive: 0,
+      public: 0,
+      public_auth: 0,
+      internal: 0,
+      unpointed: 0,
+      error: 0,
+    };
+    const countOf = (pred) => state.websites.filter(pred).length;
+    const publicTotal =
+      typeof sum.public === "number"
+        ? sum.public
+        : countOf((w) => w.visibility === "public" || w.visibility === "public_auth");
+    const internalTotal =
+      typeof sum.internal === "number" ? sum.internal : countOf((w) => w.visibility === "internal");
+    const unpointedTotal =
+      typeof sum.unpointed === "number" ? sum.unpointed : countOf((w) => w.visibility === "unpointed");
+    const errorTotal =
+      typeof sum.error === "number" ? sum.error : countOf((w) => w.visibility === "error");
+
+    const filterBtns = [
+      ["website-filter-all", "all", `All (${sum.total ?? state.websites.length})`],
+      ["website-filter-public", "public", `Public (${publicTotal})`],
+      ["website-filter-internal", "internal", `Internal (${internalTotal})`],
+      ["website-filter-unpointed", "unpointed", `Unpointed (${unpointedTotal})`],
+      ["website-filter-error", "error", `Error (${errorTotal})`],
+    ];
+    for (const [id, key, label] of filterBtns) {
+      const btn = el(id);
+      if (btn) {
+        btn.textContent = label;
+        btn.setAttribute("aria-pressed", String(state.websiteFilterStatus === key));
+      }
     }
 
     const whSel = el("website-filter-webhost");
@@ -524,10 +565,20 @@
 
     const q = (state.websiteFilterSearch || "").trim().toLowerCase();
     const filtered = state.websites.filter((w) => {
-      if (state.websiteFilterStatus === "live" && w.is_live !== true) {
+      if (
+        state.websiteFilterStatus === "public" &&
+        w.visibility !== "public" &&
+        w.visibility !== "public_auth"
+      ) {
         return false;
       }
-      if (state.websiteFilterStatus === "inactive" && w.is_live !== false) {
+      if (state.websiteFilterStatus === "internal" && w.visibility !== "internal") {
+        return false;
+      }
+      if (state.websiteFilterStatus === "unpointed" && w.visibility !== "unpointed") {
+        return false;
+      }
+      if (state.websiteFilterStatus === "error" && w.visibility !== "error") {
         return false;
       }
       if (state.websiteFilterWebhost && w.node_id !== state.websiteFilterWebhost) {
@@ -568,9 +619,31 @@
       link.rel = "noopener noreferrer";
       link.className = "mono";
       link.textContent = w.domain;
+      const vis = w.visibility || "unpointed";
+      const visLabelMap = {
+        public: "Public",
+        public_auth: "Public · Auth",
+        internal: "Internal",
+        unpointed: "Unpointed",
+        error: "Error",
+      };
+      const visClassMap = {
+        public: "pill vis-pill vis-public",
+        public_auth: "pill vis-pill vis-public-auth",
+        internal: "pill vis-pill vis-internal",
+        unpointed: "pill vis-pill vis-unpointed",
+        error: "pill vis-pill vis-error",
+      };
       const badge = document.createElement("span");
-      badge.className = w.is_live === true ? "pill pill-ok" : "pill";
-      badge.textContent = w.is_live === true ? "Live" : w.is_live === false ? "Inactive" : "Unknown";
+      badge.className = visClassMap[vis] || "pill vis-pill";
+      badge.textContent = visLabelMap[vis] || vis;
+      const tipParts = [];
+      if (w.resolved_ip) tipParts.push(`IP: ${w.resolved_ip}`);
+      if (typeof w.http_status === "number") tipParts.push(`HTTP ${w.http_status}`);
+      if (w.visibility_reason) tipParts.push(w.visibility_reason);
+      if (tipParts.length > 0) {
+        badge.title = tipParts.join(" | ");
+      }
       badge.style.marginLeft = "8px";
       siteTd.append(link, badge);
       if (w.is_live === false && w.live_reason) {
@@ -3789,25 +3862,22 @@
       el("user-form").addEventListener("submit", (ev) => void saveUserForm(ev));
     }
     if (el("btn-website-refresh")) {
-      el("btn-website-refresh").addEventListener("click", () => void loadWebsites());
+      el("btn-website-refresh").addEventListener("click", () => void loadWebsites({ refresh: true }));
     }
-    if (el("website-filter-all")) {
-      el("website-filter-all").addEventListener("click", () => {
-        state.websiteFilterStatus = "all";
-        renderWebsites();
-      });
-    }
-    if (el("website-filter-live")) {
-      el("website-filter-live").addEventListener("click", () => {
-        state.websiteFilterStatus = "live";
-        renderWebsites();
-      });
-    }
-    if (el("website-filter-inactive")) {
-      el("website-filter-inactive").addEventListener("click", () => {
-        state.websiteFilterStatus = "inactive";
-        renderWebsites();
-      });
+    for (const [id, key] of [
+      ["website-filter-all", "all"],
+      ["website-filter-public", "public"],
+      ["website-filter-internal", "internal"],
+      ["website-filter-unpointed", "unpointed"],
+      ["website-filter-error", "error"],
+    ]) {
+      const btn = el(id);
+      if (btn) {
+        btn.addEventListener("click", () => {
+          state.websiteFilterStatus = key;
+          renderWebsites();
+        });
+      }
     }
     if (el("website-filter-webhost")) {
       el("website-filter-webhost").addEventListener("change", (ev) => {

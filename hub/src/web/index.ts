@@ -380,10 +380,12 @@ export function renderOperationalConsoleHtml(): string {
         </div>
 
         <div class="toolbar">
-          <div class="segmented" role="group" aria-label="Filter website status">
+          <div class="segmented" role="group" aria-label="Filter website visibility">
             <button id="website-filter-all" type="button" class="seg-btn" aria-pressed="true">All (0)</button>
-            <button id="website-filter-live" type="button" class="seg-btn" aria-pressed="false">Live (0)</button>
-            <button id="website-filter-inactive" type="button" class="seg-btn" aria-pressed="false">Inactive (0)</button>
+            <button id="website-filter-public" type="button" class="seg-btn" aria-pressed="false">Public (0)</button>
+            <button id="website-filter-internal" type="button" class="seg-btn" aria-pressed="false">Internal (0)</button>
+            <button id="website-filter-unpointed" type="button" class="seg-btn" aria-pressed="false">Unpointed (0)</button>
+            <button id="website-filter-error" type="button" class="seg-btn" aria-pressed="false">Error (0)</button>
           </div>
           <select id="website-filter-webhost" class="select-control mono" aria-label="Filter by webhost">
             <option value="">All Webhosts</option>

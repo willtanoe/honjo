@@ -2395,6 +2395,67 @@ textarea:disabled {
   border-color: var(--border-focus);
 }
 
+.vis-pill {
+  font-size: 10.5px;
+  font-weight: 500;
+  border: 1px solid var(--border-subtle);
+}
+
+.vis-public {
+  color: #047857;
+  background: rgba(16, 185, 129, 0.1);
+  border-color: rgba(16, 185, 129, 0.28);
+}
+
+[data-theme="dark"] .vis-public {
+  color: #34d399;
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(16, 185, 129, 0.3);
+}
+
+.vis-public-auth {
+  color: #0369a1;
+  background: rgba(14, 165, 233, 0.1);
+  border-color: rgba(14, 165, 233, 0.28);
+}
+
+[data-theme="dark"] .vis-public-auth {
+  color: #38bdf8;
+  background: rgba(14, 165, 233, 0.14);
+  border-color: rgba(14, 165, 233, 0.3);
+}
+
+.vis-internal {
+  color: #b45309;
+  background: rgba(245, 158, 11, 0.1);
+  border-color: rgba(245, 158, 11, 0.3);
+}
+
+[data-theme="dark"] .vis-internal {
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.3);
+}
+
+.vis-unpointed {
+  color: var(--text-muted);
+  background: transparent;
+  border-color: var(--border-subtle);
+  opacity: 0.78;
+}
+
+.vis-error {
+  color: #b91c1c;
+  background: rgba(239, 68, 68, 0.1);
+  border-color: rgba(239, 68, 68, 0.3);
+}
+
+[data-theme="dark"] .vis-error {
+  color: #f87171;
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(239, 68, 68, 0.32);
+}
+
 .drawer-sub {
   margin-top: 4px;
   font-size: 11px;
