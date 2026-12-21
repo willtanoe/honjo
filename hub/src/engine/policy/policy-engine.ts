@@ -50,12 +50,17 @@ const UUID_REGEX =
 const PKG_NAME_REGEX = /^[a-z0-9][a-z0-9+._-]{0,127}$/i;
 const LINUX_USER_REGEX = /^[a-z_][a-z0-9_-]{0,31}$/;
 
+export interface VaultJobScope {
+  readonly nodeId: string;
+  readonly domain: string | null;
+}
+
 export interface PolicyEvaluationContext {
   readonly domainDocroots: ReadonlyMap<string, string>;
   readonly nodeId?: string;
   readonly siteCount?: number;
   readonly validatedDryRunPackages?: ReadonlySet<string>;
-  readonly vaultJobNodes?: ReadonlyMap<string, string>;
+  readonly vaultJobNodes?: ReadonlyMap<string, VaultJobScope>;
 }
 
 export interface PolicyBlastRadius {
@@ -308,11 +313,20 @@ export function evaluateProposedPlan(
         }
       }
       if (ctx.nodeId) {
-        const ownerNode = ctx.vaultJobNodes?.get(vaultJobId);
-        if (!ownerNode || ownerNode !== ctx.nodeId) {
+        const vaultMeta = ctx.vaultJobNodes?.get(vaultJobId);
+        if (!vaultMeta || vaultMeta.nodeId !== ctx.nodeId) {
           return {
             allowed: false,
             reason: `vault_job_id '${vaultJobId}' does not belong to target node '${ctx.nodeId}'`,
+          };
+        }
+        const vaultDomain = vaultMeta.domain ? vaultMeta.domain.toLowerCase() : null;
+        const planDomain =
+          plan.domain && plan.domain.length > 0 ? plan.domain.toLowerCase() : null;
+        if (vaultDomain !== planDomain) {
+          return {
+            allowed: false,
+            reason: `vault_job_id '${vaultJobId}' domain '${vaultMeta.domain ?? "(host)"}' does not match target domain '${plan.domain ?? "(host)"}'`,
           };
         }
       }

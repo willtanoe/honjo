@@ -7,7 +7,7 @@ import type {
 } from "../db/repository.ts";
 import { runDeterministicPreFilter } from "./deterministic/noise-filter.ts";
 import type { LlmProviderClient } from "./llm/client.ts";
-import { evaluateProposedPlan } from "./policy/policy-engine.ts";
+import { evaluateProposedPlan, type VaultJobScope } from "./policy/policy-engine.ts";
 import { computePreconditionDigestForPlan } from "./precondition.ts";
 
 export interface TriagePipelineOutcome {
@@ -82,14 +82,17 @@ export async function runTelemetryTriagePipeline(
     preFilter.filteredTelemetry.os_packages.map((p) => p.name),
   );
 
-  const vaultJobNodes = new Map<string, string>();
+  const vaultJobNodes = new Map<string, VaultJobScope>();
   if (
     triage.proposed_plan.action_type === "restore_vault" &&
     triage.proposed_plan.action_params.vault_job_id
   ) {
     const vaultJob = await repository.getAccJob(triage.proposed_plan.action_params.vault_job_id);
     if (vaultJob) {
-      vaultJobNodes.set(vaultJob.id, vaultJob.nodeId);
+      vaultJobNodes.set(vaultJob.id, {
+        nodeId: vaultJob.nodeId,
+        domain: vaultJob.domain,
+      });
     }
   }
   const policy = evaluateProposedPlan(triage.proposed_plan, {

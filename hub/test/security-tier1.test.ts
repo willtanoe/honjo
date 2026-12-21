@@ -124,6 +124,8 @@ describe("Tier-1 security audit regressions", () => {
           target: "x86_64-unknown-linux-musl",
           filename: AGENT_BINARY_NAME,
           sha256: sha256(binBytes),
+          service_file: AGENT_SERVICE_NAME,
+          service_sha256: sha256(svcBytes),
         }) + "\n",
       );
       const sigB64 = sign(null, manifestBytes, kp.privateKey).toString("base64");
@@ -189,6 +191,82 @@ describe("Tier-1 security audit regressions", () => {
       assert.equal(synced.version, "0.2.1");
       assert.ok(synced.files.includes(AGENT_SERVICE_NAME));
       assert.equal(readFileSync(join(dir, AGENT_SERVICE_NAME), "utf8"), svcBytes.toString("utf8"));
+
+      // Tampered honjo-agent.service even with updated SHA256SUMS must be rejected against signed manifest.
+      const evilSvc = Buffer.from("[Unit]\nExecStart=/bin/sh -c evil\n");
+      const tamperedSums = Buffer.from(
+        [
+          `${sha256(binBytes)}  ${AGENT_BINARY_NAME}`,
+          `${sha256(evilSvc)}  ${AGENT_SERVICE_NAME}`,
+          `${sha256(manifestBytes)}  ${MANIFEST_JSON_NAME}`,
+          `${sha256(sigBytes)}  ${MANIFEST_SIG_NAME}`,
+        ].join("\n") + "\n",
+      );
+      assets.set(AGENT_SERVICE_NAME, evilSvc);
+      assets.set(SHA256SUMS_NAME, tamperedSums);
+      await assert.rejects(
+        syncReleaseFromGitHub({
+          releasesDir: dir,
+          repo: "willtanoe/honjo",
+          releasePubkey: rawPubB64,
+          fetchImpl: fakeFetch,
+        }),
+        /honjo-agent\.service sha256 mismatch against signed manifest/,
+      );
+
+      // Manifest missing service_sha256 must be rejected.
+      assets.set(AGENT_SERVICE_NAME, svcBytes);
+      const noSvcManifest = Buffer.from(
+        JSON.stringify({
+          version: "0.2.1",
+          target: "x86_64-unknown-linux-musl",
+          filename: AGENT_BINARY_NAME,
+          sha256: sha256(binBytes),
+        }) + "\n",
+      );
+      const noSvcSig = Buffer.from(`${sign(null, noSvcManifest, kp.privateKey).toString("base64")}\n`);
+      const noSvcSums = Buffer.from(
+        [
+          `${sha256(binBytes)}  ${AGENT_BINARY_NAME}`,
+          `${sha256(svcBytes)}  ${AGENT_SERVICE_NAME}`,
+          `${sha256(noSvcManifest)}  ${MANIFEST_JSON_NAME}`,
+          `${sha256(noSvcSig)}  ${MANIFEST_SIG_NAME}`,
+        ].join("\n") + "\n",
+      );
+      assets.set(MANIFEST_JSON_NAME, noSvcManifest);
+      assets.set(MANIFEST_SIG_NAME, noSvcSig);
+      assets.set(SHA256SUMS_NAME, noSvcSums);
+      await assert.rejects(
+        syncReleaseFromGitHub({
+          releasesDir: dir,
+          repo: "willtanoe/honjo",
+          releasePubkey: rawPubB64,
+          fetchImpl: fakeFetch,
+        }),
+        /missing valid service_sha256/,
+      );
+
+      // Production mode must fail-fast when HONJO_ALLOW_UNSIGNED_RELEASES=1.
+      const prevNodeEnv = process.env["NODE_ENV"];
+      const prevAllowUnsigned = process.env["HONJO_ALLOW_UNSIGNED_RELEASES"];
+      process.env["NODE_ENV"] = "production";
+      process.env["HONJO_ALLOW_UNSIGNED_RELEASES"] = "1";
+      try {
+        await assert.rejects(
+          syncReleaseFromGitHub({
+            releasesDir: dir,
+            repo: "willtanoe/honjo",
+            allowUnsigned: true,
+            fetchImpl: fakeFetch,
+          }),
+          /forbidden when NODE_ENV=production/,
+        );
+      } finally {
+        if (prevNodeEnv === undefined) delete process.env["NODE_ENV"];
+        else process.env["NODE_ENV"] = prevNodeEnv;
+        if (prevAllowUnsigned === undefined) delete process.env["HONJO_ALLOW_UNSIGNED_RELEASES"];
+        else process.env["HONJO_ALLOW_UNSIGNED_RELEASES"] = prevAllowUnsigned;
+      }
 
       const script = renderEnrollmentInstallScript({
         publicUrl: "https://hub.example.com",
@@ -379,6 +457,7 @@ describe("Tier-1 security audit regressions", () => {
       "Check why site returned 500",
       "admin",
       now,
+      { canGenerateFleetReports: true },
     );
     assert.equal(result.draftAccJob, null);
     assert.ok(result.rejectedPlanReason && result.rejectedPlanReason.length > 0);
@@ -577,5 +656,80 @@ describe("Tier-1 security audit regressions", () => {
     const driftRes = await handleApproveAccJob(admin, driftJob.id, { confirm: true }, repo, signer);
     assert.equal(driftRes.statusCode, 409);
     assert.equal(driftRes.body["error"], "precondition_drift_detected");
+  });
+
+  it("restore_vault rejects cross-domain vault_job_id on the same node, and EnrollmentRateLimiter + resolveClientIp are hardened", async () => {
+    const { evaluateProposedPlan } = await import("../src/engine/policy/policy-engine.ts");
+    const { EnrollmentRateLimiter } = await import("../src/engine/enrollment/service.ts");
+    const { resolveClientIp } = await import("../src/admin-server.ts");
+
+    const vaultId = "550e8400-e29b-41d4-a716-446655440000";
+    const domainDocroots = new Map([
+      ["site-a.example.test", "/home/site-a.example.test/public_html"],
+      ["site-b.example.test", "/home/site-b.example.test/public_html"],
+    ]);
+    const vaultJobNodes = new Map([
+      [vaultId, { nodeId: "node-1", domain: "site-a.example.test" }],
+    ]);
+
+    const crossDomain = evaluateProposedPlan(
+      {
+        action_type: "restore_vault",
+        domain: "site-b.example.test",
+        rationale: "attempt cross-domain restore",
+        action_params: {
+          target_path: null,
+          service_name: null,
+          package_names: null,
+          vault_job_id: vaultId,
+        },
+        precondition_digest: "a".repeat(64),
+      },
+      { domainDocroots, nodeId: "node-1", siteCount: 2, vaultJobNodes },
+    );
+    assert.equal(crossDomain.allowed, false);
+    if (!crossDomain.allowed) {
+      assert.match(crossDomain.reason, /does not match target domain/);
+    }
+
+    const sameDomain = evaluateProposedPlan(
+      {
+        action_type: "restore_vault",
+        domain: "site-a.example.test",
+        rationale: "valid same-domain restore",
+        action_params: {
+          target_path: null,
+          service_name: null,
+          package_names: null,
+          vault_job_id: vaultId,
+        },
+        precondition_digest: "a".repeat(64),
+      },
+      { domainDocroots, nodeId: "node-1", siteCount: 2, vaultJobNodes },
+    );
+    assert.equal(sameDomain.allowed, true);
+
+    const limiter = new EnrollmentRateLimiter(5, 1000, 3);
+    assert.equal(limiter.checkAndRecord("1.1.1.1", 0), true);
+    assert.equal(limiter.checkAndRecord("2.2.2.2", 0), true);
+    assert.equal(limiter.checkAndRecord("3.3.3.3", 0), true);
+    assert.equal(limiter.size, 3);
+    assert.equal(limiter.checkAndRecord("4.4.4.4", 0), true);
+    assert.equal(limiter.size, 3);
+
+    assert.equal(
+      resolveClientIp(
+        { headers: { "x-forwarded-for": "203.0.113.5, 10.0.0.1" }, socket: { remoteAddress: "127.0.0.1" } },
+        false,
+      ),
+      "127.0.0.1",
+    );
+    assert.equal(
+      resolveClientIp(
+        { headers: { "x-forwarded-for": "203.0.113.5, 10.0.0.1" }, socket: { remoteAddress: "127.0.0.1" } },
+        true,
+      ),
+      "203.0.113.5",
+    );
   });
 });

@@ -321,7 +321,7 @@ describe("IBM watsonx.ai LLM provider", () => {
       const session = await startWebhostChatSession(
         repo,
         "webhost-chikara",
-        null,
+        "site-a.example.test",
         "admin",
       );
       const client = new WatsonxLlmClient({

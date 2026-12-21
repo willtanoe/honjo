@@ -10,7 +10,7 @@ import {
   type AccJobRecord,
   type HubRepository,
 } from "../../db/repository.ts";
-import { evaluateProposedPlan } from "../../engine/policy/policy-engine.ts";
+import { evaluateProposedPlan, type VaultJobScope } from "../../engine/policy/policy-engine.ts";
 import { computePreconditionDigestForPlan } from "../../engine/precondition.ts";
 import type { Ed25519BundleSigner } from "../../engine/signer/ed25519.ts";
 import type { VerifiedAdminIdentity } from "../../security/admin-auth.ts";
@@ -180,11 +180,14 @@ export async function handleApproveAccJob(
       )
       .map((p) => p.name),
   );
-  const vaultJobNodes = new Map<string, string>();
+  const vaultJobNodes = new Map<string, VaultJobScope>();
   if (job.actionType === "restore_vault" && job.actionParams.vault_job_id) {
     const vaultJob = await repository.getAccJob(job.actionParams.vault_job_id);
     if (vaultJob) {
-      vaultJobNodes.set(vaultJob.id, vaultJob.nodeId);
+      vaultJobNodes.set(vaultJob.id, {
+        nodeId: vaultJob.nodeId,
+        domain: vaultJob.domain,
+      });
     }
   }
   const recheck = evaluateProposedPlan(
