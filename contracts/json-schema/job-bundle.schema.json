@@ -169,7 +169,10 @@
             "tail_error_log",
             "inspect_site_config",
             "tail_site_logs",
-            "check_node_services"
+            "check_node_services",
+            "list_site_files",
+            "read_site_file",
+            "search_site_files"
           ]
         },
         "args": {
@@ -224,6 +227,30 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 100
+            },
+            "subpath": {
+              "type": "string",
+              "maxLength": 1024
+            },
+            "relative_path": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "max_depth": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 3
+            },
+            "max_lines": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            },
+            "query": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
             }
           }
         },
@@ -273,7 +300,10 @@
             "tail_error_log",
             "inspect_site_config",
             "tail_site_logs",
-            "check_node_services"
+            "check_node_services",
+            "list_site_files",
+            "read_site_file",
+            "search_site_files"
           ]
         },
         "output": {

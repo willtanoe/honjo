@@ -229,7 +229,10 @@ export type ReadOnlyToolName =
   | "tail_error_log"
   | "inspect_site_config"
   | "tail_site_logs"
-  | "check_node_services";
+  | "check_node_services"
+  | "list_site_files"
+  | "read_site_file"
+  | "search_site_files";
 
 export interface DiagnosticToolArgs {
   readonly url?: string;
@@ -242,6 +245,11 @@ export interface DiagnosticToolArgs {
   readonly user?: string;
   readonly vhost?: string;
   readonly lines?: number;
+  readonly subpath?: string;
+  readonly relative_path?: string;
+  readonly max_depth?: number;
+  readonly max_lines?: number;
+  readonly query?: string;
 }
 
 export interface DiagnosticTask {

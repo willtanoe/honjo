@@ -33,6 +33,9 @@ pub async fn execute_diagnostic_task(fs_root: &Path, task: &DiagnosticTask) -> D
         ReadOnlyTool::InspectSiteConfig => run_inspect_site_config(fs_root, task),
         ReadOnlyTool::TailSiteLogs => run_tail_site_logs(fs_root, task),
         ReadOnlyTool::CheckNodeServices => run_check_node_services(fs_root),
+        ReadOnlyTool::ListSiteFiles => run_list_site_files(fs_root, task),
+        ReadOnlyTool::ReadSiteFile => run_read_site_file(fs_root, task),
+        ReadOnlyTool::SearchSiteFiles => run_search_site_files(fs_root, task),
     };
 
     let completed_at = format_utc_rfc3339(SystemTime::now());
@@ -543,20 +546,301 @@ fn read_bounded_text_under_root(
 
 fn redact_sensitive_line(line: &str) -> String {
     let lower = line.to_ascii_lowercase();
-    for marker in [
-        "api_key=",
-        "apikey=",
-        "access_token=",
-        "password=",
-        "secret=",
-        "authorization: bearer",
+    for key in [
+        "db_password",
+        "auth_key",
+        "secure_auth_key",
+        "logged_in_key",
+        "nonce_key",
+        "auth_salt",
+        "secure_auth_salt",
+        "logged_in_salt",
+        "nonce_salt",
+        "salt",
+        "api_key",
+        "apikey",
+        "access_token",
+        "secret",
+        "token",
+        "password",
     ] {
-        if let Some(pos) = lower.find(marker) {
-            let prefix = &line[..pos + marker.len()];
-            return format!("{prefix} [REDACTED]");
+        // Redact PHP define('DB_PASSWORD', '...'); patterns.
+        if lower.contains("define(") && lower.contains(key) {
+            if let Some(comma_idx) = line.find(',') {
+                let prefix = &line[..comma_idx + 1];
+                return format!("{prefix} '[REDACTED]' );");
+            }
+        }
+        let eq_marker = format!("{key}=");
+        if let Some(pos) = lower.find(&eq_marker) {
+            let prefix = &line[..pos + eq_marker.len()];
+            return format!("{prefix}[REDACTED]");
         }
     }
+    if let Some(pos) = lower.find("authorization: bearer") {
+        let prefix = &line[..pos + "authorization: bearer".len()];
+        return format!("{prefix} [REDACTED]");
+    }
     line.to_string()
+}
+
+fn is_safe_relative_subpath(rel: &str) -> bool {
+    if rel.is_empty() {
+        return true;
+    }
+    if rel.len() > 1024 || rel.starts_with('/') || rel.contains('\0') || rel.contains('\\') {
+        return false;
+    }
+    rel.split('/').all(|seg| seg != ".." && seg != ".")
+}
+
+fn resolve_site_jail_root(fs_root: &Path, docroot: &str) -> Result<PathBuf, String> {
+    let canon_fs = fs::canonicalize(fs_root).unwrap_or_else(|_| fs_root.to_path_buf());
+    let doc_rel = docroot.trim_start_matches('/');
+    if doc_rel.is_empty() || doc_rel.contains("..") {
+        return Err(String::from("invalid site docroot"));
+    }
+    let canon_doc = fs::canonicalize(fs_root.join(doc_rel))
+        .map_err(|e| format!("site docroot unavailable: {e}"))?;
+    if !canon_doc.starts_with(&canon_fs) {
+        return Err(String::from("site docroot escapes filesystem root"));
+    }
+    // For /home/<user>/public_html, keep jail strictly within /home/<user> (never /home itself).
+    let parts: Vec<&str> = doc_rel.split('/').filter(|p| !p.is_empty()).collect();
+    if parts.len() >= 3 && parts[0] == "home" {
+        let home_dir = fs_root.join("home").join(parts[1]);
+        if let Ok(canon_home) = fs::canonicalize(home_dir) {
+            if canon_home.starts_with(&canon_fs) && canon_doc.starts_with(&canon_home) {
+                return Ok(canon_home);
+            }
+        }
+    }
+    Ok(canon_doc)
+}
+
+fn resolve_jailed_target(jail_root: &Path, rel: &str) -> Result<PathBuf, String> {
+    if !is_safe_relative_subpath(rel) {
+        return Err(String::from("path traversal or absolute path denied"));
+    }
+    let candidate = if rel.is_empty() {
+        jail_root.to_path_buf()
+    } else {
+        jail_root.join(rel)
+    };
+    let canon = fs::canonicalize(&candidate).map_err(|e| format!("path not found: {e}"))?;
+    if !canon.starts_with(jail_root) {
+        return Err(String::from("path escapes website home jail"));
+    }
+    Ok(canon)
+}
+
+fn run_list_site_files(
+    fs_root: &Path,
+    task: &DiagnosticTask,
+) -> Result<(String, bool), (DiagnosticStatus, String)> {
+    let jail = resolve_site_jail_root(fs_root, &task.scoped_docroot)
+        .map_err(|e| (DiagnosticStatus::DeniedPolicy, e))?;
+    let subpath = task.args.subpath.as_deref().unwrap_or("");
+    let start_dir =
+        resolve_jailed_target(&jail, subpath).map_err(|e| (DiagnosticStatus::DeniedPolicy, e))?;
+    let max_depth = task.args.max_depth.unwrap_or(2).clamp(1, 3);
+    let max_entries: usize = 200;
+
+    let mut out = Vec::new();
+    let mut stack: Vec<(PathBuf, usize)> = vec![(start_dir, 0)];
+    let mut truncated = false;
+
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut sorted: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        sorted.sort();
+        for path in sorted {
+            if out.len() >= max_entries {
+                truncated = true;
+                break;
+            }
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            let rel = path
+                .strip_prefix(&jail)
+                .map(|p| p.display().to_string())
+                .unwrap_or_default();
+            let kind = if meta.is_dir() { "dir" } else { "file" };
+            out.push(format!("{kind}\t{}\t{}", meta.len(), rel));
+            if meta.is_dir() && depth + 1 < max_depth {
+                stack.push((path, depth + 1));
+            }
+        }
+        if truncated {
+            break;
+        }
+    }
+
+    Ok((out.join("\n"), truncated))
+}
+
+fn run_read_site_file(
+    fs_root: &Path,
+    task: &DiagnosticTask,
+) -> Result<(String, bool), (DiagnosticStatus, String)> {
+    let rel = task.args.relative_path.as_deref().unwrap_or("").trim();
+    if rel.is_empty() {
+        return Err((
+            DiagnosticStatus::Error,
+            String::from("missing relative_path argument"),
+        ));
+    }
+    let jail = resolve_site_jail_root(fs_root, &task.scoped_docroot)
+        .map_err(|e| (DiagnosticStatus::DeniedPolicy, e))?;
+    let target =
+        resolve_jailed_target(&jail, rel).map_err(|e| (DiagnosticStatus::DeniedPolicy, e))?;
+
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = opts
+        .open(&target)
+        .map_err(|e| (DiagnosticStatus::DeniedPolicy, format!("open failed: {e}")))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| (DiagnosticStatus::Error, format!("stat failed: {e}")))?;
+    if !meta.is_file() {
+        return Err((
+            DiagnosticStatus::DeniedPolicy,
+            String::from("target is not a regular file"),
+        ));
+    }
+    use std::io::Read;
+    let max_bytes: u64 = 256 * 1024;
+    let mut raw = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut raw)
+        .map_err(|e| (DiagnosticStatus::Error, format!("read failed: {e}")))?;
+    let byte_truncated = raw.len() as u64 > max_bytes;
+    if byte_truncated {
+        raw.truncate(max_bytes as usize);
+    }
+    if raw.contains(&0) {
+        return Err((
+            DiagnosticStatus::DeniedPolicy,
+            String::from("binary file rejected"),
+        ));
+    }
+    let text = String::from_utf8(raw).map_err(|_| {
+        (
+            DiagnosticStatus::DeniedPolicy,
+            String::from("non-UTF-8 file rejected"),
+        )
+    })?;
+
+    let start_line = task.args.start_line.unwrap_or(1).max(1);
+    let max_lines = task.args.max_lines.unwrap_or(120).clamp(1, 200);
+    let mut out = Vec::new();
+    let mut line_truncated = false;
+    for (idx, line) in text.lines().enumerate() {
+        let ln = idx + 1;
+        if ln < start_line {
+            continue;
+        }
+        if out.len() >= max_lines {
+            line_truncated = true;
+            break;
+        }
+        out.push(format!("{ln}: {}", redact_sensitive_line(line)));
+    }
+    Ok((out.join("\n"), byte_truncated || line_truncated))
+}
+
+fn run_search_site_files(
+    fs_root: &Path,
+    task: &DiagnosticTask,
+) -> Result<(String, bool), (DiagnosticStatus, String)> {
+    let query = task.args.query.as_deref().unwrap_or("");
+    if query.trim().is_empty() {
+        return Err((
+            DiagnosticStatus::Error,
+            String::from("missing query argument"),
+        ));
+    }
+    let needle = query.to_ascii_lowercase();
+    let jail = resolve_site_jail_root(fs_root, &task.scoped_docroot)
+        .map_err(|e| (DiagnosticStatus::DeniedPolicy, e))?;
+    let subpath = task.args.subpath.as_deref().unwrap_or("");
+    let start_dir =
+        resolve_jailed_target(&jail, subpath).map_err(|e| (DiagnosticStatus::DeniedPolicy, e))?;
+
+    let max_matches: usize = 50;
+    let max_file_bytes: u64 = 128 * 1024;
+    let mut matches = Vec::new();
+    let mut stack = vec![start_dir];
+    let mut visited: usize = 0;
+
+    while let Some(dir) = stack.pop() {
+        if matches.len() >= max_matches || visited >= 1_000 {
+            break;
+        }
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if matches.len() >= max_matches || visited >= 1_000 {
+                break;
+            }
+            visited += 1;
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if !meta.is_file() || meta.len() > max_file_bytes {
+                continue;
+            }
+            let Ok(raw) = fs::read(&path) else {
+                continue;
+            };
+            if raw.contains(&0) {
+                continue;
+            }
+            let Ok(text) = String::from_utf8(raw) else {
+                continue;
+            };
+            let rel = path
+                .strip_prefix(&jail)
+                .map(|p| p.display().to_string())
+                .unwrap_or_default();
+            for (idx, line) in text.lines().enumerate() {
+                if line.to_ascii_lowercase().contains(&needle) {
+                    matches.push(format!(
+                        "{rel}:{}: {}",
+                        idx + 1,
+                        redact_sensitive_line(line)
+                    ));
+                    if matches.len() >= max_matches {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    let truncated = matches.len() >= max_matches;
+    Ok((matches.join("\n"), truncated))
 }
 
 fn run_inspect_site_config(
@@ -964,6 +1248,131 @@ mod tests {
         let svc_res = execute_diagnostic_task(&root, &svc_task).await;
         assert_eq!(svc_res.status, DiagnosticStatus::Ok);
         assert!(svc_res.output.contains("services:"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn jailed_site_file_tools_block_escape_binary_and_redact_wp_config() {
+        let root = make_temp_root("site_jail");
+        let docroot = root.join("home/site-a.example.test/public_html");
+        let other = root.join("home/other.example.test/public_html");
+        fs::create_dir_all(&docroot).expect("docroot");
+        fs::create_dir_all(&other).expect("other");
+        fs::write(
+            docroot.join("wp-config.php"),
+            "<?php\ndefine( 'DB_PASSWORD', 'ultra-secret-db-pass' );\ndefine( 'DB_NAME', 'wp_site_a' );\n",
+        )
+        .expect("wp-config");
+        fs::write(docroot.join("logo.bin"), b"\x89PNG\x00\x01\x02").expect("bin");
+        fs::write(other.join("secret.txt"), "OTHER_TENANT_SECRET").expect("other file");
+
+        #[cfg(unix)]
+        {
+            let _ = std::os::unix::fs::symlink(
+                other.join("secret.txt"),
+                docroot.join("escape_link.txt"),
+            );
+        }
+
+        let make_task = |tool: ReadOnlyTool, args: DiagnosticToolArgs| DiagnosticTask {
+            domain: String::from("site-a.example.test"),
+            scoped_docroot: String::from("/home/site-a.example.test/public_html"),
+            vhost_config_path: String::from(
+                "/usr/local/lsws/conf/vhosts/site-a.example.test/vhconf.conf",
+            ),
+            ..base_task(tool, args)
+        };
+
+        // 1) list_site_files works inside site home
+        let list_res = execute_diagnostic_task(
+            &root,
+            &make_task(ReadOnlyTool::ListSiteFiles, DiagnosticToolArgs::default()),
+        )
+        .await;
+        assert_eq!(list_res.status, DiagnosticStatus::Ok);
+        assert!(list_res.output.contains("wp-config.php"));
+        assert!(!list_res.output.contains("escape_link.txt"));
+
+        // 2) read_site_file redacts DB_PASSWORD
+        let read_res = execute_diagnostic_task(
+            &root,
+            &make_task(
+                ReadOnlyTool::ReadSiteFile,
+                DiagnosticToolArgs {
+                    relative_path: Some(String::from("public_html/wp-config.php")),
+                    ..Default::default()
+                },
+            ),
+        )
+        .await;
+        assert_eq!(read_res.status, DiagnosticStatus::Ok);
+        assert!(read_res.output.contains("DB_NAME"));
+        assert!(!read_res.output.contains("ultra-secret-db-pass"));
+        assert!(read_res.output.contains("[REDACTED]"));
+
+        // 3) rejects ../ traversal
+        let trav_res = execute_diagnostic_task(
+            &root,
+            &make_task(
+                ReadOnlyTool::ReadSiteFile,
+                DiagnosticToolArgs {
+                    relative_path: Some(String::from(
+                        "../other.example.test/public_html/secret.txt",
+                    )),
+                    ..Default::default()
+                },
+            ),
+        )
+        .await;
+        assert_eq!(trav_res.status, DiagnosticStatus::DeniedPolicy);
+
+        // 4) rejects symlink escape
+        #[cfg(unix)]
+        {
+            let link_res = execute_diagnostic_task(
+                &root,
+                &make_task(
+                    ReadOnlyTool::ReadSiteFile,
+                    DiagnosticToolArgs {
+                        relative_path: Some(String::from("public_html/escape_link.txt")),
+                        ..Default::default()
+                    },
+                ),
+            )
+            .await;
+            assert_eq!(link_res.status, DiagnosticStatus::DeniedPolicy);
+        }
+
+        // 5) rejects binary files
+        let bin_res = execute_diagnostic_task(
+            &root,
+            &make_task(
+                ReadOnlyTool::ReadSiteFile,
+                DiagnosticToolArgs {
+                    relative_path: Some(String::from("public_html/logo.bin")),
+                    ..Default::default()
+                },
+            ),
+        )
+        .await;
+        assert_eq!(bin_res.status, DiagnosticStatus::DeniedPolicy);
+
+        // 6) search_site_files finds text and redacts secrets
+        let search_res = execute_diagnostic_task(
+            &root,
+            &make_task(
+                ReadOnlyTool::SearchSiteFiles,
+                DiagnosticToolArgs {
+                    query: Some(String::from("DB_PASSWORD")),
+                    ..Default::default()
+                },
+            ),
+        )
+        .await;
+        assert_eq!(search_res.status, DiagnosticStatus::Ok);
+        assert!(search_res.output.contains("wp-config.php"));
+        assert!(!search_res.output.contains("ultra-secret-db-pass"));
 
         let _ = fs::remove_dir_all(&root);
     }

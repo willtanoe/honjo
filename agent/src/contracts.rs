@@ -209,6 +209,9 @@ pub enum ReadOnlyTool {
     InspectSiteConfig,
     TailSiteLogs,
     CheckNodeServices,
+    ListSiteFiles,
+    ReadSiteFile,
+    SearchSiteFiles,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -233,6 +236,16 @@ pub struct DiagnosticToolArgs {
     pub vhost: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lines: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subpath: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relative_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_depth: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_lines: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

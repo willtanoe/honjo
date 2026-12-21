@@ -31,6 +31,9 @@ export const ALLOWED_READ_ONLY_TOOLS: readonly ReadOnlyToolName[] = [
   "inspect_site_config",
   "tail_site_logs",
   "check_node_services",
+  "list_site_files",
+  "read_site_file",
+  "search_site_files",
 ];
 
 export const FORBIDDEN_PATH_PREFIXES = [
@@ -445,7 +448,76 @@ export function validateScopedDiagnosticCall(
         normalizedArgs: {},
       };
     }
+
+    case "list_site_files": {
+      const subpath = typeof args.subpath === "string" ? args.subpath.trim() : "";
+      if (!isSafeRelativeSubpath(subpath)) {
+        return { ok: false, reason: "list_site_files subpath must be a safe relative path" };
+      }
+      const maxDepth = args.max_depth ?? 2;
+      if (!Number.isInteger(maxDepth) || maxDepth < 1 || maxDepth > 3) {
+        return { ok: false, reason: "list_site_files max_depth must be 1..=3" };
+      }
+      return {
+        ok: true,
+        normalizedArgs: { vhost: scope.domain, subpath, max_depth: maxDepth },
+      };
+    }
+
+    case "read_site_file": {
+      const rel = typeof args.relative_path === "string" ? args.relative_path.trim() : "";
+      if (rel.length === 0 || !isSafeRelativeSubpath(rel)) {
+        return { ok: false, reason: "read_site_file requires a safe relative_path" };
+      }
+      const startLine = args.start_line ?? 1;
+      const maxLines = args.max_lines ?? 120;
+      if (!Number.isInteger(startLine) || startLine < 1 || startLine > 100_000) {
+        return { ok: false, reason: "read_site_file start_line must be >= 1" };
+      }
+      if (!Number.isInteger(maxLines) || maxLines < 1 || maxLines > 200) {
+        return { ok: false, reason: "read_site_file max_lines must be 1..=200" };
+      }
+      return {
+        ok: true,
+        normalizedArgs: {
+          vhost: scope.domain,
+          relative_path: rel,
+          start_line: startLine,
+          max_lines: maxLines,
+        },
+      };
+    }
+
+    case "search_site_files": {
+      const query = typeof args.query === "string" ? args.query : "";
+      if (query.trim().length === 0 || query.length > 200) {
+        return { ok: false, reason: "search_site_files query must be 1..=200 chars" };
+      }
+      const subpath = typeof args.subpath === "string" ? args.subpath.trim() : "";
+      if (!isSafeRelativeSubpath(subpath)) {
+        return { ok: false, reason: "search_site_files subpath must be a safe relative path" };
+      }
+      return {
+        ok: true,
+        normalizedArgs: { vhost: scope.domain, query, subpath },
+      };
+    }
   }
+}
+
+function isSafeRelativeSubpath(value: string): boolean {
+  if (value.length === 0) {
+    return true;
+  }
+  if (
+    value.length > 1024 ||
+    value.startsWith("/") ||
+    value.includes("\0") ||
+    value.includes("\\")
+  ) {
+    return false;
+  }
+  return value.split("/").every((seg) => seg !== ".." && seg !== ".");
 }
 
 function isValidHostnameToken(value: string): boolean {

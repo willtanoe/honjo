@@ -109,6 +109,9 @@ const SCOPED_CHAT_RESPONSE_SCHEMA = {
               "inspect_site_config",
               "tail_site_logs",
               "check_node_services",
+              "list_site_files",
+              "read_site_file",
+              "search_site_files",
             ],
           },
           args: {
@@ -151,6 +154,9 @@ export const ALLOWED_READ_ONLY_TOOLS = new Set<string>([
   "inspect_site_config",
   "tail_site_logs",
   "check_node_services",
+  "list_site_files",
+  "read_site_file",
+  "search_site_files",
   "http_probe",
   "read_file_snippet",
   "list_recent_modified",
@@ -160,6 +166,9 @@ export const ALLOWED_READ_ONLY_TOOLS = new Set<string>([
 
 export const DIAGNOSTIC_TOOL_CATALOG_TEXT = [
   "Available read-only diagnostic tools (EXACT names only; never invent other tool names):",
+  '- list_site_files: args={"vhost":"<domain>","subpath":"","max_depth":2} — list files/dirs inside the website home/docroot (max depth 3, max 200 entries).',
+  '- read_site_file: args={"vhost":"<domain>","relative_path":"wp-config.php","start_line":1,"max_lines":120} — read UTF-8 text file inside the website home/docroot (secrets redacted).',
+  '- search_site_files: args={"vhost":"<domain>","query":"<text>","subpath":""} — search text inside website files (max 50 matches, secrets redacted).',
   '- inspect_site_config: args={"vhost":"<domain>"} — PRIMARY tool for site PHP version, vhconf.conf, docroot, phpIniOverride, SSL, and .htaccess preview.',
   '- tail_site_logs: args={"vhost":"<domain>","lines":50} — PRIMARY tool for HTTP 500/503 errors, PHP fatals, and OpenLiteSpeed error/stderr logs.',
   '- check_node_services: args={} — PRIMARY host-wide tool for systemd unit states (lsws, mariadb, crond, pdns, etc.) and active lsphp worker count.',
