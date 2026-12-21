@@ -301,6 +301,30 @@ export interface HealthAlertRecord {
   readonly resolvedAt: Date | null;
 }
 
+export class AccJobStateConflictError extends Error {
+  public readonly jobId: string;
+  public readonly currentStatus: string;
+
+  public constructor(jobId: string, currentStatus: string, message?: string) {
+    super(message ?? `Job ${jobId} is not awaiting ACC approval (status=${currentStatus})`);
+    this.name = "AccJobStateConflictError";
+    this.jobId = jobId;
+    this.currentStatus = currentStatus;
+  }
+}
+
+export class AccJobExpiredError extends Error {
+  public readonly jobId: string;
+  public readonly expiresAt: Date;
+
+  public constructor(jobId: string, expiresAt: Date) {
+    super(`Job ${jobId} expired at ${expiresAt.toISOString()}`);
+    this.name = "AccJobExpiredError";
+    this.jobId = jobId;
+    this.expiresAt = expiresAt;
+  }
+}
+
 export interface AgentRepository {
   recordHeartbeat(
     identity: VerifiedAgentIdentity,
@@ -1806,17 +1830,15 @@ export class PrismaAgentRepository implements HubRepository {
       readonly signature: string;
     },
   ): Promise<AccJobRecord> {
+    const now = signed.issuedAt;
     const row = await this.prisma.$transaction(async (tx) => {
-      const existingRaw = await tx.job.findUnique({ where: { id: jobId } });
-      if (!existingRaw) {
-        throw new Error(`Job not found: ${jobId}`);
-      }
-      const existing = mapJobRow(existingRaw);
-      if (existing.status !== "pending_acc" || existing.accDecision !== "pending") {
-        throw new Error(`Job ${jobId} is not awaiting ACC approval`);
-      }
-      const updated = await tx.job.update({
-        where: { id: jobId },
+      const claim = await tx.job.updateMany({
+        where: {
+          id: jobId,
+          status: "pending_acc",
+          accDecision: "pending",
+          expiresAt: { gt: now },
+        },
         data: {
           status: "approved",
           accDecision: "approved",
@@ -1830,15 +1852,31 @@ export class PrismaAgentRepository implements HubRepository {
           updatedAt: signed.issuedAt,
         },
       });
+      if (claim.count !== 1) {
+        const existingRaw = await tx.job.findUnique({ where: { id: jobId } });
+        if (!existingRaw) {
+          throw new Error(`Job not found: ${jobId}`);
+        }
+        const existing = mapJobRow(existingRaw);
+        if (existing.status === "pending_acc" && existing.expiresAt.getTime() <= now.getTime()) {
+          throw new AccJobExpiredError(jobId, existing.expiresAt);
+        }
+        throw new AccJobStateConflictError(jobId, existing.status);
+      }
+      const updated = await tx.job.findUnique({ where: { id: jobId } });
+      if (!updated) {
+        throw new Error(`Job disappeared after update: ${jobId}`);
+      }
+      const mapped = mapJobRow(updated);
       await tx.auditLog.create({
         data: {
           actorType: "admin",
           actorId: signed.approvedBy,
           action: "acc.approved",
-          nodeId: existing.nodeId,
+          nodeId: mapped.nodeId,
           jobId,
           metadataJson: {
-            action_type: existing.actionType,
+            action_type: mapped.actionType,
             precondition_digest: signed.preconditionDigest,
             expires_at: signed.expiresAt.toISOString(),
           },
@@ -1860,16 +1898,12 @@ export class PrismaAgentRepository implements HubRepository {
   ): Promise<AccJobRecord> {
     const now = decision.now ?? new Date();
     const row = await this.prisma.$transaction(async (tx) => {
-      const existingRaw = await tx.job.findUnique({ where: { id: jobId } });
-      if (!existingRaw) {
-        throw new Error(`Job not found: ${jobId}`);
-      }
-      const existing = mapJobRow(existingRaw);
-      if (existing.status !== "pending_acc" || existing.accDecision !== "pending") {
-        throw new Error(`Job ${jobId} is not awaiting ACC approval`);
-      }
-      const updated = await tx.job.update({
-        where: { id: jobId },
+      const claim = await tx.job.updateMany({
+        where: {
+          id: jobId,
+          status: "pending_acc",
+          accDecision: "pending",
+        },
         data: {
           status: "rejected",
           accDecision: "rejected",
@@ -1878,12 +1912,25 @@ export class PrismaAgentRepository implements HubRepository {
           updatedAt: now,
         },
       });
+      if (claim.count !== 1) {
+        const existingRaw = await tx.job.findUnique({ where: { id: jobId } });
+        if (!existingRaw) {
+          throw new Error(`Job not found: ${jobId}`);
+        }
+        const existing = mapJobRow(existingRaw);
+        throw new AccJobStateConflictError(jobId, existing.status);
+      }
+      const updated = await tx.job.findUnique({ where: { id: jobId } });
+      if (!updated) {
+        throw new Error(`Job disappeared after update: ${jobId}`);
+      }
+      const mapped = mapJobRow(updated);
       await tx.auditLog.create({
         data: {
           actorType: "admin",
           actorId: decision.rejectedBy,
           action: "acc.rejected",
-          nodeId: existing.nodeId,
+          nodeId: mapped.nodeId,
           jobId,
           metadataJson: { reason: decision.reason },
           createdAt: now,
@@ -3343,7 +3390,10 @@ export class InMemoryAgentRepository implements HubRepository {
       throw new Error("Job not found");
     }
     if (existing.status !== "pending_acc" || existing.accDecision !== "pending") {
-      throw new Error(`Job ${jobId} is not awaiting ACC approval`);
+      throw new AccJobStateConflictError(jobId, existing.status);
+    }
+    if (existing.expiresAt.getTime() <= signed.issuedAt.getTime()) {
+      throw new AccJobExpiredError(jobId, existing.expiresAt);
     }
 
     const updated: AccJobRecord = {
@@ -3391,7 +3441,7 @@ export class InMemoryAgentRepository implements HubRepository {
       throw new Error("Job not found");
     }
     if (existing.status !== "pending_acc" || existing.accDecision !== "pending") {
-      throw new Error(`Job ${jobId} is not awaiting ACC decision`);
+      throw new AccJobStateConflictError(jobId, existing.status);
     }
 
     const now = decision.now ?? new Date();

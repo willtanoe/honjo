@@ -34,7 +34,13 @@ function matchesWhere(row: Row, where: Record<string, unknown> | undefined): boo
     }
     const actual = row[key];
     if (expected && typeof expected === "object" && !(expected instanceof Date)) {
-      const filter = expected as { gte?: Date; lte?: Date; equals?: unknown };
+      const filter = expected as { gt?: Date; gte?: Date; lte?: Date; equals?: unknown };
+      if (filter.gt instanceof Date) {
+        if (!(actual instanceof Date) || actual.getTime() <= filter.gt.getTime()) {
+          return false;
+        }
+        continue;
+      }
       if (filter.gte instanceof Date) {
         if (!(actual instanceof Date) || actual.getTime() < filter.gte.getTime()) {
           return false;

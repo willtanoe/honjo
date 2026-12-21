@@ -1,4 +1,9 @@
-import type { AccJobRecord, HubRepository } from "../../db/repository.ts";
+import {
+  AccJobExpiredError,
+  AccJobStateConflictError,
+  type AccJobRecord,
+  type HubRepository,
+} from "../../db/repository.ts";
 import type { Ed25519BundleSigner } from "../../engine/signer/ed25519.ts";
 import type { VerifiedAdminIdentity } from "../../security/admin-auth.ts";
 
@@ -146,13 +151,33 @@ export async function handleApproveAccJob(
     repository.nodeSigners.set(job.nodeId, signer);
   }
 
-  const updated = await repository.approveAccJob(jobId, {
-    approvedBy: admin.adminId,
-    issuedAt: new Date(signedBundle.issued_at),
-    expiresAt: new Date(signedBundle.expires_at),
-    preconditionDigest: signedBundle.precondition_digest,
-    signature: signedBundle.signature,
-  });
+  let updated: AccJobRecord;
+  try {
+    updated = await repository.approveAccJob(jobId, {
+      approvedBy: admin.adminId,
+      issuedAt: new Date(signedBundle.issued_at),
+      expiresAt: new Date(signedBundle.expires_at),
+      preconditionDigest: signedBundle.precondition_digest,
+      signature: signedBundle.signature,
+    });
+  } catch (err) {
+    if (err instanceof AccJobExpiredError) {
+      return {
+        statusCode: 410,
+        body: {
+          error: "job_expired_rescan_required",
+          expires_at: err.expiresAt.toISOString(),
+        },
+      };
+    }
+    if (err instanceof AccJobStateConflictError) {
+      return {
+        statusCode: 409,
+        body: { error: "job_not_pending_acc", current_status: err.currentStatus },
+      };
+    }
+    throw err;
+  }
 
   return {
     statusCode: 200,
@@ -189,10 +214,21 @@ export async function handleRejectAccJob(
     };
   }
 
-  const updated = await repository.rejectAccJob(jobId, {
-    rejectedBy: admin.adminId,
-    reason,
-  });
+  let updated: AccJobRecord;
+  try {
+    updated = await repository.rejectAccJob(jobId, {
+      rejectedBy: admin.adminId,
+      reason,
+    });
+  } catch (err) {
+    if (err instanceof AccJobStateConflictError) {
+      return {
+        statusCode: 409,
+        body: { error: "job_not_pending_acc", current_status: err.currentStatus },
+      };
+    }
+    throw err;
+  }
 
   return {
     statusCode: 200,
