@@ -358,8 +358,18 @@
   }
 
   function switchTab(tabName, opts) {
-    const safeTab = VALID_TABS.has(tabName) ? tabName : "health";
-    const updateHashFlag = !opts || opts.updateHash !== false;
+    const requestedTab = VALID_TABS.has(tabName) ? tabName : isViewerRole() ? "website" : "health";
+    const role = (state.currentUser && state.currentUser.role) || "admin";
+    let safeTab = requestedTab;
+    let redirected = false;
+    if (role === "viewer" && safeTab !== "website" && safeTab !== "chat") {
+      safeTab = "website";
+      redirected = true;
+    } else if (role !== "admin" && safeTab === "users") {
+      safeTab = role === "viewer" ? "website" : "health";
+      redirected = true;
+    }
+    const updateHashFlag = !opts || opts.updateHash !== false || redirected;
     state.activeTab = safeTab;
     if (updateHashFlag) {
       const sid = safeTab === "chat" && state.chatSession ? state.chatSession.id : null;
@@ -380,20 +390,20 @@
         view.hidden = name !== safeTab;
       }
     }
-    if (safeTab === "health" && state.authenticated) {
+    if (safeTab === "health" && state.authenticated && !isViewerRole()) {
       void loadHealth();
     }
-    if (safeTab === "assets" && state.authenticated) {
+    if (safeTab === "assets" && state.authenticated && !isViewerRole()) {
       void loadAssets();
       void loadDiff();
     }
     if (safeTab === "website" && state.authenticated) {
       void loadWebsites();
     }
-    if (safeTab === "users" && state.authenticated) {
+    if (safeTab === "users" && state.authenticated && role === "admin") {
       void loadUsers();
     }
-    if (safeTab === "laptri" && state.authenticated) {
+    if (safeTab === "laptri" && state.authenticated && !isViewerRole()) {
       renderLaptri();
       void loadReports();
     }
@@ -3583,10 +3593,12 @@
     }
   }
 
-  async function loadHealth() {
-    if (!state.authenticated) {
+  async function loadHealth(opts) {
+    if (!state.authenticated || isViewerRole()) {
+      stopHealthPolling();
       return;
     }
+    const silent = Boolean(opts && opts.silent);
     try {
       const [data, releaseStatus] = await Promise.all([
         apiCall("/api/admin/health"),
@@ -3611,7 +3623,9 @@
       if (err instanceof Error && err.message === "unauthorized_admin") {
         throw err;
       }
-      setError(err instanceof Error ? err.message : "Failed to load health");
+      if (!silent) {
+        setError(err instanceof Error ? err.message : "Failed to load health");
+      }
     }
   }
 
@@ -3628,7 +3642,7 @@
       return;
     }
     stopHealthPolling();
-    if (!state.authenticated) {
+    if (!state.authenticated || isViewerRole()) {
       return;
     }
     state.healthPollIntervalMs = targetMs;
@@ -3637,10 +3651,10 @@
       liveBadge.textContent = targetMs <= 2000 ? "Updating \u00b7 2s" : "Live \u00b7 30s";
     }
     state.healthPollTimer = setInterval(() => {
-      if (!state.authenticated || document.hidden) {
+      if (!state.authenticated || document.hidden || isViewerRole()) {
         return;
       }
-      void loadHealth();
+      void loadHealth({ silent: true });
     }, targetMs);
   }
 
@@ -4031,7 +4045,15 @@
     }
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden && state.authenticated) {
-        void loadHealth();
+        if (isViewerRole()) {
+          if (state.activeTab === "website") {
+            void loadWebsites();
+          } else if (state.activeTab === "chat") {
+            void loadChatSessions();
+          }
+        } else {
+          void loadHealth({ silent: true });
+        }
       }
     });
 
