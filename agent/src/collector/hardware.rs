@@ -448,19 +448,6 @@ fn parse_exact_major_minor(raw: &str) -> Option<(u8, u8)> {
     None
 }
 
-fn parse_php_cli_version_output(output: &str) -> Option<String> {
-    let first_line = output.lines().next()?.trim();
-    let rest = first_line.strip_prefix("PHP ")?;
-    let ver_tok = rest.split_whitespace().next()?;
-    let mut parts = ver_tok.split('.');
-    let major = parts.next()?.parse::<u8>().ok()?;
-    let minor = parts.next()?.parse::<u8>().ok()?;
-    if matches!(major, 5 | 7 | 8) && minor <= 9 {
-        return Some(format!("php{major}.{minor}"));
-    }
-    None
-}
-
 /// Detect host-global PHP runtimes strictly from directory structure and binary filenames on disk.
 /// Never invokes any subprocess (no `php -v`) and never parses OS package versions.
 pub fn collect_php_runtimes(root: &Path) -> Vec<String> {
@@ -776,10 +763,6 @@ mod tests {
         assert_eq!(normalize_php_version("2.53"), None);
         assert_eq!(normalize_php_version("9"), None);
         assert_eq!(normalize_php_version("1.10"), None);
-        assert_eq!(
-            parse_php_cli_version_output("PHP 8.3.12 (cli) (built: Oct 2026)\nCopyright"),
-            Some(String::from("php8.3"))
-        );
 
         let runtimes = collect_php_runtimes(&root);
         assert_eq!(
