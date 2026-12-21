@@ -7,6 +7,8 @@
     confirmingJobId: null,
     activeTab: "health",
     chatSession: null,
+    chatSending: false,
+    pendingChatUserMessage: null,
     laptriSession: null,
     reports: [],
     domains: [],
@@ -479,6 +481,112 @@
     card.appendChild(box);
   }
 
+  function appendInlineMarkdown(parent, text) {
+    const tokenRe = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+    let lastIndex = 0;
+    let match;
+    while ((match = tokenRe.exec(text)) !== null) {
+      if (match.index > lastIndex) {
+        parent.appendChild(document.createTextNode(text.slice(lastIndex, match.index)));
+      }
+      const token = match[0];
+      if (token.startsWith("**") && token.endsWith("**")) {
+        const strong = document.createElement("strong");
+        strong.textContent = token.slice(2, -2);
+        parent.appendChild(strong);
+      } else if (token.startsWith("`") && token.endsWith("`")) {
+        const code = document.createElement("code");
+        code.className = "chat-inline-code";
+        code.textContent = token.slice(1, -1);
+        parent.appendChild(code);
+      }
+      lastIndex = match.index + token.length;
+    }
+    if (lastIndex < text.length) {
+      parent.appendChild(document.createTextNode(text.slice(lastIndex)));
+    }
+  }
+
+  function renderSafeMarkdown(container, rawText) {
+    const text = String(rawText ?? "");
+    const parts = text.split(/(```[\s\S]*?```)/g);
+    for (const part of parts) {
+      if (!part) {
+        continue;
+      }
+      if (part.startsWith("```") && part.endsWith("```") && part.length >= 6) {
+        const inner = part.slice(3, -3).replace(/^[a-zA-Z0-9_-]*\n/, "");
+        const pre = document.createElement("pre");
+        pre.className = "code-block chat-code-block";
+        const code = document.createElement("code");
+        code.textContent = inner.replace(/\n$/, "");
+        pre.appendChild(code);
+        container.appendChild(pre);
+        continue;
+      }
+      const lines = part.split("\n");
+      let listEl = null;
+      let listTag = null;
+      const flushList = () => {
+        if (listEl) {
+          container.appendChild(listEl);
+          listEl = null;
+          listTag = null;
+        }
+      };
+      for (const line of lines) {
+        const bulletMatch = /^\s*[-*]\s+(.*)$/.exec(line);
+        const orderedMatch = /^\s*\d+\.\s+(.*)$/.exec(line);
+        if (bulletMatch || orderedMatch) {
+          const desiredTag = bulletMatch ? "ul" : "ol";
+          if (!listEl || listTag !== desiredTag) {
+            flushList();
+            listEl = document.createElement(desiredTag);
+            listEl.className = "chat-md-list";
+            listTag = desiredTag;
+          }
+          const li = document.createElement("li");
+          appendInlineMarkdown(li, (bulletMatch || orderedMatch)[1]);
+          listEl.appendChild(li);
+          continue;
+        }
+        flushList();
+        if (line.trim().length === 0) {
+          continue;
+        }
+        const p = document.createElement("p");
+        p.className = "chat-md-p";
+        appendInlineMarkdown(p, line);
+        container.appendChild(p);
+      }
+      flushList();
+    }
+  }
+
+  function renderThinkingBubble(container) {
+    const card = document.createElement("div");
+    card.className = "chat-msg chat-msg-assistant chat-msg-thinking";
+
+    const role = document.createElement("div");
+    role.className = "chat-msg-role";
+    role.textContent = "ASSISTANT";
+    card.appendChild(role);
+
+    const body = document.createElement("div");
+    body.className = "chat-thinking";
+    const dots = document.createElement("span");
+    dots.className = "chat-thinking-dots";
+    dots.setAttribute("aria-hidden", "true");
+    for (let i = 0; i < 3; i += 1) {
+      dots.appendChild(document.createElement("span"));
+    }
+    const label = document.createElement("span");
+    label.textContent = "Thinking\u2026";
+    body.append(dots, label);
+    card.appendChild(body);
+    container.appendChild(card);
+  }
+
   function renderMessageCards(container, messages) {
     for (const msg of messages) {
       const card = document.createElement("div");
@@ -497,7 +605,11 @@
 
       const body = document.createElement("div");
       body.className = "chat-msg-body";
-      body.textContent = msg.content;
+      if (msg.role === "assistant") {
+        renderSafeMarkdown(body, msg.content);
+      } else {
+        body.textContent = msg.content;
+      }
       card.appendChild(body);
 
       if (Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) {
@@ -536,8 +648,8 @@
 
     const s = state.chatSession;
     const locked = Boolean(s && s.node_id);
-    msgInput.disabled = !locked;
-    sendBtn.disabled = !locked;
+    msgInput.disabled = !locked || state.chatSending;
+    sendBtn.disabled = !locked || state.chatSending;
     stream.textContent = "";
     banner.hidden = !locked;
     if (pill) {
@@ -570,7 +682,8 @@
       ? `Focus: ${s.focus_domain} on ${s.node_id} (${s.scoped_docroot}) | ${s.site_count} sites on webhost | global PHP: ${globalPhp} | ${state.lastTurnCallsCount}/${s.max_calls_per_turn} calls`
       : `Webhost-wide: ${s.node_id} | ${s.site_count} sites | global PHP: ${globalPhp} | host-level read-only checks only | ${state.lastTurnCallsCount}/${s.max_calls_per_turn} calls`;
 
-    if (!s.messages || s.messages.length === 0) {
+    const hasMessages = Array.isArray(s.messages) && s.messages.length > 0;
+    if (!hasMessages && !state.pendingChatUserMessage && !state.chatSending) {
       const empty = document.createElement("div");
       empty.className = "empty-state";
       const icon = document.createElement("span");
@@ -591,7 +704,17 @@
       return;
     }
 
-    renderMessageCards(stream, s.messages);
+    const displayMessages = hasMessages ? [...s.messages] : [];
+    if (state.pendingChatUserMessage) {
+      displayMessages.push({
+        role: "user",
+        content: state.pendingChatUserMessage,
+      });
+    }
+    renderMessageCards(stream, displayMessages);
+    if (state.chatSending) {
+      renderThinkingBubble(stream);
+    }
     stream.scrollTop = stream.scrollHeight;
   }
 
@@ -788,6 +911,9 @@
     if (ev) {
       ev.preventDefault();
     }
+    if (state.chatSending) {
+      return;
+    }
     const input = el("chat-message-input");
     const text = input.value.trim();
     if (!text) {
@@ -798,7 +924,10 @@
       return;
     }
     setError(null);
-    setLoading(true, "Running read-only diagnostic turn...");
+    state.chatSending = true;
+    state.pendingChatUserMessage = text;
+    input.value = "";
+    renderChat();
     try {
       const data = await apiCall(
         `/api/admin/chat/sessions/${encodeURIComponent(state.chatSession.id)}/messages`,
@@ -807,17 +936,18 @@
           body: JSON.stringify({ message: text }),
         },
       );
-      input.value = "";
       state.chatSession = data.session;
       state.lastTurnCallsCount = (data.queued_diagnostics || []).length;
-      renderChat();
       if (data.draft_acc_job) {
         await loadJobs();
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Chat turn failed");
     } finally {
-      setLoading(false);
+      state.chatSending = false;
+      state.pendingChatUserMessage = null;
+      renderChat();
+      input.focus();
     }
   }
 
@@ -2602,7 +2732,7 @@
     });
 
     el("chat-message-input").addEventListener("keydown", (ev) => {
-      if (ev.key === "Enter" && !ev.shiftKey) {
+      if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
         ev.preventDefault();
         void sendChatMessage(null);
       }
