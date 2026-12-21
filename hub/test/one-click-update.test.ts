@@ -251,4 +251,125 @@ describe("One-Click Agent Update rollout", () => {
       rmSync(releasesDir, { recursive: true, force: true });
     }
   });
+
+  it("auto-closes stale queued updates when heartbeat reports newer or equal version and blocks downgrade", async () => {
+    const job = makeSigner();
+    const rel = makeSigner();
+    const repo = new InMemoryAgentRepository();
+    const releasesDir = mkdtempSync(join(tmpdir(), "honjo-rollout-stale-"));
+
+    const makeHeartbeat = (agentVersion: string) => ({
+      schema_version: "1.0.0" as const,
+      node_id: "webhost-02",
+      agent_version: agentVersion,
+      timestamp: new Date().toISOString(),
+      uptime_secs: 3600,
+      load_avg: { m1: 0.1, m5: 0.1, m15: 0.1 },
+      cpu_usage_pct: 5,
+      ram_total_mb: 2048,
+      ram_available_mb: 1536,
+      ram_used_pct: 25,
+      swap_total_mb: 0,
+      swap_used_mb: 0,
+      disk_total_gb: 50,
+      disk_used_gb: 10,
+      disk_used_pct: 20,
+      inode_total: 10000,
+      inode_used: 500,
+      inode_used_pct: 5,
+      service_states: [],
+      triggers: [],
+    });
+
+    await repo.recordHealthHeartbeat(
+      { nodeId: "webhost-02", certFingerprintSha256: "CC:DD" },
+      makeHeartbeat("0.2.3"),
+    );
+    await repo.publishUpdateRelease({
+      version: "0.2.4",
+      artifact: Buffer.from("fake-agent-v0.2.4"),
+      canaryNodeIds: ["webhost-02"],
+    });
+
+    const server = createAdminServer({
+      adminToken: "super-secret-admin-token-1234",
+      repository: repo,
+      signer: job.signer,
+      releaseSigner: rel.signer,
+      llmClient: unusedLlm,
+      releases: {
+        releasesDir,
+        releasePubkey: rel.rawPubB64,
+        latestVersionFn: async () => "0.2.5",
+      },
+    });
+    const baseUrl = await listen(server);
+    try {
+      // Before upgrade: 0.2.4 is pending for node running 0.2.3.
+      const beforeRes = await fetch(`${baseUrl}/api/admin/health/nodes`, {
+        headers: { authorization: "Bearer super-secret-admin-token-1234" },
+      });
+      assert.equal(beforeRes.status, 200);
+      const beforeBody = (await beforeRes.json()) as {
+        nodes: { node_id: string; agent_version: string; pending_update: { target_version: string; status: string } | null }[];
+      };
+      const beforeNode = beforeBody.nodes.find((n) => n.node_id === "webhost-02");
+      assert.ok(beforeNode);
+      assert.deepEqual(beforeNode.pending_update, { target_version: "0.2.4", status: "queued" });
+
+      // Heartbeat reports newer version 0.2.5 -> stale 0.2.4 queue must auto-close.
+      await repo.recordHealthHeartbeat(
+        { nodeId: "webhost-02", certFingerprintSha256: "CC:DD" },
+        makeHeartbeat("0.2.5"),
+      );
+
+      const afterRes = await fetch(`${baseUrl}/api/admin/health/nodes`, {
+        headers: { authorization: "Bearer super-secret-admin-token-1234" },
+      });
+      assert.equal(afterRes.status, 200);
+      const afterBody = (await afterRes.json()) as {
+        nodes: { node_id: string; agent_version: string; pending_update: { target_version: string; status: string } | null }[];
+      };
+      const afterNode = afterBody.nodes.find((n) => n.node_id === "webhost-02");
+      assert.ok(afterNode);
+      assert.equal(afterNode.agent_version, "0.2.5");
+      assert.equal(afterNode.pending_update, null);
+
+      const releasesAfter = await repo.listUpdateReleases();
+      const rel024 = releasesAfter.find((r) => r.version === "0.2.4");
+      assert.ok(rel024);
+      assert.equal(rel024.canaryNodeIds.includes("webhost-02"), false);
+
+      // Even if a downgrade release (0.2.4) is re-targeted directly, /api/agent/updates/next must not serve it and must prune it.
+      await repo.publishUpdateRelease({
+        version: "0.2.4",
+        artifact: Buffer.from("fake-agent-v0.2.4"),
+        canaryNodeIds: ["webhost-02"],
+      });
+      const nextUpdate = await handleAgentNextUpdate(
+        { nodeId: "webhost-02", certFingerprintSha256: "CC:DD" },
+        repo,
+        rel.signer,
+      );
+      assert.equal(nextUpdate.statusCode, 200);
+      assert.equal(nextUpdate.body["manifest"], null);
+
+      const afterPrune = (await repo.listUpdateReleases()).find((r) => r.version === "0.2.4");
+      assert.ok(afterPrune);
+      assert.equal(afterPrune.canaryNodeIds.includes("webhost-02"), false);
+
+      const healthAfterPrune = await fetch(`${baseUrl}/api/admin/health/nodes`, {
+        headers: { authorization: "Bearer super-secret-admin-token-1234" },
+      });
+      const healthAfterPruneBody = (await healthAfterPrune.json()) as {
+        nodes: { node_id: string; pending_update: { target_version: string; status: string } | null }[];
+      };
+      const prunedNode = healthAfterPruneBody.nodes.find((n) => n.node_id === "webhost-02");
+      assert.ok(prunedNode);
+      assert.equal(prunedNode.pending_update, null);
+    } finally {
+      await close(server);
+      rmSync(releasesDir, { recursive: true, force: true });
+    }
+  });
 });

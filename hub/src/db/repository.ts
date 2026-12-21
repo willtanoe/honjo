@@ -1665,6 +1665,23 @@ export class PrismaAgentRepository implements HubRepository {
           });
         }
       }
+      if (SEMVER_VERSION_REGEX.test(payload.agent_version)) {
+        const releaseRows = await tx.updateRelease.findMany();
+        for (const releaseRow of releaseRows) {
+          const release = mapUpdateReleaseRow(releaseRow);
+          if (
+            release.canaryNodeIds.includes(nodeId) &&
+            compareSemver(release.version, payload.agent_version) <= 0
+          ) {
+            await tx.updateRelease.update({
+              where: { version: release.version },
+              data: {
+                canaryNodeIds: release.canaryNodeIds.filter((id) => id !== nodeId),
+              },
+            });
+          }
+        }
+      }
       return upserted;
     });
     return mapNodeHealthStateRow(row);
@@ -2301,13 +2318,29 @@ export class PrismaAgentRepository implements HubRepository {
       }
       const node = nodeRaw as PrismaNodeRow;
       const currentVersion = node.agentVersion ?? "0.0.0";
+      const hasValidCurrent = SEMVER_VERSION_REGEX.test(currentVersion);
       const rows = await tx.updateRelease.findMany();
-      const candidates = rows
-        .map(mapUpdateReleaseRow)
+      const releases = rows.map(mapUpdateReleaseRow);
+      if (hasValidCurrent) {
+        for (const release of releases) {
+          if (
+            release.canaryNodeIds.includes(nodeId) &&
+            compareSemver(release.version, currentVersion) <= 0
+          ) {
+            await tx.updateRelease.update({
+              where: { version: release.version },
+              data: {
+                canaryNodeIds: release.canaryNodeIds.filter((id) => id !== nodeId),
+              },
+            });
+          }
+        }
+      }
+      const candidates = releases
         .filter(
           (release) =>
             release.canaryNodeIds.includes(nodeId) &&
-            compareSemver(release.version, currentVersion) > 0,
+            (!hasValidCurrent || compareSemver(release.version, currentVersion) > 0),
         )
         .sort((a, b) => compareSemver(b.version, a.version));
       return candidates[0] ?? null;
@@ -3017,11 +3050,15 @@ function inTimeRange(
   return true;
 }
 
+const SEMVER_VERSION_REGEX = /^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
+
 export function compareSemver(a: string, b: string): number {
-  const pa = a.split(".").map((n) => Number.parseInt(n, 10));
-  const pb = b.split(".").map((n) => Number.parseInt(n, 10));
+  const pa = a.replace(/^v/, "").split(".").map((n) => Number.parseInt(n, 10));
+  const pb = b.replace(/^v/, "").split(".").map((n) => Number.parseInt(n, 10));
   for (let i = 0; i < 3; i += 1) {
-    const diff = (pa[i] ?? 0) - (pb[i] ?? 0);
+    const av = Number.isFinite(pa[i]) ? pa[i]! : 0;
+    const bv = Number.isFinite(pb[i]) ? pb[i]! : 0;
+    const diff = av - bv;
     if (diff !== 0) {
       return diff < 0 ? -1 : 1;
     }
@@ -3168,6 +3205,19 @@ export class InMemoryAgentRepository implements HubRepository {
             status: "resolved",
             resolvedAt: now,
             lastSeenAt: now,
+          });
+        }
+      }
+    }
+    if (SEMVER_VERSION_REGEX.test(payload.agent_version)) {
+      for (const [version, release] of this.updateReleases.entries()) {
+        if (
+          release.canaryNodeIds.includes(nodeId) &&
+          compareSemver(release.version, payload.agent_version) <= 0
+        ) {
+          this.updateReleases.set(version, {
+            ...release,
+            canaryNodeIds: release.canaryNodeIds.filter((id) => id !== nodeId),
           });
         }
       }
@@ -3786,12 +3836,17 @@ export class InMemoryAgentRepository implements HubRepository {
     if (!node) {
       return null;
     }
+    const hasValidCurrent = SEMVER_VERSION_REGEX.test(node.agentVersion);
     let best: UpdateReleaseRecord | null = null;
-    for (const release of this.updateReleases.values()) {
+    for (const [version, release] of this.updateReleases.entries()) {
       if (!release.canaryNodeIds.includes(nodeId)) {
         continue;
       }
-      if (compareSemver(release.version, node.agentVersion) <= 0) {
+      if (hasValidCurrent && compareSemver(release.version, node.agentVersion) <= 0) {
+        this.updateReleases.set(version, {
+          ...release,
+          canaryNodeIds: release.canaryNodeIds.filter((id) => id !== nodeId),
+        });
         continue;
       }
       if (!best || compareSemver(release.version, best.version) > 0) {

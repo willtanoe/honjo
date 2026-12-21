@@ -1,7 +1,8 @@
-import type {
-  HealthAlertRecord,
-  HubRepository,
-  NodeHealthStateRecord,
+import {
+  compareSemver,
+  type HealthAlertRecord,
+  type HubRepository,
+  type NodeHealthStateRecord,
 } from "../../db/repository.ts";
 import {
   resolveHealthThresholds,
@@ -108,7 +109,9 @@ export async function handleGetHealth(
     const certExpiresAt = state?.certExpiresAt ?? null;
     const agentVersion = asset.node.agentVersion || null;
     const pendingRelease = releases.find(
-      (r) => r.canaryNodeIds.includes(asset.node.id) && r.version !== agentVersion,
+      (r) =>
+        r.canaryNodeIds.includes(asset.node.id) &&
+        (!agentVersion || compareSemver(r.version, agentVersion) > 0),
     );
     const domains = asset.domains.map((d) => {
       const ext = d as unknown as {
