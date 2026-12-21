@@ -187,75 +187,142 @@ fn parse_vhost_file(
     }
 }
 
+#[derive(Default)]
+struct VhostBlock {
+    domains: Vec<String>,
+    docroot: Option<String>,
+    runtime: Option<String>,
+}
+
 fn parse_nginx_content(
     content: &str,
     config_path: &str,
 ) -> Result<Vec<DomainInventoryItem>, String> {
-    let mut domains = Vec::new();
-    let mut docroot: Option<String> = None;
-    let mut runtime: Option<String> = None;
-    let mut brace_balance: i32 = 0;
+    let mut items = Vec::new();
+    let mut stack: Vec<String> = Vec::new();
+    let mut active_server: Option<VhostBlock> = None;
+    let mut server_depth: Option<usize> = None;
 
     for raw_line in content.lines() {
         let line = strip_hash_comment(raw_line).trim();
         if line.is_empty() {
             continue;
         }
-        for ch in line.chars() {
-            if ch == '{' {
-                brace_balance += 1;
-            } else if ch == '}' {
-                brace_balance -= 1;
+
+        // Handle block openings / directives / closings sequentially.
+        let mut cursor = line;
+        while !cursor.is_empty() {
+            cursor = cursor.trim_start();
+            if cursor.is_empty() {
+                break;
             }
-        }
-        if brace_balance < 0 {
-            return Err(String::from("unbalanced closing brace in nginx config"));
-        }
-
-        let clean = line.trim_end_matches(';').trim();
-        let mut parts = clean.split_whitespace();
-        let Some(directive) = parts.next() else {
-            continue;
-        };
-
-        match directive {
-            "server_name" => {
-                for token in parts {
-                    if is_valid_domain_token(token) {
-                        domains.push(String::from(token));
+            if let Some(rest) = cursor.strip_prefix('}') {
+                if stack.pop().is_none() {
+                    return Err(String::from("unbalanced closing brace in nginx config"));
+                }
+                if server_depth == Some(stack.len() + 1) {
+                    if let Some(block) = active_server.take() {
+                        if !block.domains.is_empty() {
+                            items.extend(build_items(
+                                block.domains,
+                                block.docroot,
+                                WebServerKind::Nginx,
+                                block.runtime,
+                                config_path,
+                            )?);
+                        }
                     }
+                    server_depth = None;
+                }
+                cursor = rest;
+                continue;
+            }
+
+            let next_open = cursor.find('{');
+            let next_close = cursor.find('}');
+            let next_semi = cursor.find(';');
+
+            let earliest = [
+                next_open.map(|i| (i, '{')),
+                next_close.map(|i| (i, '}')),
+                next_semi.map(|i| (i, ';')),
+            ]
+            .into_iter()
+            .flatten()
+            .min_by_key(|(i, _)| *i);
+
+            match earliest {
+                Some((idx, '{')) => {
+                    let header = cursor[..idx].trim();
+                    let block_name = header.split_whitespace().next().unwrap_or("");
+                    stack.push(block_name.to_ascii_lowercase());
+                    if block_name == "server" && server_depth.is_none() {
+                        server_depth = Some(stack.len());
+                        active_server = Some(VhostBlock::default());
+                    }
+                    cursor = &cursor[idx + 1..];
+                }
+                Some((idx, ';')) => {
+                    let stmt = cursor[..idx].trim();
+                    if let (Some(block), Some(depth)) = (active_server.as_mut(), server_depth) {
+                        let mut parts = stmt.split_whitespace();
+                        if let Some(directive) = parts.next() {
+                            if stack.len() == depth {
+                                match directive {
+                                    "server_name" => {
+                                        for token in parts {
+                                            if is_valid_domain_token(token) {
+                                                block.domains.push(String::from(token));
+                                            }
+                                        }
+                                    }
+                                    "root" => {
+                                        if let Some(path_tok) = parts.next() {
+                                            block.docroot = Some(unquote(path_tok));
+                                        }
+                                    }
+                                    "fastcgi_pass" => {
+                                        let rest: Vec<&str> = parts.collect();
+                                        if let Some(ver) = detect_php_version(&rest.join(" ")) {
+                                            block.runtime = Some(ver);
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            } else if directive == "fastcgi_pass" {
+                                let rest: Vec<&str> = parts.collect();
+                                if let Some(ver) = detect_php_version(&rest.join(" ")) {
+                                    block.runtime = Some(ver);
+                                }
+                            }
+                        }
+                    }
+                    cursor = &cursor[idx + 1..];
+                }
+                Some((idx, '}')) => {
+                    cursor = &cursor[idx..];
+                }
+                _ => {
+                    break;
                 }
             }
-            "root" => {
-                if let Some(path_tok) = parts.next() {
-                    docroot = Some(unquote(path_tok));
-                }
-            }
-            "fastcgi_pass" => {
-                let rest: Vec<&str> = parts.collect();
-                let joined = rest.join(" ");
-                if let Some(ver) = detect_php_version(&joined) {
-                    runtime = Some(ver);
-                }
-            }
-            _ => {}
         }
     }
 
-    if brace_balance != 0 {
+    if !stack.is_empty() {
         return Err(String::from("unclosed block brace in nginx config"));
     }
 
-    build_items(domains, docroot, WebServerKind::Nginx, runtime, config_path)
+    Ok(items)
 }
 
 fn parse_apache_content(
     content: &str,
     config_path: &str,
 ) -> Result<Vec<DomainInventoryItem>, String> {
-    let mut domains = Vec::new();
-    let mut docroot: Option<String> = None;
-    let mut runtime: Option<String> = None;
+    let mut items = Vec::new();
+    let mut active_vhost: Option<VhostBlock> = None;
+    let mut nested_depth: usize = 0;
 
     for raw_line in content.lines() {
         let line = strip_hash_comment(raw_line).trim();
@@ -263,86 +330,179 @@ fn parse_apache_content(
             continue;
         }
 
+        let lower = line.to_ascii_lowercase();
+        if lower.starts_with("<virtualhost") {
+            active_vhost = Some(VhostBlock::default());
+            nested_depth = 0;
+            continue;
+        }
+        if lower.starts_with("</virtualhost>") {
+            if let Some(block) = active_vhost.take() {
+                if !block.domains.is_empty() {
+                    items.extend(build_items(
+                        block.domains,
+                        block.docroot,
+                        WebServerKind::Apache2,
+                        block.runtime,
+                        config_path,
+                    )?);
+                }
+            }
+            nested_depth = 0;
+            continue;
+        }
+        if active_vhost.is_some() {
+            if lower.starts_with("</") {
+                nested_depth = nested_depth.saturating_sub(1);
+                continue;
+            }
+            if lower.starts_with('<') {
+                nested_depth += 1;
+                continue;
+            }
+        }
+
+        let Some(block) = active_vhost.as_mut() else {
+            continue;
+        };
+
         let mut parts = line.split_whitespace();
         let Some(directive) = parts.next() else {
             continue;
         };
 
-        if directive.eq_ignore_ascii_case("ServerName")
-            || directive.eq_ignore_ascii_case("ServerAlias")
+        if nested_depth == 0
+            && (directive.eq_ignore_ascii_case("ServerName")
+                || directive.eq_ignore_ascii_case("ServerAlias"))
         {
             for token in parts {
                 let clean = unquote(token);
                 if is_valid_domain_token(&clean) {
-                    domains.push(clean);
+                    block.domains.push(clean);
                 }
             }
-        } else if directive.eq_ignore_ascii_case("DocumentRoot") {
-            docroot = parts.next().map(unquote).or(docroot);
+        } else if nested_depth == 0 && directive.eq_ignore_ascii_case("DocumentRoot") {
+            block.docroot = parts.next().map(unquote).or(block.docroot.take());
         } else if directive.eq_ignore_ascii_case("SetHandler")
             || directive.eq_ignore_ascii_case("ProxyPassMatch")
         {
             let rest: Vec<&str> = parts.collect();
-            let joined = rest.join(" ");
-            if let Some(ver) = detect_php_version(&joined) {
-                runtime = Some(ver);
+            if let Some(ver) = detect_php_version(&rest.join(" ")) {
+                block.runtime = Some(ver);
             }
         }
     }
 
-    build_items(
-        domains,
-        docroot,
-        WebServerKind::Apache2,
-        runtime,
-        config_path,
-    )
+    Ok(items)
 }
 
 fn parse_lsws_content(
     content: &str,
     config_path: &str,
 ) -> Result<Vec<DomainInventoryItem>, String> {
-    let mut domains = Vec::new();
-    let mut docroot: Option<String> = None;
-    let mut runtime: Option<String> = None;
+    let mut items = Vec::new();
+    let mut stack: Vec<String> = Vec::new();
+    let mut vhost_depth: Option<usize> = None;
+    let mut active_vhost: Option<VhostBlock> = None;
+    let mut top_level = VhostBlock::default();
 
     for raw_line in content.lines() {
         let line = strip_hash_comment(raw_line).trim();
         if line.is_empty() {
             continue;
         }
+        if line.ends_with('{') {
+            let header = line.trim_end_matches('{').trim();
+            let block_name = header
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            stack.push(block_name.clone());
+            if block_name == "virtualhost" && vhost_depth.is_none() {
+                vhost_depth = Some(stack.len());
+                active_vhost = Some(VhostBlock::default());
+            }
+            continue;
+        }
+        if line == "}" {
+            stack.pop();
+            if vhost_depth == Some(stack.len() + 1) {
+                if let Some(block) = active_vhost.take() {
+                    if !block.domains.is_empty() {
+                        items.extend(build_items(
+                            block.domains,
+                            block.docroot,
+                            WebServerKind::Lsws,
+                            block.runtime,
+                            config_path,
+                        )?);
+                    }
+                }
+                vhost_depth = None;
+            }
+            continue;
+        }
+
+        let in_context = stack.iter().any(|b| b == "context");
+        let target_block = if let Some(block) = active_vhost.as_mut() {
+            if stack.len() == vhost_depth.unwrap_or(0) && !in_context {
+                Some(block)
+            } else {
+                None
+            }
+        } else if stack.is_empty() {
+            Some(&mut top_level)
+        } else {
+            None
+        };
 
         let mut parts = line.split_whitespace();
         let Some(directive) = parts.next() else {
             continue;
         };
 
-        match directive {
-            "vhDomain" | "vhAliases" => {
-                for raw_tok in parts {
-                    for sub in raw_tok.split(',') {
-                        let clean = unquote(sub.trim());
-                        if is_valid_domain_token(&clean) {
-                            domains.push(clean);
+        if let Some(block) = target_block {
+            match directive {
+                "vhDomain" | "vhAliases" => {
+                    for raw_tok in parts {
+                        for sub in raw_tok.split(',') {
+                            let clean = unquote(sub.trim());
+                            if is_valid_domain_token(&clean) {
+                                block.domains.push(clean);
+                            }
                         }
                     }
                 }
-            }
-            "docRoot" => {
-                if let Some(path_tok) = parts.next() {
-                    docroot = Some(unquote(path_tok));
+                "docRoot" => {
+                    if let Some(path_tok) = parts.next() {
+                        block.docroot = Some(unquote(path_tok));
+                    }
+                }
+                _ => {
+                    if let Some(ver) = detect_php_version(line) {
+                        block.runtime = Some(ver);
+                    }
                 }
             }
-            _ => {
-                if let Some(ver) = detect_php_version(line) {
-                    runtime = Some(ver);
-                }
+        } else if let Some(block) = active_vhost.as_mut() {
+            if let Some(ver) = detect_php_version(line) {
+                block.runtime = Some(ver);
             }
         }
     }
 
-    build_items(domains, docroot, WebServerKind::Lsws, runtime, config_path)
+    if !top_level.domains.is_empty() {
+        items.extend(build_items(
+            top_level.domains,
+            top_level.docroot,
+            WebServerKind::Lsws,
+            top_level.runtime,
+            config_path,
+        )?);
+    }
+
+    Ok(items)
 }
 
 fn build_items(
@@ -511,5 +671,50 @@ mod tests {
         assert_eq!(warnings.len(), 1);
         assert_eq!(warnings[0].collector, CollectorSource::VhostDiscovery);
         assert!(warnings[0].path.ends_with("02-broken.conf"));
+    }
+
+    #[test]
+    fn nginx_ignores_nested_location_root_and_separates_server_blocks() {
+        let conf = r#"
+            server {
+                server_name first.example.com;
+                root /var/www/first;
+                location /static {
+                    root /usr/share/nginx/html;
+                }
+                if ($request_uri ~* "/legacy") {
+                    root /var/www/legacy;
+                }
+            }
+            server {
+                server_name second.example.com;
+                root /var/www/second;
+            }
+        "#;
+        let items =
+            parse_nginx_content(conf, "/etc/nginx/sites-enabled/multi.conf").expect("parse");
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].domain, "first.example.com");
+        assert_eq!(items[0].docroot, "/var/www/first");
+        assert_eq!(items[1].domain, "second.example.com");
+        assert_eq!(items[1].docroot, "/var/www/second");
+    }
+
+    #[test]
+    fn lsws_ignores_context_docroot_override() {
+        let conf = r#"
+            virtualhost site1 {
+                vhDomain site1.example.com
+                docRoot /home/site1/public_html
+                context /assets {
+                    docRoot /var/shared/assets
+                }
+            }
+        "#;
+        let items = parse_lsws_content(conf, "/usr/local/lsws/conf/vhosts/site1/vhconf.conf")
+            .expect("parse");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].domain, "site1.example.com");
+        assert_eq!(items[0].docroot, "/home/site1/public_html");
     }
 }
