@@ -45,15 +45,108 @@ export function renderOperationalConsoleHtml(): string {
 </head>
 <body>
   <section id="login-page" class="login-page" aria-labelledby="login-title">
-    <div class="login-ambient" aria-hidden="true"></div>
-    <div class="login-card">
+    <div class="login-artwork-pane" aria-hidden="true">
+      <div class="login-artwork-brand">
+        <span class="login-artwork-mark">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 4v5c0 4.2-2.8 7.5-7 9-4.2-1.5-7-4.8-7-9V7l7-4z"/><path d="M9.5 12.5l1.8 1.8 3.4-3.6"/></svg>
+        </span>
+        <span class="login-artwork-name">Honjo</span>
+      </div>
+
+      <div class="login-mesh-wrap">
+        <svg class="login-mesh-svg" viewBox="0 0 560 400" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Zero-Trust mTLS mesh connecting four webhost nodes to the central Honjo Hub">
+          <defs>
+            <pattern id="mesh-dots" width="24" height="24" patternUnits="userSpaceOnUse">
+              <circle cx="1" cy="1" r="0.9" fill="rgba(148,163,184,0.16)"/>
+            </pattern>
+            <radialGradient id="core-aura" cx="50%" cy="50%" r="50%">
+              <stop offset="0%" stop-color="#10b981" stop-opacity="0.22"/>
+              <stop offset="70%" stop-color="#10b981" stop-opacity="0.04"/>
+              <stop offset="100%" stop-color="#10b981" stop-opacity="0"/>
+            </radialGradient>
+          </defs>
+
+          <rect x="0" y="0" width="560" height="400" fill="url(#mesh-dots)"/>
+          <circle cx="280" cy="196" r="118" fill="url(#core-aura)"/>
+          <circle cx="280" cy="196" r="88" stroke="rgba(148,163,184,0.14)" stroke-width="1" stroke-dasharray="3 5"/>
+          <circle cx="280" cy="196" r="154" stroke="rgba(148,163,184,0.09)" stroke-width="1"/>
+
+          <path class="mesh-link" d="M116 98 C 178 98, 198 168, 240 184" stroke="rgba(16,185,129,0.55)" stroke-width="1.5" stroke-dasharray="5 5"/>
+          <path class="mesh-link mesh-link-delay-1" d="M444 98 C 382 98, 362 168, 320 184" stroke="rgba(16,185,129,0.55)" stroke-width="1.5" stroke-dasharray="5 5"/>
+          <path class="mesh-link mesh-link-delay-2" d="M116 296 C 178 296, 198 224, 240 208" stroke="rgba(16,185,129,0.55)" stroke-width="1.5" stroke-dasharray="5 5"/>
+          <path class="mesh-link mesh-link-delay-3" d="M444 296 C 382 296, 362 224, 320 208" stroke="rgba(16,185,129,0.55)" stroke-width="1.5" stroke-dasharray="5 5"/>
+
+          <g class="mesh-badge">
+            <rect x="148" y="106" width="66" height="18" rx="4" fill="#0f172a" stroke="#243041"/>
+            <text x="181" y="118.5" text-anchor="middle" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="8.5" letter-spacing="0.04em">mTLS 1.3</text>
+          </g>
+          <g class="mesh-badge">
+            <rect x="336" y="106" width="82" height="18" rx="4" fill="#0f172a" stroke="#243041"/>
+            <text x="377" y="118.5" text-anchor="middle" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="8.5" letter-spacing="0.04em">AGENT STREAM</text>
+          </g>
+          <g class="mesh-badge">
+            <rect x="140" y="268" width="76" height="18" rx="4" fill="#0f172a" stroke="#243041"/>
+            <text x="178" y="280.5" text-anchor="middle" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="8.5" letter-spacing="0.04em">ZERO-TRUST</text>
+          </g>
+          <g class="mesh-badge">
+            <rect x="342" y="268" width="70" height="18" rx="4" fill="#0f172a" stroke="#243041"/>
+            <text x="377" y="280.5" text-anchor="middle" fill="#34d399" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="8.5" letter-spacing="0.04em">HEALTH OK</text>
+          </g>
+
+          <g class="mesh-core">
+            <circle class="mesh-core-pulse" cx="280" cy="196" r="46" stroke="#10b981" stroke-width="1.2" opacity="0.5"/>
+            <polygon points="280,142 326,169 326,223 280,250 234,223 234,169" fill="#0f172a" stroke="#10b981" stroke-width="1.6"/>
+            <polygon points="280,153 316,174 316,218 280,239 244,218 244,174" fill="#131c28" stroke="rgba(16,185,129,0.45)" stroke-width="1"/>
+            <path d="M270 183h4.5v9.5h11V183h4.5v26h-4.5v-11h-11v11H270z" fill="#f8fafc"/>
+            <text x="280" y="268" text-anchor="middle" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.5" font-weight="600" letter-spacing="0.14em">HONJO HUB</text>
+          </g>
+
+          <g class="mesh-node">
+            <rect x="44" y="72" width="76" height="52" rx="8" fill="#111827" stroke="#334155" stroke-width="1.2"/>
+            <rect x="56" y="85" width="38" height="4" rx="2" fill="#475569"/>
+            <rect x="56" y="95" width="26" height="4" rx="2" fill="#334155"/>
+            <circle cx="106" cy="87" r="3" fill="#10b981"/>
+            <text x="56" y="114" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="8.5">webhost-01</text>
+          </g>
+          <g class="mesh-node">
+            <rect x="440" y="72" width="76" height="52" rx="8" fill="#111827" stroke="#334155" stroke-width="1.2"/>
+            <rect x="452" y="85" width="38" height="4" rx="2" fill="#475569"/>
+            <rect x="452" y="95" width="26" height="4" rx="2" fill="#334155"/>
+            <circle cx="502" cy="87" r="3" fill="#10b981"/>
+            <text x="452" y="114" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="8.5">webhost-02</text>
+          </g>
+          <g class="mesh-node">
+            <rect x="44" y="270" width="76" height="52" rx="8" fill="#111827" stroke="#334155" stroke-width="1.2"/>
+            <rect x="56" y="283" width="38" height="4" rx="2" fill="#475569"/>
+            <rect x="56" y="293" width="26" height="4" rx="2" fill="#334155"/>
+            <circle cx="106" cy="285" r="3" fill="#10b981"/>
+            <text x="56" y="312" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="8.5">webhost-03</text>
+          </g>
+          <g class="mesh-node">
+            <rect x="440" y="270" width="76" height="52" rx="8" fill="#111827" stroke="#334155" stroke-width="1.2"/>
+            <rect x="452" y="283" width="38" height="4" rx="2" fill="#475569"/>
+            <rect x="452" y="293" width="26" height="4" rx="2" fill="#334155"/>
+            <circle cx="502" cy="285" r="3" fill="#10b981"/>
+            <text x="452" y="312" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="8.5">webhost-04</text>
+          </g>
+        </svg>
+      </div>
+
+      <div class="login-artwork-copy">
+        <h2 class="login-artwork-headline">Zero-Trust Webhost Operations</h2>
+        <p class="login-artwork-sub">Unified mTLS telemetry, read-only diagnostics, and scoped fleet governance.</p>
+      </div>
+    </div>
+
+    <div class="login-form-pane">
+      <div class="login-card">
       <div class="login-brand">
         <span class="logo-mark" aria-hidden="true">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 4v5c0 4.2-2.8 7.5-7 9-4.2-1.5-7-4.8-7-9V7l7-4z"/><path d="M9.5 12.5l1.8 1.8 3.4-3.6"/></svg>
         </span>
         <div>
           <h1 id="login-title" class="login-wordmark">Honjo</h1>
-          <p class="login-subtitle">Zero-Trust Operations Console</p>
+          <p class="login-subtitle">Sign in to the Operational Console</p>
         </div>
       </div>
       <button id="btn-theme-login" type="button" class="icon-btn theme-toggle-login" aria-label="Toggle theme" title="Toggle light/dark theme">
@@ -76,6 +169,7 @@ export function renderOperationalConsoleHtml(): string {
         <p id="login-error" class="login-error" role="alert" hidden></p>
         <button id="btn-login-submit" type="submit" class="btn btn-primary login-submit">Sign in</button>
       </form>
+      </div>
     </div>
   </section>
 
