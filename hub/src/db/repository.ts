@@ -51,6 +51,12 @@ export interface DomainInventoryRecord {
   readonly webServer: string;
   readonly runtimeVersion: string | null;
   readonly vhostConfigPath: string;
+  readonly isLive?: boolean | null;
+  readonly liveReason?: string | null;
+  readonly phpRuntime?: string | null;
+  readonly phpSource?: string | null;
+  readonly sslEnabled?: boolean | null;
+  readonly certFile?: string | null;
   readonly updatedAt: Date;
 }
 
@@ -1381,7 +1387,14 @@ function mapHardwareInfo(raw: unknown): HardwareInfo | null {
 }
 
 function mapDomainRow(raw: unknown): DomainInventoryRecord {
-  const row = raw as PrismaDomainRow;
+  const row = raw as PrismaDomainRow & {
+    readonly isLive?: boolean | null;
+    readonly liveReason?: string | null;
+    readonly phpRuntime?: string | null;
+    readonly phpSource?: string | null;
+    readonly sslEnabled?: boolean | null;
+    readonly certFile?: string | null;
+  };
   return {
     id: row.id,
     nodeId: row.nodeId,
@@ -1390,6 +1403,12 @@ function mapDomainRow(raw: unknown): DomainInventoryRecord {
     webServer: row.webServer,
     runtimeVersion: row.runtimeVersion ?? null,
     vhostConfigPath: row.vhostConfigPath,
+    isLive: row.isLive ?? null,
+    liveReason: row.liveReason ?? null,
+    phpRuntime: row.phpRuntime ?? row.runtimeVersion ?? null,
+    phpSource: row.phpSource ?? null,
+    sslEnabled: row.sslEnabled ?? null,
+    certFile: row.certFile ?? null,
     updatedAt: row.updatedAt,
   };
 }
@@ -1614,12 +1633,24 @@ export class PrismaAgentRepository implements HubRepository {
             webServer: dom.web_server,
             runtimeVersion: dom.runtime_version,
             vhostConfigPath: dom.vhost_config_path,
+            isLive: dom.is_live ?? null,
+            liveReason: dom.live_reason ?? null,
+            phpRuntime: dom.php_runtime ?? dom.runtime_version ?? null,
+            phpSource: dom.php_source ?? null,
+            sslEnabled: dom.ssl_enabled ?? null,
+            certFile: dom.cert_file ?? null,
           },
           update: {
             docroot: dom.docroot,
             webServer: dom.web_server,
             runtimeVersion: dom.runtime_version,
             vhostConfigPath: dom.vhost_config_path,
+            isLive: dom.is_live ?? null,
+            liveReason: dom.live_reason ?? null,
+            phpRuntime: dom.php_runtime ?? dom.runtime_version ?? null,
+            phpSource: dom.php_source ?? null,
+            sslEnabled: dom.ssl_enabled ?? null,
+            certFile: dom.cert_file ?? null,
           },
         });
       }
@@ -4746,6 +4777,12 @@ export class InMemoryAgentRepository implements HubRepository {
         webServer: dom.web_server,
         runtimeVersion: dom.runtime_version,
         vhostConfigPath: dom.vhost_config_path,
+        isLive: dom.is_live ?? null,
+        liveReason: dom.live_reason ?? null,
+        phpRuntime: dom.php_runtime ?? dom.runtime_version ?? null,
+        phpSource: dom.php_source ?? null,
+        sslEnabled: dom.ssl_enabled ?? null,
+        certFile: dom.cert_file ?? null,
         updatedAt: now,
       });
     }

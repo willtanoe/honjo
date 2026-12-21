@@ -301,6 +301,17 @@
         "php_runtime": {
           "type": ["string", "null"],
           "maxLength": 64
+        },
+        "php_source": {
+          "type": ["string", "null"],
+          "maxLength": 64
+        },
+        "ssl_enabled": {
+          "type": ["boolean", "null"]
+        },
+        "cert_file": {
+          "type": ["string", "null"],
+          "maxLength": 4096
         }
       }
     },

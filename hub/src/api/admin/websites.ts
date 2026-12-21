@@ -37,26 +37,44 @@ export async function handleListWebsites(
       visibleCount += 1;
       const ext = d as unknown as {
         isLive?: boolean | null;
+        is_live?: boolean | null;
         liveReason?: string | null;
+        live_reason?: string | null;
         phpRuntime?: string | null;
+        php_runtime?: string | null;
         phpSource?: string | null;
+        php_source?: string | null;
+        sslEnabled?: boolean | null;
+        ssl_enabled?: boolean | null;
+        certFile?: string | null;
+        cert_file?: string | null;
       };
-      const phpRuntime = ext.phpRuntime ?? d.runtimeVersion ?? null;
+      const phpRuntime = ext.phpRuntime ?? ext.php_runtime ?? d.runtimeVersion ?? null;
       if (phpRuntime) {
         phpSet.add(phpRuntime);
       }
-      const liveReason = ext.liveReason ?? null;
+      const rawIsLive = ext.isLive ?? ext.is_live ?? null;
+      const liveReason = ext.liveReason ?? ext.live_reason ?? null;
+      const rawSsl = ext.sslEnabled ?? ext.ssl_enabled ?? null;
+      const certFile = ext.certFile ?? ext.cert_file ?? null;
       const sslEnabled =
-        typeof liveReason === "string" && liveReason.toLowerCase().includes("ssl");
+        typeof rawSsl === "boolean"
+          ? rawSsl
+          : Boolean(certFile) ||
+            (typeof liveReason === "string" && liveReason.toLowerCase().includes("ssl"));
+      const expandedDocroot = d.docroot
+        .replace(/\$VH_NAME/g, d.domain)
+        .replace(/\$VH_ROOT/g, `/home/${d.domain}`)
+        .replace(/\$SERVER_ROOT/g, "/usr/local/lsws");
       websites.push({
         node_id: nodeId,
         agent_version: agentVersion,
         domain: d.domain,
-        is_live: typeof ext.isLive === "boolean" ? ext.isLive : null,
+        is_live: typeof rawIsLive === "boolean" ? rawIsLive : null,
         live_reason: liveReason,
         php_runtime: phpRuntime,
-        php_source: ext.phpSource ?? null,
-        docroot: d.docroot,
+        php_source: ext.phpSource ?? ext.php_source ?? null,
+        docroot: expandedDocroot,
         web_server: d.webServer,
         ssl_enabled: sslEnabled,
       });

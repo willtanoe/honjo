@@ -74,6 +74,9 @@ export interface DomainInventoryItem {
   readonly is_live?: boolean | null;
   readonly live_reason?: string | null;
   readonly php_runtime?: string | null;
+  readonly php_source?: string | null;
+  readonly ssl_enabled?: boolean | null;
+  readonly cert_file?: string | null;
 }
 
 export type PackageManagerKind = "dpkg" | "apk" | "rpm";

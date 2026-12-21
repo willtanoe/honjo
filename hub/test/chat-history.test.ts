@@ -197,10 +197,15 @@ describe("Persistent Chat History & Sessions API", () => {
         domains: [
           {
             domain: "z-site.example.test",
-            docroot: "/home/z-site.example.test/public_html",
+            docroot: "/home/$VH_NAME/public_html",
             web_server: "lsws",
             runtime_version: "lsphp82",
             vhost_config_path: "/usr/local/lsws/conf/vhosts/z-site.example.test/vhconf.conf",
+            is_live: true,
+            live_reason: "docroot + ssl",
+            php_runtime: "lsphp82",
+            php_source: "vhost",
+            ssl_enabled: true,
           },
           {
             domain: "a-site.example.test",
@@ -208,6 +213,11 @@ describe("Persistent Chat History & Sessions API", () => {
             web_server: "lsws",
             runtime_version: "lsphp83",
             vhost_config_path: "/usr/local/lsws/conf/vhosts/a-site.example.test/vhconf.conf",
+            is_live: false,
+            live_reason: "empty docroot",
+            php_runtime: "lsphp83",
+            php_source: "htaccess",
+            ssl_enabled: false,
           },
         ],
         os_packages: [],
@@ -230,16 +240,32 @@ describe("Persistent Chat History & Sessions API", () => {
       });
       assert.equal(res.status, 200);
       const body = (await res.json()) as {
-        summary: { total: number };
+        summary: { total: number; live: number; inactive: number };
         webhosts: { node_id: string; site_count: number }[];
         php_runtimes: string[];
-        websites: { domain: string; php_runtime: string; docroot: string }[];
+        websites: {
+          domain: string;
+          is_live: boolean;
+          php_runtime: string;
+          php_source: string;
+          ssl_enabled: boolean;
+          docroot: string;
+        }[];
       };
       assert.equal(body.summary.total, 2);
+      assert.equal(body.summary.live, 1);
+      assert.equal(body.summary.inactive, 1);
       assert.deepEqual(body.webhosts, [{ node_id: "webhost-b", site_count: 2 }]);
       assert.deepEqual(body.php_runtimes, ["lsphp82", "lsphp83"]);
       assert.equal(body.websites[0]!.domain, "a-site.example.test");
+      assert.equal(body.websites[0]!.is_live, false);
+      assert.equal(body.websites[0]!.php_source, "htaccess");
+      assert.equal(body.websites[0]!.ssl_enabled, false);
       assert.equal(body.websites[1]!.domain, "z-site.example.test");
+      assert.equal(body.websites[1]!.is_live, true);
+      assert.equal(body.websites[1]!.php_source, "vhost");
+      assert.equal(body.websites[1]!.ssl_enabled, true);
+      assert.equal(body.websites[1]!.docroot, "/home/z-site.example.test/public_html");
     } finally {
       await close(server);
     }

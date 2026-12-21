@@ -96,6 +96,12 @@ model DomainInventory {
   webServer       String   @map("web_server")
   runtimeVersion  String?  @map("runtime_version")
   vhostConfigPath String   @map("vhost_config_path")
+  isLive          Boolean? @map("is_live")
+  liveReason      String?  @map("live_reason")
+  phpRuntime      String?  @map("php_runtime")
+  phpSource       String?  @map("php_source")
+  sslEnabled      Boolean? @map("ssl_enabled")
+  certFile        String?  @map("cert_file")
   discoveredAt    DateTime @default(now()) @map("discovered_at")
   updatedAt       DateTime @updatedAt @map("updated_at")
 
