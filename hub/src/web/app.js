@@ -4197,13 +4197,17 @@
         return;
       }
       if (ev.key === "Tab") {
+        const isElementVisible = (node) =>
+          !node.hidden &&
+          node.getClientRects().length > 0 &&
+          window.getComputedStyle(node).visibility !== "hidden";
         const activeDialog = Array.from(document.querySelectorAll('[role="dialog"][aria-modal="true"]')).find(
-          (d) => !d.hidden && (!d.parentElement || !d.parentElement.hidden) && d.offsetParent !== null,
+          (d) => isElementVisible(d) && (!d.parentElement || !d.parentElement.hidden),
         );
         if (!activeDialog) return;
         const focusable = Array.from(
           activeDialog.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'),
-        ).filter((node) => node.offsetParent !== null);
+        ).filter((node) => isElementVisible(node));
         if (focusable.length === 0) return;
         const first = focusable[0];
         const last = focusable[focusable.length - 1];

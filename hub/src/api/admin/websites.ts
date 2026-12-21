@@ -115,8 +115,11 @@ function isPrivateIpv4(ip: string): boolean {
   if (a === 127) return true; // 127.0.0.0/8 (loopback)
   if (a === 169 && b === 254) return true; // 169.254.0.0/16 (link-local / cloud metadata)
   if (a === 172 && b !== undefined && b >= 16 && b <= 31) return true; // 172.16.0.0/12
+  if (a === 192 && b === 0 && c === 2) return true; // 192.0.2.0/24 (TEST-NET-1)
   if (a === 192 && b === 168) return true; // 192.168.0.0/16
   if (a === 198 && b !== undefined && (b === 18 || b === 19)) return true; // 198.18.0.0/15 (benchmarking)
+  if (a === 198 && b === 51 && c === 100) return true; // 198.51.100.0/24 (TEST-NET-2)
+  if (a === 203 && b === 0 && c === 113) return true; // 203.0.113.0/24 (TEST-NET-3)
   if (a !== undefined && a >= 224 && a <= 239) return true; // 224.0.0.0/4 (multicast)
   if (a !== undefined && a >= 240) return true; // 240.0.0.0/4 (reserved/broadcast)
   return false;
@@ -188,9 +191,16 @@ export function isPrivateIp(ip: string): boolean {
     number,
   ];
   const allZeroPrefix = g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0;
-  // :: (unspecified) or ::1 (loopback)
-  if (allZeroPrefix && g5 === 0 && g6 === 0 && (g7 === 0 || g7 === 1)) {
-    return true;
+  // ::/96 (unspecified, loopback, and IPv4-compatible IPv6 such as ::127.0.0.1 / ::10.0.0.1)
+  if (allZeroPrefix && g5 === 0) {
+    if (g6 === 0 && (g7 === 0 || g7 === 1)) {
+      return true;
+    }
+    const a = (g6 >> 8) & 0xff;
+    const b = g6 & 0xff;
+    const c = (g7 >> 8) & 0xff;
+    const d = g7 & 0xff;
+    return isPrivateIpv4(`${a}.${b}.${c}.${d}`);
   }
   // ::ffff:0:0/96 (IPv4-mapped IPv6)
   if (allZeroPrefix && g5 === 0xffff) {
@@ -199,6 +209,10 @@ export function isPrivateIp(ip: string): boolean {
     const c = (g7 >> 8) & 0xff;
     const d = g7 & 0xff;
     return isPrivateIpv4(`${a}.${b}.${c}.${d}`);
+  }
+  // 2001:db8::/32 (documentation)
+  if (g0 === 0x2001 && g1 === 0x0db8) {
+    return true;
   }
   // fc00::/7 (unique local addresses)
   if ((g0 & 0xfe00) === 0xfc00) {

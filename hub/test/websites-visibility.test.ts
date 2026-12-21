@@ -38,7 +38,13 @@ describe("Website DNS & HTTP visibility probe", () => {
     assert.equal(isPrivateIp("fc00::1"), true);
     assert.equal(isPrivateIp("::ffff:127.0.0.1"), true);
     assert.equal(isPrivateIp("::ffff:169.254.169.254"), true);
-    assert.equal(isPrivateIp("203.0.113.10"), false);
+    assert.equal(isPrivateIp("::127.0.0.1"), true);
+    assert.equal(isPrivateIp("::10.0.0.1"), true);
+    assert.equal(isPrivateIp("192.0.2.1"), true);
+    assert.equal(isPrivateIp("198.51.100.1"), true);
+    assert.equal(isPrivateIp("203.0.113.10"), true);
+    assert.equal(isPrivateIp("2001:db8::1"), true);
+    assert.equal(isPrivateIp("93.184.216.34"), false);
 
     assert.equal(isValidHostname("example.com"), true);
     assert.equal(isValidHostname("sub.site-a.example.test"), true);
@@ -61,7 +67,7 @@ describe("Website DNS & HTTP visibility probe", () => {
       if (domain === "int.example.test") {
         return { address: "10.20.30.40", family: 4 };
       }
-      return { address: "203.0.113.25", family: 4 };
+      return { address: "93.184.216.34", family: 4 };
     };
     const mockFetch = async (url: string) => {
       if (url.includes("pub.example.test")) {
@@ -96,7 +102,7 @@ describe("Website DNS & HTTP visibility probe", () => {
     });
     assert.equal(pub.visibility, "public");
     assert.equal(pub.http_status, 200);
-    assert.equal(pub.resolved_ip, "203.0.113.25");
+    assert.equal(pub.resolved_ip, "93.184.216.34");
 
     const redir = await probeWebsiteVisibility("redir.example.test", true, {
       dnsLookup: mockDns,
@@ -213,7 +219,7 @@ describe("Website DNS & HTTP visibility probe", () => {
     const opts = {
       dnsLookup: async () => {
         dnsCalls += 1;
-        return { address: "203.0.113.50", family: 4 };
+        return { address: "93.184.216.34", family: 4 };
       },
       fetchFn: async () => ({ status: 200, headers: { get: () => null } }),
     };
@@ -286,7 +292,7 @@ describe("Website DNS & HTTP visibility probe", () => {
         if (domain === "boom.example.test") {
           throw new Error("unexpected DNS crash");
         }
-        return { address: "203.0.113.10", family: 4 };
+        return { address: "93.184.216.34", family: 4 };
       },
       fetchFn: async () => ({ status: 200, headers: { get: () => null } }),
     });
@@ -354,7 +360,7 @@ describe("Website DNS & HTTP visibility probe", () => {
         authMethod: "session",
       },
       {
-        dnsLookup: async () => ({ address: "203.0.113.10", family: 4 }),
+        dnsLookup: async () => ({ address: "93.184.216.34", family: 4 }),
         fetchFn: async () => ({ status: 200, headers: { get: () => null } }),
       },
     );

@@ -84,7 +84,7 @@ function buildSecurityHeaders(opts?: {
   }
   if (opts?.cspNonce) {
     headers["content-security-policy"] =
-      `default-src 'self'; script-src 'self' 'nonce-${opts.cspNonce}'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'`;
+      `default-src 'self'; script-src 'self' 'nonce-${opts.cspNonce}'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'`;
   }
   return headers;
 }
@@ -187,6 +187,8 @@ export function createAdminServer(config: AdminServerConfig): HttpServer {
           res,
           "text/css; charset=utf-8",
           getConsoleStylesCss(),
+          undefined,
+          { secure: isSecure },
         );
         return;
       }
@@ -195,6 +197,8 @@ export function createAdminServer(config: AdminServerConfig): HttpServer {
           res,
           "application/javascript; charset=utf-8",
           getConsoleAppJs(),
+          undefined,
+          { secure: isSecure },
         );
         return;
       }
@@ -204,6 +208,7 @@ export function createAdminServer(config: AdminServerConfig): HttpServer {
           "image/svg+xml; charset=utf-8",
           getConsoleFaviconSvg(),
           "public, max-age=86400",
+          { secure: isSecure },
         );
         return;
       }
