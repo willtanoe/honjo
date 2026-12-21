@@ -10,6 +10,7 @@ StartLimitIntervalSec=0
 Type=simple
 User=root
 Group=root
+SupplementaryGroups=lsadm
 ExecStart=/usr/local/bin/honjo-agent
 EnvironmentFile=-/etc/honjo/agent.env
 

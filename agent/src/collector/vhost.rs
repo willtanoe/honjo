@@ -279,7 +279,15 @@ fn discover_lsws_from_httpd_config(
             .config_file
             .unwrap_or_else(|| format!("/usr/local/lsws/conf/vhosts/{vh_name}/vhconf.conf"));
         let config_disk = root.join(config_rel.trim_start_matches('/'));
-        let vhconf_text = read_bounded_utf8_in_root(canon_root, &config_disk).unwrap_or_default();
+        let (vhconf_text, vhconf_perm_denied) =
+            match read_bounded_utf8_in_root(canon_root, &config_disk) {
+                Ok(text) => (text, false),
+                Err(err) => {
+                    let lower = err.to_ascii_lowercase();
+                    let denied = lower.contains("permission denied") || lower.contains("eacces");
+                    (String::new(), denied)
+                }
+            };
 
         let mut docroot: Option<String> = None;
         let mut cert_file: Option<String> = None;
@@ -330,7 +338,15 @@ fn discover_lsws_from_httpd_config(
             global_php_runtime.as_deref(),
         );
         let php_runtime = php_info.as_ref().map(|(ver, _)| ver.clone());
-        let php_source = php_info.as_ref().map(|(_, src)| String::from(*src));
+        let php_source = if vhconf_perm_denied
+            && php_info
+                .as_ref()
+                .is_some_and(|(_, src)| *src == "server_default")
+        {
+            Some(String::from("server_default_permission_denied"))
+        } else {
+            php_info.as_ref().map(|(_, src)| String::from(*src))
+        };
         for domain in domains {
             let (is_live, live_reason) =
                 evaluate_site_live_status(root, &resolved_docroot, &domain, cert_file.as_deref());
@@ -505,16 +521,32 @@ fn evaluate_site_live_status(
     cert_file: Option<&str>,
 ) -> (bool, String) {
     let docroot_disk = root.join(docroot.trim_start_matches('/'));
-    if !docroot_disk.is_dir() {
-        return (false, String::from("missing docroot"));
+    match fs::metadata(&docroot_disk) {
+        Ok(meta) => {
+            if !meta.is_dir() {
+                return (false, String::from("docroot not a directory"));
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+            // Directory exists behind a restricted /home/<user> (0750) parent.
+            return (true, String::from("docroot exists (restricted dir mode)"));
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return (false, String::from("docroot not found"));
+        }
+        Err(_) => {
+            return (false, String::from("missing docroot"));
+        }
     }
-    let has_content = fs::read_dir(&docroot_disk).ok().is_some_and(|entries| {
-        entries.flatten().any(|e| {
+    let has_content = match fs::read_dir(&docroot_disk) {
+        Ok(entries) => entries.flatten().any(|e| {
             e.file_name()
                 .to_str()
                 .is_some_and(|n| !n.is_empty() && !n.starts_with('.'))
-        })
-    });
+        }),
+        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => true,
+        Err(_) => false,
+    };
     if !has_content {
         return (false, String::from("empty docroot"));
     }
