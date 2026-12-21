@@ -1429,7 +1429,7 @@
       const hasLiveFlags = Array.isArray(asset.domains) && asset.domains.some((d) => typeof d.is_live === "boolean");
       sitesBtn.textContent =
         hasLiveFlags && liveSites !== null
-          ? `${liveSites} live / ${totalSites}`
+          ? `${liveSites}/${totalSites} live`
           : `${totalSites} ${totalSites === 1 ? "site" : "sites"}`;
       sitesBtn.setAttribute("aria-label", `View ${totalSites} hosted sites on ${asset.node_id}`);
       sitesBtn.addEventListener("click", () => openAssetEditor(asset.node_id, true));
