@@ -17,6 +17,7 @@ export interface ActiveUpdateProgress {
 
 const COMPLETED_DISPLAY_TTL_MS = 15_000;
 const FAILED_DISPLAY_TTL_MS = 60_000;
+const MAX_PROGRESS_ENTRIES = 5_000;
 
 interface InternalEntry {
   targetVersion: string;
@@ -28,6 +29,24 @@ interface InternalEntry {
 }
 
 const progressByNode = new Map<string, InternalEntry>();
+
+function pruneProgressCache(nowMs: number): void {
+  if (progressByNode.size < MAX_PROGRESS_ENTRIES) {
+    return;
+  }
+  for (const [key, entry] of progressByNode) {
+    if (entry.stage === "completed" && nowMs - entry.updatedAtMs > COMPLETED_DISPLAY_TTL_MS) {
+      progressByNode.delete(key);
+    } else if (entry.stage === "failed" && nowMs - entry.updatedAtMs > FAILED_DISPLAY_TTL_MS) {
+      progressByNode.delete(key);
+    }
+  }
+  while (progressByNode.size >= MAX_PROGRESS_ENTRIES) {
+    const oldestKey = progressByNode.keys().next().value;
+    if (oldestKey === undefined) break;
+    progressByNode.delete(oldestKey);
+  }
+}
 
 function compareVersions(a: string, b: string): number {
   const pa = a.replace(/^v/, "").split(".").map((n) => Number.parseInt(n, 10));
@@ -47,6 +66,7 @@ export function recordUpdateQueued(
   targetVersion: string,
   nowMs: number = Date.now(),
 ): void {
+  pruneProgressCache(nowMs);
   progressByNode.set(nodeId, {
     targetVersion: targetVersion.replace(/^v/, ""),
     stage: "queued",
@@ -135,6 +155,9 @@ export function recordUpdateStatus(
     updatedAtMs: nowMs,
   };
   progressByNode.set(nodeId, entry);
+  if (progressByNode.size > MAX_PROGRESS_ENTRIES) {
+    pruneProgressCache(nowMs);
+  }
   return {
     target_version: entry.targetVersion,
     stage: entry.stage,

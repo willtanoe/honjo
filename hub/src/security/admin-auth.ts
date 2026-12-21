@@ -16,6 +16,8 @@ export const ADMIN_SESSION_COOKIE_NAME = "honjo_admin_session";
 export const DEFAULT_ADMIN_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 export const ADMIN_LOGIN_MAX_FAILURES = 10;
 export const ADMIN_LOGIN_WINDOW_MS = 60_000;
+const MAX_ADMIN_SESSIONS = 1_000;
+const MAX_LOGIN_LIMITER_ENTRIES = 10_000;
 
 export interface AdminSessionMeta {
   readonly userId?: string;
@@ -105,6 +107,13 @@ export class AdminSessionStore {
     nowMs: number = Date.now(),
     meta?: AdminSessionMeta,
   ): AdminSession {
+    this.pruneExpired(nowMs);
+    while (this.sessions.size >= MAX_ADMIN_SESSIONS) {
+      const oldestToken = this.sessions.keys().next().value;
+      if (oldestToken === undefined) break;
+      const oldest = this.sessions.get(oldestToken);
+      this.deleteToken(oldestToken, oldest?.userId);
+    }
     const token = randomBytes(32).toString("base64url");
     const expiresAt = nowMs + this.ttlMs;
     const entry = {
@@ -169,6 +178,17 @@ export class AdminSessionStore {
     return count;
   }
 
+  private pruneExpired(nowMs: number): void {
+    if (this.sessions.size < MAX_ADMIN_SESSIONS) {
+      return;
+    }
+    for (const [token, session] of this.sessions) {
+      if (session.expiresAt <= nowMs) {
+        this.deleteToken(token, session.userId);
+      }
+    }
+  }
+
   private deleteToken(token: string, userId?: string): void {
     this.sessions.delete(token);
     if (userId) {
@@ -212,6 +232,18 @@ export class AdminLoginRateLimiter {
   }
 
   public recordFailure(ip: string, nowMs: number = Date.now()): void {
+    if (this.attempts.size >= MAX_LOGIN_LIMITER_ENTRIES) {
+      for (const [key, item] of this.attempts) {
+        if (nowMs - item.windowStart >= this.windowMs) {
+          this.attempts.delete(key);
+        }
+      }
+      while (this.attempts.size >= MAX_LOGIN_LIMITER_ENTRIES) {
+        const oldestKey = this.attempts.keys().next().value;
+        if (oldestKey === undefined) break;
+        this.attempts.delete(oldestKey);
+      }
+    }
     const entry = this.attempts.get(ip);
     if (!entry || nowMs - entry.windowStart >= this.windowMs) {
       this.attempts.set(ip, { count: 1, windowStart: nowMs });
@@ -255,11 +287,16 @@ export function getAdminSessionToken(req: IncomingMessage): string | null {
   return token && token.length > 0 ? token : null;
 }
 
-export function isHttpsRequest(req: IncomingMessage): boolean {
-  const forwardedProto = req.headers["x-forwarded-proto"];
-  if (typeof forwardedProto === "string") {
-    if (forwardedProto.split(",")[0]?.trim().toLowerCase() === "https") {
-      return true;
+export function isHttpsRequest(
+  req: IncomingMessage,
+  options?: { readonly trustProxy?: boolean },
+): boolean {
+  if (options?.trustProxy) {
+    const forwardedProto = req.headers["x-forwarded-proto"];
+    if (typeof forwardedProto === "string") {
+      if (forwardedProto.split(",")[0]?.trim().toLowerCase() === "https") {
+        return true;
+      }
     }
   }
   return (req.socket as { encrypted?: boolean }).encrypted === true;
@@ -298,8 +335,12 @@ export function clearAdminSessionCookie(secure: boolean): string {
   return parts.join("; ");
 }
 
-// Basic same-origin CSRF check for cookie-authenticated state-changing requests.
-export function validateCsrfRequest(req: IncomingMessage): boolean {
+// Same-origin CSRF check for cookie-authenticated state-changing requests.
+// Accepts either exact Host match or an explicitly configured HONJO_ADMIN_PUBLIC_URL allowlist.
+export function validateCsrfRequest(
+  req: IncomingMessage,
+  options?: { readonly allowedOrigins?: readonly string[] },
+): boolean {
   const origin = req.headers["origin"];
   const referer = req.headers["referer"];
   const source =
@@ -313,7 +354,24 @@ export function validateCsrfRequest(req: IncomingMessage): boolean {
   }
   try {
     const url = new URL(source);
-    return url.host === host;
+    if (url.host === host) {
+      return true;
+    }
+    const configuredPublic = (process.env["HONJO_ADMIN_PUBLIC_URL"] ?? "").trim();
+    const allowlist = [
+      ...(options?.allowedOrigins ?? []),
+      ...(configuredPublic.length > 0 ? [configuredPublic] : []),
+    ];
+    for (const allowed of allowlist) {
+      try {
+        if (new URL(allowed).origin === url.origin) {
+          return true;
+        }
+      } catch {
+        // Ignore malformed allowlist entry
+      }
+    }
+    return false;
   } catch {
     return false;
   }

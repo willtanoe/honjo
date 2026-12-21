@@ -25,7 +25,8 @@ export function getConsoleFaviconSvg(): string {
   return FAVICON_SVG;
 }
 
-export function renderOperationalConsoleHtml(): string {
+export function renderOperationalConsoleHtml(cspNonce?: string): string {
+  const nonceAttr = cspNonce ? ` nonce="${cspNonce.replace(/[^a-zA-Z0-9+/=]/g, "")}"` : "";
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -34,7 +35,7 @@ export function renderOperationalConsoleHtml(): string {
   <title>Honjo</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="stylesheet" href="/styles.css">
-  <script>
+  <script${nonceAttr}>
     try {
       var honjoTheme = localStorage.getItem("honjo-theme");
       if (honjoTheme === "light" || honjoTheme === "dark") {
@@ -185,33 +186,33 @@ export function renderOperationalConsoleHtml(): string {
       <h1 class="app-title">Honjo</h1>
     </div>
 
-    <nav class="nav-tabs" aria-label="Primary views">
-      <button id="tab-health" type="button" role="tab" aria-selected="true" class="nav-tab">
+    <nav class="nav-tabs" role="tablist" aria-label="Primary views">
+      <button id="tab-health" type="button" role="tab" aria-selected="true" aria-controls="view-health" tabindex="0" class="nav-tab">
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l2.5-6 4 12 2.5-6h5"/></svg>
         <span>Health</span>
       </button>
-      <button id="tab-inbox" type="button" role="tab" aria-selected="false" class="nav-tab">
+      <button id="tab-inbox" type="button" role="tab" aria-selected="false" aria-controls="view-inbox" tabindex="-1" class="nav-tab">
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16v12H4z"/><path d="M4 8l8 5 8-5"/></svg>
         <span>Inbox</span>
         <span id="tab-inbox-count" class="nav-count mono">0</span>
       </button>
-      <button id="tab-chat" type="button" role="tab" aria-selected="false" class="nav-tab">
+      <button id="tab-chat" type="button" role="tab" aria-selected="false" aria-controls="view-chat" tabindex="-1" class="nav-tab">
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-8 8H6l-3 2V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8z"/></svg>
         <span>Chat</span>
       </button>
-      <button id="tab-laptri" type="button" role="tab" aria-selected="false" class="nav-tab">
+      <button id="tab-laptri" type="button" role="tab" aria-selected="false" aria-controls="view-laptri" tabindex="-1" class="nav-tab">
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M9 13h6"/><path d="M9 17h4"/></svg>
         <span>Laptri</span>
       </button>
-      <button id="tab-assets" type="button" role="tab" aria-selected="false" class="nav-tab">
+      <button id="tab-assets" type="button" role="tab" aria-selected="false" aria-controls="view-assets" tabindex="-1" class="nav-tab">
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7l8-4 8 4-8 4-8-4z"/><path d="M4 12l8 4 8-4"/><path d="M4 17l8 4 8-4"/></svg>
         <span>Assets</span>
       </button>
-      <button id="tab-website" type="button" role="tab" aria-selected="false" class="nav-tab">
+      <button id="tab-website" type="button" role="tab" aria-selected="false" aria-controls="view-website" tabindex="-1" class="nav-tab">
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18"/><path d="M12 3a14 14 0 0 0 0 18"/></svg>
         <span>Website</span>
       </button>
-      <button id="tab-users" type="button" role="tab" aria-selected="false" class="nav-tab" hidden>
+      <button id="tab-users" type="button" role="tab" aria-selected="false" aria-controls="view-users" tabindex="-1" class="nav-tab" hidden>
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3 20c1.2-3 3.4-4.5 6-4.5s4.8 1.5 6 4.5"/><circle cx="17" cy="9" r="2.2"/><path d="M15.5 16c1.9.3 3.6 1.6 4.5 4"/></svg>
         <span>Users</span>
       </button>

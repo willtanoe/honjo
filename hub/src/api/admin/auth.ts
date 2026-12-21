@@ -24,6 +24,42 @@ export interface AdminAuthRequestContext {
   readonly csrfValid: boolean;
 }
 
+const DUMMY_PASSWORD_HASH = hashPassword("honjo-timing-guard-dummy-password-do-not-use");
+const bootstrapLocks = new WeakMap<HubRepository, Promise<void>>();
+
+export async function ensureInitialAdminUser(config: AdminAuthConfig): Promise<void> {
+  if (
+    !config.repository.listUsers ||
+    !config.repository.createUser ||
+    !config.repository.getUserByUsername
+  ) {
+    return;
+  }
+  const existingLock = bootstrapLocks.get(config.repository);
+  if (existingLock) {
+    await existingLock;
+    return;
+  }
+  const promise = (async () => {
+    const existingUsers = await config.repository.listUsers!();
+    if (existingUsers.length === 0) {
+      await config.repository.createUser!({
+        username: config.adminUser,
+        passwordHash: hashPassword(config.adminPassword),
+        role: "admin",
+        isActive: true,
+        allAccess: true,
+        allowedNodeIds: [],
+        allowedDomains: [],
+      });
+    }
+  })().finally(() => {
+    bootstrapLocks.delete(config.repository);
+  });
+  bootstrapLocks.set(config.repository, promise);
+  await promise;
+}
+
 function readString(
   body: unknown,
   key: string,
@@ -86,29 +122,23 @@ export async function handleAdminLogin(
     config.repository.createUser &&
     config.repository.getUserByUsername
   ) {
-    const existingUsers = await config.repository.listUsers();
-    if (existingUsers.length === 0) {
-      await config.repository.createUser({
-        username: config.adminUser,
-        passwordHash: hashPassword(config.adminPassword),
-        role: "admin",
-        isActive: true,
-        allAccess: true,
-        allowedNodeIds: [],
-        allowedDomains: [],
-      });
-    }
+    await ensureInitialAdminUser(config);
     const dbUser = await config.repository.getUserByUsername(username);
-    if (dbUser && dbUser.isActive && verifyPassword(password, dbUser.passwordHash)) {
-      authenticated = true;
-      matchedUserId = dbUser.id;
-      matchedRole = dbUser.role;
-      matchedAllAccess = dbUser.allAccess;
-      matchedNodeIds = dbUser.allowedNodeIds;
-      matchedDomains = dbUser.allowedDomains;
-      if (config.repository.updateUser) {
-        await config.repository.updateUser(dbUser.id, { lastLoginAt: now });
+    if (dbUser && dbUser.isActive) {
+      if (verifyPassword(password, dbUser.passwordHash)) {
+        authenticated = true;
+        matchedUserId = dbUser.id;
+        matchedRole = dbUser.role;
+        matchedAllAccess = dbUser.allAccess;
+        matchedNodeIds = dbUser.allowedNodeIds;
+        matchedDomains = dbUser.allowedDomains;
+        if (config.repository.updateUser) {
+          await config.repository.updateUser(dbUser.id, { lastLoginAt: now });
+        }
       }
+    } else {
+      // Constant-work dummy scrypt verification prevents username/status timing enumeration.
+      verifyPassword(password, DUMMY_PASSWORD_HASH);
     }
   } else {
     authenticated = verifyAdminCredentials(

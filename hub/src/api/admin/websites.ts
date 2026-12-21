@@ -47,6 +47,7 @@ export interface ListWebsitesOptions {
 }
 
 const VISIBILITY_CACHE_TTL_MS = 10 * 60 * 1000;
+const MAX_VISIBILITY_CACHE_SIZE = 10_000;
 const DEFAULT_PROBE_CONCURRENCY = 8;
 const PROBE_TIMEOUT_MS = 4000;
 
@@ -54,6 +55,22 @@ const visibilityCache = new Map<
   string,
   { readonly expiresAt: number; readonly value: WebsiteVisibilityProbe }
 >();
+
+function pruneVisibilityCache(nowMs: number): void {
+  if (visibilityCache.size < MAX_VISIBILITY_CACHE_SIZE) {
+    return;
+  }
+  for (const [k, v] of visibilityCache) {
+    if (v.expiresAt <= nowMs) {
+      visibilityCache.delete(k);
+    }
+  }
+  while (visibilityCache.size >= MAX_VISIBILITY_CACHE_SIZE) {
+    const oldestKey = visibilityCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    visibilityCache.delete(oldestKey);
+  }
+}
 
 export function resetVisibilityCache(): void {
   visibilityCache.clear();
@@ -353,6 +370,7 @@ export async function probeWebsiteVisibility(
 
   const probedAt = new Date(nowMs).toISOString();
   const save = (value: WebsiteVisibilityProbe): WebsiteVisibilityProbe => {
+    pruneVisibilityCache(nowMs);
     visibilityCache.set(key, { expiresAt: nowMs + VISIBILITY_CACHE_TTL_MS, value });
     return value;
   };

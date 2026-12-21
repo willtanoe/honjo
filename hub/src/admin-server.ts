@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import {
   createServer as createHttpServer,
@@ -6,6 +6,7 @@ import {
   type ServerResponse,
 } from "node:http";
 import {
+  ensureInitialAdminUser,
   handleAdminLogin,
   handleAdminLogout,
   handleAdminMe,
@@ -68,6 +69,26 @@ export interface AdminServerConfig {
   readonly releases?: ReleasesApiOptions;
 }
 
+function buildSecurityHeaders(opts?: {
+  readonly secure?: boolean;
+  readonly cspNonce?: string;
+}): Record<string, string> {
+  const headers: Record<string, string> = {
+    "x-content-type-options": "nosniff",
+    "x-frame-options": "DENY",
+    "referrer-policy": "no-referrer",
+    "permissions-policy": "camera=(), microphone=(), geolocation=()",
+  };
+  if (opts?.secure || process.env["NODE_ENV"] === "production") {
+    headers["strict-transport-security"] = "max-age=31536000; includeSubDomains";
+  }
+  if (opts?.cspNonce) {
+    headers["content-security-policy"] =
+      `default-src 'self'; script-src 'self' 'nonce-${opts.cspNonce}'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'`;
+  }
+  return headers;
+}
+
 function writeJsonWithHeaders(
   res: ServerResponse,
   response: {
@@ -75,17 +96,14 @@ function writeJsonWithHeaders(
     readonly body: Record<string, unknown>;
     readonly headers?: Readonly<Record<string, string | string[]>>;
   },
+  opts?: { readonly secure?: boolean },
 ): void {
-  if (!response.headers) {
-    writeJson(res, response.statusCode, response.body);
-    return;
-  }
   const serialized = JSON.stringify(response.body);
   res.writeHead(response.statusCode, {
     "content-type": "application/json; charset=utf-8",
     "content-length": Buffer.byteLength(serialized, "utf8"),
-    "x-content-type-options": "nosniff",
-    ...response.headers,
+    ...buildSecurityHeaders(opts),
+    ...(response.headers ?? {}),
   });
   res.end(serialized);
 }
@@ -95,12 +113,12 @@ function writeStaticAsset(
   contentType: string,
   content: string,
   cacheControl?: string,
+  opts?: { readonly secure?: boolean; readonly cspNonce?: string },
 ): void {
   res.writeHead(200, {
     "content-type": contentType,
     "content-length": Buffer.byteLength(content, "utf8"),
-    "x-content-type-options": "nosniff",
-    "x-frame-options": "DENY",
+    ...buildSecurityHeaders(opts),
     ...(cacheControl ? { "cache-control": cacheControl } : {}),
   });
   res.end(content);
@@ -135,22 +153,32 @@ export function createAdminServer(config: AdminServerConfig): HttpServer {
     loginLimiter,
     repository,
   };
+  const trustProxy = process.env["HONJO_TRUST_PROXY"] === "1";
+
+  // Seed initial admin account once outside the hot login path.
+  void ensureInitialAdminUser(authConfig).catch(() => {
+    // Retry lazily on login if startup DB isn't ready yet.
+  });
 
   return createHttpServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? "/", "http://localhost");
       const pathname = url.pathname;
+      const isSecure = isHttpsRequest(req, { trustProxy });
 
       if (pathname.startsWith("/api/agent/")) {
-        writeJson(res, 404, { error: "not_found" });
+        writeJsonWithHeaders(res, { statusCode: 404, body: { error: "not_found" } }, { secure: isSecure });
         return;
       }
 
       if (req.method === "GET" && pathname === "/") {
+        const cspNonce = randomBytes(16).toString("base64");
         writeStaticAsset(
           res,
           "text/html; charset=utf-8",
-          renderOperationalConsoleHtml(),
+          renderOperationalConsoleHtml(cspNonce),
+          undefined,
+          { secure: isSecure, cspNonce },
         );
         return;
       }
@@ -357,7 +385,7 @@ export function createAdminServer(config: AdminServerConfig): HttpServer {
       }
 
       const sessionToken = getAdminSessionToken(req);
-      const secure = isHttpsRequest(req);
+      const secure = isSecure;
       const clientIp =
         (typeof req.socket.remoteAddress === "string" && req.socket.remoteAddress) ||
         "unknown";
@@ -488,13 +516,13 @@ export function createAdminServer(config: AdminServerConfig): HttpServer {
         res.writeHead(response.statusCode, {
           "content-type": contentType,
           "content-length": payload.length,
-          "x-content-type-options": "nosniff",
+          ...buildSecurityHeaders({ secure }),
           ...(response.headers ?? {}),
         });
         res.end(payload);
         return;
       }
-      writeJsonWithHeaders(res, response);
+      writeJsonWithHeaders(res, response, { secure });
     } catch (err) {
       if (err instanceof PayloadTooLargeError) {
         writeJson(
