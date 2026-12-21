@@ -176,15 +176,52 @@ jobs:
           fi
           echo "Static binary verified: $FILE_INFO"
 
+      - name: Stage raw static binary
+        run: |
+          set -euo pipefail
+          rm -rf raw-bin
+          mkdir -p raw-bin
+          install -m 0755 "agent/target/$TARGET/release/honjo-agent" "raw-bin/$BINARY_NAME"
+
+      - name: Upload raw agent binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: honjo-agent-raw-bin
+          path: raw-bin/*
+          if-no-files-found: error
+
+  package-and-sign:
+    name: Package and sign release artifacts
+    needs:
+      - validate-version
+      - hub-check
+      - agent-build
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.validate-version.outputs.version }}
+      TARGET: x86_64-unknown-linux-musl
+      BINARY_NAME: honjo-agent-linux-x86_64-musl
+      TARBALL_NAME: honjo-agent-linux-x86_64-musl.tar.gz
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Download raw agent binary
+        uses: actions/download-artifact@v8
+        with:
+          name: honjo-agent-raw-bin
+          path: raw-bin
+
       - name: Package release artifacts
         env:
           HONJO_RELEASE_PUBKEY: ${{ secrets.HONJO_RELEASE_PUBKEY || vars.HONJO_RELEASE_PUBKEY }}
           HONJO_RELEASE_PRIVATE_KEY_PEM: ${{ secrets.HONJO_RELEASE_PRIVATE_KEY_PEM }}
+          REF_TYPE: ${{ github.ref_type }}
         run: |
           set -euo pipefail
           rm -rf dist package
           mkdir -p dist package
-          install -m 0755 "agent/target/$TARGET/release/honjo-agent" "dist/$BINARY_NAME"
+          install -m 0755 "raw-bin/$BINARY_NAME" "dist/$BINARY_NAME"
 
           # Systemd unit and agent env template for operators installing from the release tarball.
           cp deploy/honjo-agent.service "package/honjo-agent.service"
@@ -201,7 +238,7 @@ jobs:
           HONJO_HEALTH_WATCH_INTERVAL_SECS=15
           HONJO_INVENTORY_INTERVAL_SECS=1800
           HONJO_POLL_INTERVAL_SECS=5
-          HONJO_MONITORED_SERVICES=lsws,nginx,mariadb
+          HONJO_MONITORED_SERVICES=auto
           HONJO_HEALTH_ALERT_COOLDOWN_SECS=300
           HONJO_INSTALL_DIR=/usr/local/bin
           EOF
@@ -221,8 +258,12 @@ jobs:
           const crypto = require("node:crypto");
           const fs = require("node:fs");
           const pem = (process.env.HONJO_RELEASE_PRIVATE_KEY_PEM || "").replace(/\\n/g, "\n").trim();
+          const isTag = process.env.REF_TYPE === "tag";
           if (!pem) {
-            console.log("::notice::HONJO_RELEASE_PRIVATE_KEY_PEM is not configured; manifest.sig was not generated. Sign manifest.json locally with the release Ed25519 key before enabling auto-update.");
+            if (isTag) {
+              throw new Error("HONJO_RELEASE_PRIVATE_KEY_PEM is required for tag releases (fail-closed).");
+            }
+            console.log("::notice::HONJO_RELEASE_PRIVATE_KEY_PEM is not configured; manifest.sig was not generated for this manual workflow run.");
             process.exit(0);
           }
           const key = crypto.createPrivateKey(pem);
@@ -267,7 +308,7 @@ jobs:
     needs:
       - validate-version
       - hub-check
-      - agent-build
+      - package-and-sign
     runs-on: ubuntu-latest
     permissions:
       contents: write
