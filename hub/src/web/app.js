@@ -2334,7 +2334,7 @@
     try {
       const result = await apiCall("/api/admin/updates/rollout", {
         method: "POST",
-        body: { node_ids: nodeIds, confirm: true, auto_sync: true },
+        body: JSON.stringify({ node_ids: nodeIds, confirm: true, auto_sync: true }),
       });
       if (button) {
         button.textContent = `Queued v${result.version}`;

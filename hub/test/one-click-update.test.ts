@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -239,6 +239,13 @@ describe("One-Click Agent Update rollout", () => {
       assert.equal(manifest.version, "0.2.3");
       assert.equal(manifest.node_id, "webhost-01");
       assert.ok(typeof manifest.signature === "string" && manifest.signature.length > 0);
+
+      // Guard against passing a raw object to apiCall() (would serialize as "[object Object]").
+      const appJs = readFileSync(new URL("../src/web/app.js", import.meta.url), "utf8");
+      assert.match(
+        appJs,
+        /apiCall\("\/api\/admin\/updates\/rollout",\s*\{\s*method:\s*"POST",\s*body:\s*JSON\.stringify\(/,
+      );
     } finally {
       await close(server);
       rmSync(releasesDir, { recursive: true, force: true });
