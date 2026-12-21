@@ -71,6 +71,7 @@ Isi variabel sesuai template di [deploy/.env.example](deploy/.env.example):
 | | `HONJO_AGENT_PUBLIC_URL` | URL mTLS Agent yang ditulis ke `agent.env` (misal `https://honjo.example.com:8443`) |
 | | `HONJO_CA_KEY` | Path private key CA Hub untuk menandatangani CSR node baru |
 | | `HONJO_RELEASES_DIR` | Default `./storage/releases` (tempat binary agent dan `SHA256SUMS`) |
+| | `HONJO_GITHUB_REPO`, `HONJO_GITHUB_TOKEN` | Sumber sync GitHub Releases (default `willtanoe/honjo`; token opsional untuk repo private, hanya dibaca di server Hub) |
 | Ed25519 signing | `HONJO_JOB_SIGNING_PRIVATE_KEY_PEM`, `HONJO_JOB_SIGNING_PUBLIC_KEY_PEM` | Simpan persisten di secret manager; jangan buat ulang tiap restart |
 | | `HONJO_RELEASE_SIGNING_PRIVATE_KEY_PEM`, `HONJO_RELEASE_SIGNING_PUBLIC_KEY_PEM` | Opsional bila memakai self-update lewat Hub |
 | Health dan laporan | `HONJO_OFFLINE_THRESHOLD_SECS` | Default `180` |
@@ -146,8 +147,9 @@ Buka port `8443/tcp` (jalur Agent mTLS) hanya dari IP atau jaringan webhost. Bia
 
 1. Buka Operational Console, lalu masuk ke tab Health atau Assets.
 2. Klik `+ Add Webhost` untuk membuka drawer enrollment.
-3. Isi `Node ID` (misal `webhost-04`), daftar `Monitored Services`, dan pilih `Token TTL` (`15 minutes` atau `1 hour`).
-4. Klik `Generate Install Command`, salin perintahnya, lalu jalankan di server target:
+3. Jika bagian Agent Binary Mirror masih kosong, klik `Sync Latest Release` (atau jalankan `npm run sync-release` di folder `hub/`). Hub akan mengunduh binary dari GitHub Releases dan memverifikasi SHA-256 sebelum menyimpannya ke `HONJO_RELEASES_DIR`.
+4. Isi `Node ID` (misal `webhost-04`), daftar `Monitored Services` (opsional, default `auto`), dan pilih `Token TTL` (`15 minutes` atau `1 hour`).
+5. Klik `Generate Install Command`, salin perintahnya, lalu jalankan di server target:
 
 ```bash
 curl -fsSL https://honjo.example.com/enroll/<TOKEN>/install.sh | sudo bash
@@ -330,7 +332,7 @@ Tambahkan di Settings, lalu Secrets and variables, lalu Actions:
 
 ### Checklist dan trigger rilis
 
-Sebelum membuat tag, pastikan `version` di [agent/Cargo.toml](agent/Cargo.toml) (saat ini `0.2.0`) sama dengan nomor tag tanpa awalan `v`. Jalankan seluruh pengecekan lokal (Hub dan Agent), pastikan Secrets/Variables di atas sudah terisi, dan cek bahwa [deploy/honjo-agent.service](deploy/honjo-agent.service) serta [deploy/.env.example](deploy/.env.example) masih sesuai.
+Sebelum membuat tag, pastikan `version` di [agent/Cargo.toml](agent/Cargo.toml) (saat ini `0.2.1`) sama dengan nomor tag tanpa awalan `v`. Jalankan seluruh pengecekan lokal (Hub dan Agent), pastikan Secrets/Variables di atas sudah terisi, dan cek bahwa [deploy/honjo-agent.service](deploy/honjo-agent.service) serta [deploy/.env.example](deploy/.env.example) masih sesuai.
 
 ```bash
 git checkout main
