@@ -11,6 +11,7 @@ import type {
 import {
   evaluateProposedPlan,
   validateScopedDiagnosticCall,
+  type VaultJobScope,
 } from "../policy/policy-engine.ts";
 import {
   computePreconditionDigestForPlan,
@@ -218,6 +219,7 @@ export async function executeScopedChatTurn(
     readonly diagnosticWaitMs?: number;
     readonly pollIntervalMs?: number;
     readonly userRole?: "admin" | "operator" | "viewer";
+    readonly canGenerateFleetReports?: boolean;
   },
 ): Promise<ScopedChatTurnResult> {
   const session = await repository.getChatSession(sessionId);
@@ -351,13 +353,6 @@ export async function executeScopedChatTurn(
     }
   }
 
-  const lowerMsg = trimmedMsg.toLowerCase();
-  const matchedHostedDomain =
-    isWebhostWideSession && asset
-      ? asset.domains.find((d) => matchesExactDomainBoundary(lowerMsg, d.domain.toLowerCase())) ??
-        null
-      : null;
-
   for (const call of isGeneralSession ? [] : llmOut.diagnostic_calls) {
     if (isViewer && !VIEWER_ALLOWED_TOOLS.has(call.tool)) {
       rejectedDiagnostics.push(
@@ -365,17 +360,15 @@ export async function executeScopedChatTurn(
       );
       continue;
     }
-    const isHostWideTool =
-      call.tool === "check_persistence" || call.tool === "check_node_services";
-    if (isWebhostWideSession && !isHostWideTool && !matchedHostedDomain) {
+    const isHostWideTool = call.tool === "check_persistence";
+    if (isWebhostWideSession && !isHostWideTool) {
       rejectedDiagnostics.push(
-        `${call.tool}: webhost-wide scope requires a focus_domain for this tool; only check_persistence and check_node_services are permitted host-wide`,
+        `${call.tool}: webhost-wide scope requires a focus_domain; only check_persistence is permitted host-wide`,
       );
       continue;
     }
 
-    // Webhost-wide mode permits host-level check_persistence/check_node_services, or read-only
-    // inspection of a domain that is explicitly present in this node's inventory and mentioned by the user.
+    // Webhost-wide mode permits ONLY host-level check_persistence without a focus_domain lock.
     const scope =
       isWebhostWideSession && isHostWideTool
         ? {
@@ -383,17 +376,11 @@ export async function executeScopedChatTurn(
             docroot: "/",
             vhostConfigPath: "/etc/hosts",
           }
-        : isWebhostWideSession && matchedHostedDomain
-          ? {
-              domain: matchedHostedDomain.domain,
-              docroot: matchedHostedDomain.docroot,
-              vhostConfigPath: matchedHostedDomain.vhostConfigPath,
-            }
-          : {
-              domain: session.domain,
-              docroot: session.scopedDocroot,
-              vhostConfigPath: session.vhostConfigPath,
-            };
+        : {
+            domain: session.domain,
+            docroot: session.scopedDocroot,
+            vhostConfigPath: session.vhostConfigPath,
+          };
     const scopeCheck = validateScopedDiagnosticCall(call.tool, call.args, scope);
     if (!scopeCheck.ok) {
       rejectedDiagnostics.push(`${call.tool}: ${scopeCheck.reason}`);
@@ -474,25 +461,31 @@ export async function executeScopedChatTurn(
         )
         .map((p) => p.name),
     );
-    const vaultJobNodes = new Map<string, string>();
+    const vaultJobNodes = new Map<string, VaultJobScope>();
     if (
       llmOut.proposed_plan.action_type === "restore_vault" &&
       llmOut.proposed_plan.action_params.vault_job_id
     ) {
       const vaultJob = await repository.getAccJob(llmOut.proposed_plan.action_params.vault_job_id);
       if (vaultJob) {
-        vaultJobNodes.set(vaultJob.id, vaultJob.nodeId);
+        vaultJobNodes.set(vaultJob.id, {
+          nodeId: vaultJob.nodeId,
+          domain: vaultJob.domain,
+        });
       }
     }
-    const policy = evaluateProposedPlan(llmOut.proposed_plan, {
-      domainDocroots,
-      nodeId: session.nodeId,
-      siteCount,
-      validatedDryRunPackages,
-      vaultJobNodes,
-    });
     const planDomain =
       (hasFocusDomain ? session.domain : llmOut.proposed_plan.domain) ?? null;
+    const policy = evaluateProposedPlan(
+      { ...llmOut.proposed_plan, domain: planDomain },
+      {
+        domainDocroots,
+        nodeId: session.nodeId,
+        siteCount,
+        validatedDryRunPackages,
+        vaultJobNodes,
+      },
+    );
 
     let digestOutcome: PreconditionDigestOutcome | null = null;
     if (policy.allowed) {
@@ -655,6 +648,7 @@ export async function executeScopedChatTurn(
 
   const reportArtifacts: ReportArtifactRecord[] = [];
   const reportCalls = llmOut.report_calls ?? [];
+  const canGenerateFleetReports = options?.canGenerateFleetReports === true;
   const sawCurrentTurnUntrustedTool =
     queuedDiagnostics.length > 0 || collectedResults.length > 0;
   const sawPriorUntrustedToolResult = session.messages.some(
@@ -663,7 +657,25 @@ export async function executeScopedChatTurn(
   const sawUntrustedToolResult =
     sawPriorUntrustedToolResult || sawCurrentTurnUntrustedTool;
   const explicitReportRequest = EXPLICIT_REPORT_REQUEST_RE.test(trimmedMsg);
-  if (reportCalls.length > 0 && sawCurrentTurnUntrustedTool) {
+  if (reportCalls.length > 0 && !canGenerateFleetReports) {
+    const reason = "fleet-wide Laptri reports require admin or all_access permissions";
+    rejectedDiagnostics.push(`generate_laptri_xlsx: ${reason}`);
+    await repository.appendAuditLog(
+      {
+        actorType: "system",
+        actorId: "policy_engine",
+        action: "policy.report_rejected",
+        nodeId: session.nodeId || null,
+        metadataJson: {
+          session_id: session.id,
+          user_role: options?.userRole ?? "unknown",
+          requested_count: reportCalls.length,
+          reason,
+        },
+      },
+      now,
+    );
+  } else if (reportCalls.length > 0 && sawCurrentTurnUntrustedTool) {
     rejectedDiagnostics.push(
       "generate_laptri_xlsx: blocked report generation in the same turn as diagnostic tool execution/output",
     );

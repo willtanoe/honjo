@@ -475,7 +475,7 @@ describe("Persistent Chat History & Sessions API", () => {
     };
 
     const webhostSession = await startWebhostChatSession(repo, "webhost-guard", null, "admin");
-    // Fuzzy match "portal" (label only) must NOT authorize site-scoped tool call.
+    // Webhost-wide mode rejects site-level tools even when full domain is mentioned (requires focus_domain).
     const fuzzyTurn = await executeScopedChatTurn(
       repo,
       guardLlm,
@@ -483,24 +483,77 @@ describe("Persistent Chat History & Sessions API", () => {
       "cek laporan portal dong",
       "admin",
       new Date(),
-      { diagnosticWaitMs: 0 },
+      { diagnosticWaitMs: 0, canGenerateFleetReports: true },
     );
     assert.equal(fuzzyTurn.queuedDiagnostics.length, 0);
     assert.ok(fuzzyTurn.rejectedDiagnostics.some((r) => r.includes("focus_domain")));
 
-    // Explicit full domain matches, queues diagnostic, and blocks same-turn report_calls.
-    const exactTurn = await executeScopedChatTurn(
+    const wideFullDomainTurn = await executeScopedChatTurn(
       repo,
       guardLlm,
       webhostSession.id,
       "cek laporan portal.example.test",
       "admin",
       new Date(),
-      { diagnosticWaitMs: 0 },
+      { diagnosticWaitMs: 0, canGenerateFleetReports: true },
+    );
+    assert.equal(wideFullDomainTurn.queuedDiagnostics.length, 0);
+    assert.ok(wideFullDomainTurn.rejectedDiagnostics.some((r) => r.includes("focus_domain")));
+
+    // Focused domain session queues diagnostic and blocks same-turn report_calls.
+    const focusedSession = await startWebhostChatSession(
+      repo,
+      "webhost-guard",
+      "portal.example.test",
+      "admin",
+    );
+    const exactTurn = await executeScopedChatTurn(
+      repo,
+      guardLlm,
+      focusedSession.id,
+      "cek laporan portal.example.test",
+      "admin",
+      new Date(),
+      { diagnosticWaitMs: 0, canGenerateFleetReports: true },
     );
     assert.equal(exactTurn.queuedDiagnostics.length, 1);
     assert.equal(exactTurn.reportArtifacts.length, 0);
     assert.ok(exactTurn.rejectedDiagnostics.some((r) => r.includes("same turn")));
+
+    // Viewer / scoped operator report_calls are blocked before drafter/aggregator runs.
+    let drafterCalled = false;
+    const reportOnlyLlm: LlmProviderClient = {
+      async triageTelemetry() {
+        throw new Error("unused");
+      },
+      async runScopedChatTurn() {
+        return {
+          reply: "Attempting fleet report",
+          diagnostic_calls: [],
+          proposed_plan: null,
+          report_calls: [
+            { period_start: "2026-10-01", period_end: "2026-12-31", title: "Blocked Report" },
+          ],
+        };
+      },
+      async draftLaptriNarrative() {
+        drafterCalled = true;
+        throw new Error("drafter must not be called for scoped users");
+      },
+    };
+    const blockedTurn = await executeScopedChatTurn(
+      repo,
+      reportOnlyLlm,
+      focusedSession.id,
+      "buatkan laptri Q4 2026",
+      "scoped-op",
+      new Date(),
+      { diagnosticWaitMs: 0, userRole: "operator", canGenerateFleetReports: false },
+    );
+    assert.equal(blockedTurn.reportArtifacts.length, 0);
+    assert.equal(drafterCalled, false);
+    assert.ok(blockedTurn.rejectedDiagnostics.some((r) => r.includes("admin or all_access")));
+    assert.ok(repo.auditLogs.some((l) => l.action === "policy.report_rejected"));
 
     // Reject >8 diagnostic tool calls in one turn.
     const tooManyLlm: LlmProviderClient = {

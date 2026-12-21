@@ -406,6 +406,7 @@ export async function handlePostChatMessage(
   if (scope.role === null || !canAccessChatSessionScope(existingSession, admin)) {
     return forbiddenResponse("This chat session is outside your access scope.");
   }
+  const canGenerateFleetReports = scope.role === "admin" || scope.allAccess;
 
   const bodyObj =
     typeof rawBody === "object" && rawBody !== null
@@ -426,7 +427,10 @@ export async function handlePostChatMessage(
       message,
       admin.adminId,
       new Date(),
-      { userRole: scope.role ?? "viewer" },
+      {
+        userRole: scope.role ?? "viewer",
+        canGenerateFleetReports,
+      },
     );
 
     return {
