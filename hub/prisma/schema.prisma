@@ -355,6 +355,22 @@ model ItopBaselineRow {
   @@map("itop_baseline_rows")
 }
 
+model EnrollmentToken {
+  id                String    @id @default(uuid()) @map("id")
+  nodeId            String    @map("node_id")
+  tokenHash         String    @unique @map("token_hash")
+  monitoredServices String?   @map("monitored_services")
+  createdBy         String    @map("created_by")
+  expiresAt         DateTime  @map("expires_at")
+  usedAt            DateTime? @map("used_at")
+  usedFromIp        String?   @map("used_from_ip")
+  createdAt         DateTime  @default(now()) @map("created_at")
+
+  @@index([nodeId, createdAt])
+  @@index([expiresAt])
+  @@map("enrollment_tokens")
+}
+
 model AuditLog {
   id           String   @id @default(uuid()) @map("id")
   actorType    String   @map("actor_type") // agent | admin | system

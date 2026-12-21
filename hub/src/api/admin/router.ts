@@ -21,6 +21,10 @@ import {
   handlePatchItopAsset,
   handleUploadItopBaseline,
 } from "./itop.ts";
+import {
+  handleCreateEnrollment,
+  handleListEnrollments,
+} from "./enrollments.ts";
 import { handleGetHealth, handleListHealthAlerts } from "./health.ts";
 import { handleDownloadReport, handleListReports } from "./reports.ts";
 import { handleAdminRunTriage } from "./triage.ts";
@@ -41,6 +45,7 @@ export interface AdminRouterDeps {
   readonly repository: HubRepository;
   readonly signer: Ed25519BundleSigner;
   readonly llmClient: LlmProviderClient;
+  readonly enrollmentPublicUrl?: string;
 }
 
 export async function routeAdminApiRequest(
@@ -58,6 +63,19 @@ export async function routeAdminApiRequest(
 
   if (pathname === "/api/admin/health/alerts" && method === "GET") {
     return handleListHealthAlerts(deps.repository, url.searchParams.get("status"));
+  }
+
+  if (pathname === "/api/admin/enrollments" && method === "POST") {
+    return handleCreateEnrollment(
+      admin,
+      parsedBody,
+      deps.repository,
+      deps.enrollmentPublicUrl ?? "http://127.0.0.1:8080",
+    );
+  }
+
+  if (pathname === "/api/admin/enrollments" && method === "GET") {
+    return handleListEnrollments(deps.repository);
   }
 
   if (pathname === "/api/admin/acc/jobs" && method === "GET") {

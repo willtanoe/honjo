@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import {
   createServer as createHttpServer,
   type Server as HttpServer,
@@ -10,6 +11,16 @@ import {
 } from "./api/admin/auth.ts";
 import { routeAdminApiRequest } from "./api/admin/router.ts";
 import { createDefaultHubRepository, type HubRepository } from "./db/repository.ts";
+import {
+  DEFAULT_MONITORED_SERVICES,
+  type EnrollmentConfig,
+  EnrollmentRateLimiter,
+  hashEnrollmentToken,
+  isValidCsrPem,
+  renderEnrollmentInstallScript,
+  resolveReleaseArtifact,
+  signEnrollmentCsr,
+} from "./engine/enrollment/service.ts";
 import type { LlmProviderClient } from "./engine/llm/client.ts";
 import type { Ed25519BundleSigner } from "./engine/signer/ed25519.ts";
 import {
@@ -48,6 +59,7 @@ export interface AdminServerConfig {
   readonly repository?: HubRepository;
   readonly signer: Ed25519BundleSigner;
   readonly llmClient: LlmProviderClient;
+  readonly enrollment?: EnrollmentConfig;
 }
 
 function writeJsonWithHeaders(
@@ -103,6 +115,10 @@ export function createAdminServer(config: AdminServerConfig): HttpServer {
   }
   const sessions = new AdminSessionStore();
   const loginLimiter = new AdminLoginRateLimiter();
+  const enrollLimiter = new EnrollmentRateLimiter(30, 60_000);
+  const enrollmentReleaseRegex = /^\/enroll\/releases\/([^/]+)$/;
+  const enrollmentScriptRegex = /^\/enroll\/([^/]+)\/install\.sh$/;
+  const enrollmentExchangeRegex = /^\/enroll\/([^/]+)\/exchange$/;
   const authConfig = {
     adminUser,
     adminPassword,
@@ -143,6 +159,158 @@ export function createAdminServer(config: AdminServerConfig): HttpServer {
           "application/javascript; charset=utf-8",
           getConsoleAppJs(),
         );
+        return;
+      }
+
+      if (pathname.startsWith("/enroll/")) {
+        const clientIp =
+          (typeof req.socket.remoteAddress === "string" && req.socket.remoteAddress) ||
+          "unknown";
+        if (!enrollLimiter.checkAndRecord(clientIp)) {
+          writeJson(res, 429, { error: "rate_limited" });
+          return;
+        }
+        const enrollConfig = config.enrollment;
+        if (!enrollConfig) {
+          writeJson(res, 503, { error: "enrollment_not_configured" });
+          return;
+        }
+
+        const releaseMatch = enrollmentReleaseRegex.exec(pathname);
+        if (releaseMatch?.[1] && req.method === "GET") {
+          const rawFilename = releaseMatch[1];
+          let decoded = rawFilename;
+          try {
+            decoded = decodeURIComponent(rawFilename);
+          } catch {
+            writeJson(res, 400, { error: "invalid_filename" });
+            return;
+          }
+          const resolved = resolveReleaseArtifact(
+            decoded,
+            enrollConfig.releasesDir,
+            enrollConfig.fallbackServicePath,
+          );
+          if ("error" in resolved) {
+            if (resolved.error === "invalid_filename") {
+              writeJson(res, 400, { error: "invalid_filename" });
+            } else {
+              writeJson(res, 404, {
+                error: "release_artifact_not_found",
+                filename: decoded,
+                message: `Place ${decoded} inside HONJO_RELEASES_DIR (${enrollConfig.releasesDir}).`,
+              });
+            }
+            return;
+          }
+          const content = readFileSync(resolved.path);
+          res.writeHead(200, {
+            "content-type": resolved.contentType,
+            "content-length": content.length,
+            "x-content-type-options": "nosniff",
+          });
+          res.end(content);
+          return;
+        }
+
+        const scriptMatch = enrollmentScriptRegex.exec(pathname);
+        if (scriptMatch?.[1] && req.method === "GET") {
+          if (!repository.getEnrollmentTokenByHash) {
+            writeJson(res, 501, { error: "enrollment_not_supported" });
+            return;
+          }
+          const rawToken = scriptMatch[1];
+          const tokenHash = hashEnrollmentToken(rawToken);
+          const tokenRecord = await repository.getEnrollmentTokenByHash(tokenHash);
+          const now = new Date();
+          if (!tokenRecord || tokenRecord.usedAt !== null || tokenRecord.expiresAt.getTime() <= now.getTime()) {
+            writeJson(res, tokenRecord?.usedAt ? 410 : 404, {
+              error: tokenRecord?.usedAt ? "enrollment_token_used" : "enrollment_token_invalid_or_expired",
+            });
+            return;
+          }
+          const script = renderEnrollmentInstallScript({
+            publicUrl: enrollConfig.publicUrl,
+            agentPublicUrl: enrollConfig.agentPublicUrl,
+            token: rawToken,
+            nodeId: tokenRecord.nodeId,
+            monitoredServices: tokenRecord.monitoredServices ?? DEFAULT_MONITORED_SERVICES,
+          });
+          res.writeHead(200, {
+            "content-type": "text/x-shellscript; charset=utf-8",
+            "content-length": Buffer.byteLength(script, "utf8"),
+            "cache-control": "no-store",
+            "x-content-type-options": "nosniff",
+          });
+          res.end(script);
+          return;
+        }
+
+        const exchangeMatch = enrollmentExchangeRegex.exec(pathname);
+        if (exchangeMatch?.[1] && req.method === "POST") {
+          if (!repository.consumeEnrollmentToken || !repository.getEnrollmentTokenByHash) {
+            writeJson(res, 501, { error: "enrollment_not_supported" });
+            return;
+          }
+          if (!enrollConfig.caCertPem || !enrollConfig.caKeyPem) {
+            writeJson(res, 503, { error: "ca_signing_key_not_configured" });
+            return;
+          }
+          const rawToken = exchangeMatch[1];
+          const tokenHash = hashEnrollmentToken(rawToken);
+          const now = new Date();
+          const consumed = await repository.consumeEnrollmentToken(tokenHash, clientIp, now);
+          if (!consumed) {
+            const existing = await repository.getEnrollmentTokenByHash(tokenHash);
+            if (existing?.usedAt) {
+              writeJson(res, 410, { error: "enrollment_token_used" });
+            } else {
+              writeJson(res, 401, { error: "enrollment_token_invalid_or_expired" });
+            }
+            return;
+          }
+
+          const body = await readBoundedJsonBody(req, 64 * 1024);
+          const csrPem =
+            body && typeof body === "object" && typeof (body as Record<string, unknown>)["csr_pem"] === "string"
+              ? String((body as Record<string, unknown>)["csr_pem"])
+              : "";
+          if (!isValidCsrPem(csrPem)) {
+            writeJson(res, 400, { error: "invalid_csr_pem" });
+            return;
+          }
+
+          const agentCertPem = signEnrollmentCsr({
+            csrPem,
+            nodeId: consumed.nodeId,
+            caCertPem: enrollConfig.caCertPem,
+            caKeyPem: enrollConfig.caKeyPem,
+            validityDays: 365,
+          });
+
+          await repository.appendAuditLog(
+            {
+              actorType: "system",
+              actorId: "enroll-exchange",
+              action: "agent.enrollment.completed",
+              metadataJson: {
+                enrollment_id: consumed.id,
+                node_id: consumed.nodeId,
+                used_from_ip: clientIp,
+              },
+            },
+            now,
+          );
+
+          writeJson(res, 200, {
+            node_id: consumed.nodeId,
+            agent_cert_pem: agentCertPem,
+            ca_cert_pem: enrollConfig.caCertPem,
+          });
+          return;
+        }
+
+        writeJson(res, 404, { error: "not_found" });
         return;
       }
 
@@ -230,6 +398,7 @@ export function createAdminServer(config: AdminServerConfig): HttpServer {
           repository,
           signer: config.signer,
           llmClient: config.llmClient,
+          ...(config.enrollment?.publicUrl ? { enrollmentPublicUrl: config.enrollment.publicUrl } : {}),
         },
       );
 

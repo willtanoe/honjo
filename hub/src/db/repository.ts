@@ -423,7 +423,42 @@ export interface CreateDraftJobInput {
   readonly ttlSeconds?: number;
 }
 
+export interface EnrollmentTokenRecord {
+  readonly id: string;
+  readonly nodeId: string;
+  readonly tokenHash: string;
+  readonly monitoredServices: string | null;
+  readonly createdBy: string;
+  readonly expiresAt: Date;
+  readonly usedAt: Date | null;
+  readonly usedFromIp: string | null;
+  readonly createdAt: Date;
+}
+
+export interface CreateEnrollmentTokenInput {
+  readonly nodeId: string;
+  readonly tokenHash: string;
+  readonly monitoredServices: string | null;
+  readonly createdBy: string;
+  readonly expiresAt: Date;
+}
+
 export interface HubRepository extends AgentRepository {
+  createEnrollmentToken?(
+    input: CreateEnrollmentTokenInput,
+    now?: Date,
+  ): Promise<EnrollmentTokenRecord>;
+  getEnrollmentTokenByHash?(
+    tokenHash: string,
+  ): Promise<EnrollmentTokenRecord | null>;
+  consumeEnrollmentToken?(
+    tokenHash: string,
+    usedFromIp: string,
+    now?: Date,
+  ): Promise<EnrollmentTokenRecord | null>;
+  listEnrollmentTokens?(
+    limit?: number,
+  ): Promise<readonly EnrollmentTokenRecord[]>;
   findDomainScope(domain: string): Promise<DomainInventoryRecord | null>;
   getLatestTelemetrySnapshot(
     nodeId: string,
@@ -595,6 +630,7 @@ export interface PrismaDelegate {
   findMany(args?: {
     where?: Record<string, unknown>;
     orderBy?: Record<string, unknown>;
+    take?: number;
   }): Promise<unknown[]>;
   update(args: {
     where: Record<string, unknown>;
@@ -623,6 +659,7 @@ export interface PrismaTxLike {
   reportArtifact: PrismaDelegate;
   nodeHealthState: PrismaDelegate;
   healthAlert: PrismaDelegate;
+  enrollmentToken?: PrismaDelegate;
   auditLog: PrismaDelegate;
 }
 
@@ -1315,6 +1352,31 @@ function findingCreateData(
     compatibilityNotes: input.compatibilityNotes,
     evidenceJson: input.evidence,
     createdAt: now,
+  };
+}
+
+function mapEnrollmentTokenRow(raw: unknown): EnrollmentTokenRecord {
+  const row = raw as {
+    readonly id: string;
+    readonly nodeId: string;
+    readonly tokenHash: string;
+    readonly monitoredServices: string | null;
+    readonly createdBy: string;
+    readonly expiresAt: Date;
+    readonly usedAt: Date | null;
+    readonly usedFromIp: string | null;
+    readonly createdAt: Date;
+  };
+  return {
+    id: row.id,
+    nodeId: row.nodeId,
+    tokenHash: row.tokenHash,
+    monitoredServices: row.monitoredServices ?? null,
+    createdBy: row.createdBy,
+    expiresAt: row.expiresAt instanceof Date ? row.expiresAt : new Date(row.expiresAt),
+    usedAt: row.usedAt ? (row.usedAt instanceof Date ? row.usedAt : new Date(row.usedAt)) : null,
+    usedFromIp: row.usedFromIp ?? null,
+    createdAt: row.createdAt instanceof Date ? row.createdAt : new Date(row.createdAt),
   };
 }
 
@@ -2551,6 +2613,89 @@ export class PrismaAgentRepository implements HubRepository {
     return row ? mapHealthAlertRow(row) : null;
   }
 
+  public async createEnrollmentToken(
+    input: CreateEnrollmentTokenInput,
+    now: Date = new Date(),
+  ): Promise<EnrollmentTokenRecord> {
+    return this.prisma.$transaction(async (tx) => {
+      if (!tx.enrollmentToken) {
+        throw new Error("Prisma client missing enrollmentToken delegate; run prisma generate");
+      }
+      const row = await tx.enrollmentToken.create({
+        data: {
+          nodeId: input.nodeId,
+          tokenHash: input.tokenHash,
+          monitoredServices: input.monitoredServices,
+          createdBy: input.createdBy,
+          expiresAt: input.expiresAt,
+          usedAt: null,
+          usedFromIp: null,
+          createdAt: now,
+        },
+      });
+      return mapEnrollmentTokenRow(row);
+    });
+  }
+
+  public async getEnrollmentTokenByHash(
+    tokenHash: string,
+  ): Promise<EnrollmentTokenRecord | null> {
+    return this.prisma.$transaction(async (tx) => {
+      if (!tx.enrollmentToken) {
+        throw new Error("Prisma client missing enrollmentToken delegate; run prisma generate");
+      }
+      const row = await tx.enrollmentToken.findUnique({
+        where: { tokenHash },
+      });
+      return row ? mapEnrollmentTokenRow(row) : null;
+    });
+  }
+
+  public async consumeEnrollmentToken(
+    tokenHash: string,
+    usedFromIp: string,
+    now: Date = new Date(),
+  ): Promise<EnrollmentTokenRecord | null> {
+    return this.prisma.$transaction(async (tx) => {
+      if (!tx.enrollmentToken) {
+        throw new Error("Prisma client missing enrollmentToken delegate; run prisma generate");
+      }
+      const updated = await tx.enrollmentToken.updateMany({
+        where: {
+          tokenHash,
+          usedAt: null,
+          expiresAt: { gt: now },
+        },
+        data: {
+          usedAt: now,
+          usedFromIp,
+        },
+      });
+      if (updated.count !== 1) {
+        return null;
+      }
+      const row = await tx.enrollmentToken.findUnique({
+        where: { tokenHash },
+      });
+      return row ? mapEnrollmentTokenRow(row) : null;
+    });
+  }
+
+  public async listEnrollmentTokens(
+    limit: number = 50,
+  ): Promise<readonly EnrollmentTokenRecord[]> {
+    return this.prisma.$transaction(async (tx) => {
+      if (!tx.enrollmentToken) {
+        throw new Error("Prisma client missing enrollmentToken delegate; run prisma generate");
+      }
+      const rows = await tx.enrollmentToken.findMany({
+        orderBy: { createdAt: "desc" },
+        take: limit,
+      });
+      return rows.map(mapEnrollmentTokenRow);
+    });
+  }
+
   public async listHealthAlerts(filter?: {
     readonly status?: "open" | "resolved" | "all";
   }): Promise<readonly HealthAlertRecord[]> {
@@ -2818,6 +2963,7 @@ export class InMemoryAgentRepository implements HubRepository {
   public readonly reportArtifacts = new Map<string, ReportArtifactRecord>();
   public readonly nodeHealthStates = new Map<string, NodeHealthStateRecord>();
   public readonly healthAlerts = new Map<string, HealthAlertRecord>();
+  public readonly enrollmentTokens = new Map<string, EnrollmentTokenRecord>();
 
   public async recordHeartbeat(
     identity: VerifiedAgentIdentity,
@@ -3834,6 +3980,57 @@ export class InMemoryAgentRepository implements HubRepository {
       }
     }
     return null;
+  }
+
+  public async createEnrollmentToken(
+    input: CreateEnrollmentTokenInput,
+    now: Date = new Date(),
+  ): Promise<EnrollmentTokenRecord> {
+    const record: EnrollmentTokenRecord = {
+      id: randomUUID(),
+      nodeId: input.nodeId,
+      tokenHash: input.tokenHash,
+      monitoredServices: input.monitoredServices,
+      createdBy: input.createdBy,
+      expiresAt: input.expiresAt,
+      usedAt: null,
+      usedFromIp: null,
+      createdAt: now,
+    };
+    this.enrollmentTokens.set(record.tokenHash, record);
+    return record;
+  }
+
+  public async getEnrollmentTokenByHash(
+    tokenHash: string,
+  ): Promise<EnrollmentTokenRecord | null> {
+    return this.enrollmentTokens.get(tokenHash) ?? null;
+  }
+
+  public async consumeEnrollmentToken(
+    tokenHash: string,
+    usedFromIp: string,
+    now: Date = new Date(),
+  ): Promise<EnrollmentTokenRecord | null> {
+    const existing = this.enrollmentTokens.get(tokenHash);
+    if (!existing || existing.usedAt !== null || existing.expiresAt.getTime() <= now.getTime()) {
+      return null;
+    }
+    const consumed: EnrollmentTokenRecord = {
+      ...existing,
+      usedAt: now,
+      usedFromIp,
+    };
+    this.enrollmentTokens.set(tokenHash, consumed);
+    return consumed;
+  }
+
+  public async listEnrollmentTokens(
+    limit: number = 50,
+  ): Promise<readonly EnrollmentTokenRecord[]> {
+    return [...this.enrollmentTokens.values()]
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+      .slice(0, limit);
   }
 
   public async listHealthAlerts(filter?: {

@@ -20,6 +20,8 @@ export {
   type AccJobRecord,
   type AgentRepository,
   type AssetNodeRecord,
+  type CreateEnrollmentTokenInput,
+  type EnrollmentTokenRecord,
   type HealthAlertKind,
   type HealthAlertRecord,
   type HealthAlertSeverity,
