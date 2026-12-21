@@ -28,6 +28,9 @@ export const ALLOWED_READ_ONLY_TOOLS: readonly ReadOnlyToolName[] = [
   "list_recent_modified",
   "check_persistence",
   "tail_error_log",
+  "inspect_site_config",
+  "tail_site_logs",
+  "check_node_services",
 ];
 
 export const FORBIDDEN_PATH_PREFIXES = [
@@ -403,5 +406,55 @@ export function validateScopedDiagnosticCall(
         normalizedArgs: { vhost: scope.domain, lines },
       };
     }
+
+    case "inspect_site_config": {
+      const vhost = args.vhost ?? scope.domain;
+      if (!isValidHostnameToken(vhost) || vhost.toLowerCase() !== scope.domain.toLowerCase()) {
+        return {
+          ok: false,
+          reason: `inspect_site_config vhost '${vhost}' must be a valid hostname matching '${scope.domain}'`,
+        };
+      }
+      return {
+        ok: true,
+        normalizedArgs: { vhost: scope.domain },
+      };
+    }
+
+    case "tail_site_logs": {
+      const vhost = args.vhost ?? scope.domain;
+      if (!isValidHostnameToken(vhost) || vhost.toLowerCase() !== scope.domain.toLowerCase()) {
+        return {
+          ok: false,
+          reason: `tail_site_logs vhost '${vhost}' must be a valid hostname matching '${scope.domain}'`,
+        };
+      }
+      const lines = args.lines ?? 50;
+      if (!Number.isInteger(lines) || lines < 1 || lines > 100) {
+        return { ok: false, reason: "tail_site_logs lines must be 1..=100" };
+      }
+      return {
+        ok: true,
+        normalizedArgs: { vhost: scope.domain, lines },
+      };
+    }
+
+    case "check_node_services": {
+      return {
+        ok: true,
+        normalizedArgs: {},
+      };
+    }
   }
+}
+
+function isValidHostnameToken(value: string): boolean {
+  return (
+    value.length > 0 &&
+    value.length <= 253 &&
+    !value.includes("..") &&
+    !value.includes("/") &&
+    !value.includes("\\") &&
+    /^[a-zA-Z0-9.-]+$/.test(value)
+  );
 }

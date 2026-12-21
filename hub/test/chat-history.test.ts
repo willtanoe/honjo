@@ -71,11 +71,11 @@ describe("Persistent Chat History & Sessions API", () => {
         },
         domains: [
           {
-            domain: "bobbyganteng.id",
-            docroot: "/home/bobbyganteng.id/public_html",
+            domain: "site-a.example.test",
+            docroot: "/home/site-a.example.test/public_html",
             web_server: "lsws",
             runtime_version: "lsphp83",
-            vhost_config_path: "/usr/local/lsws/conf/vhosts/bobbyganteng.id/vhconf.conf",
+            vhost_config_path: "/usr/local/lsws/conf/vhosts/site-a.example.test/vhconf.conf",
           },
         ],
         os_packages: [],
@@ -104,7 +104,7 @@ describe("Persistent Chat History & Sessions API", () => {
         headers: authHeaders,
         body: JSON.stringify({
           node_id: "webhost-chikara",
-          domain: "bobbyganteng.id",
+          domain: "site-a.example.test",
           message: "cek versi php dan status situs ini",
         }),
       });
@@ -117,7 +117,7 @@ describe("Persistent Chat History & Sessions API", () => {
       assert.ok(firstBody.session_id);
       assert.equal(firstBody.session.id, firstBody.session_id);
       assert.equal(firstBody.session.node_id, "webhost-chikara");
-      assert.equal(firstBody.session.focus_domain, "bobbyganteng.id");
+      assert.equal(firstBody.session.focus_domain, "site-a.example.test");
       assert.equal(firstBody.session.title, "cek versi php dan status situs ini");
       assert.equal(firstBody.session.messages.length, 2);
 
@@ -149,7 +149,7 @@ describe("Persistent Chat History & Sessions API", () => {
       assert.equal(listBody.sessions.length, 1);
       assert.equal(listBody.sessions[0]!.id, firstBody.session_id);
       assert.equal(listBody.sessions[0]!.message_count, 4);
-      assert.equal(listBody.sessions[0]!.site_domain, "bobbyganteng.id");
+      assert.equal(listBody.sessions[0]!.site_domain, "site-a.example.test");
 
       // 4) GET /api/admin/chat/sessions/:id returns full history.
       const detailRes = await fetch(`${baseUrl}/api/admin/chat/sessions/${firstBody.session_id}`, {

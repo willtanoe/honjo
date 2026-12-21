@@ -30,6 +30,9 @@ pub async fn execute_diagnostic_task(fs_root: &Path, task: &DiagnosticTask) -> D
         ReadOnlyTool::ListRecentModified => run_list_recent_modified(fs_root, task),
         ReadOnlyTool::CheckPersistence => run_check_persistence(fs_root, task),
         ReadOnlyTool::TailErrorLog => run_tail_error_log(fs_root, task),
+        ReadOnlyTool::InspectSiteConfig => run_inspect_site_config(fs_root, task),
+        ReadOnlyTool::TailSiteLogs => run_tail_site_logs(fs_root, task),
+        ReadOnlyTool::CheckNodeServices => run_check_node_services(fs_root),
     };
 
     let completed_at = format_utc_rfc3339(SystemTime::now());
@@ -491,6 +494,229 @@ fn extract_error_log_directive(vhost_content: &str) -> Option<String> {
     None
 }
 
+fn is_valid_domain_name(domain: &str) -> bool {
+    !domain.is_empty()
+        && domain.len() <= 253
+        && !domain.contains("..")
+        && !domain.contains('/')
+        && !domain.contains('\\')
+        && domain
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+}
+
+fn read_bounded_text_under_root(
+    fs_root: &Path,
+    candidate_rel: &Path,
+    max_bytes: u64,
+) -> Result<String, String> {
+    let canon_root = fs::canonicalize(fs_root).unwrap_or_else(|_| fs_root.to_path_buf());
+    let joined = fs_root.join(candidate_rel);
+    let canon_file = fs::canonicalize(&joined).map_err(|e| format!("not found: {e}"))?;
+    if !canon_file.starts_with(&canon_root) {
+        return Err(String::from("path escapes filesystem root"));
+    }
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = opts
+        .open(&canon_file)
+        .map_err(|e| format!("open failed: {e}"))?;
+    let meta = file.metadata().map_err(|e| format!("stat failed: {e}"))?;
+    if !meta.is_file() {
+        return Err(String::from("target is not a regular file"));
+    }
+    use std::io::Read;
+    let mut raw = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut raw)
+        .map_err(|e| format!("read failed: {e}"))?;
+    if raw.len() as u64 > max_bytes {
+        raw.truncate(max_bytes as usize);
+    }
+    Ok(String::from_utf8_lossy(&raw).into_owned())
+}
+
+fn redact_sensitive_line(line: &str) -> String {
+    let lower = line.to_ascii_lowercase();
+    for marker in [
+        "api_key=",
+        "apikey=",
+        "access_token=",
+        "password=",
+        "secret=",
+        "authorization: bearer",
+    ] {
+        if let Some(pos) = lower.find(marker) {
+            let prefix = &line[..pos + marker.len()];
+            return format!("{prefix} [REDACTED]");
+        }
+    }
+    line.to_string()
+}
+
+fn run_inspect_site_config(
+    fs_root: &Path,
+    task: &DiagnosticTask,
+) -> Result<(String, bool), (DiagnosticStatus, String)> {
+    let domain = task.args.vhost.as_deref().unwrap_or(&task.domain);
+    if !is_valid_domain_name(domain) || !domain.eq_ignore_ascii_case(&task.domain) {
+        return Err((
+            DiagnosticStatus::DeniedPolicy,
+            format!("invalid or mismatched domain '{domain}'"),
+        ));
+    }
+
+    let mut sections: Vec<String> = Vec::new();
+    sections.push(format!("domain: {domain}"));
+    sections.push(format!("scoped_docroot: {}", task.scoped_docroot));
+
+    let vhconf_rel = format!("usr/local/lsws/conf/vhosts/{domain}/vhconf.conf");
+    let alt_rel = task.vhost_config_path.trim_start_matches('/').to_string();
+    let vhconf_text = read_bounded_text_under_root(fs_root, Path::new(&vhconf_rel), 128 * 1024)
+        .or_else(|_| read_bounded_text_under_root(fs_root, Path::new(&alt_rel), 128 * 1024));
+
+    match vhconf_text {
+        Ok(content) => {
+            let php_rt = crate::collector::vhost::extract_lsws_php_runtime(&content)
+                .unwrap_or_else(|| String::from("unspecified"));
+            sections.push(format!("php_runtime: {php_rt}"));
+            let mut important = Vec::new();
+            for line in content.lines() {
+                let t = line.trim();
+                let lower = t.to_ascii_lowercase();
+                if lower.starts_with("docroot")
+                    || lower.starts_with("phpinioverride")
+                    || lower.starts_with("certfile")
+                    || lower.starts_with("keyfile")
+                    || lower.contains("lsphp")
+                    || lower.starts_with("add lsapi:")
+                {
+                    important.push(redact_sensitive_line(t));
+                }
+            }
+            if !important.is_empty() {
+                sections.push(format!("vhconf_highlights:\n{}", important.join("\n")));
+            }
+        }
+        Err(reason) => {
+            sections.push(format!("vhconf: unavailable ({reason})"));
+        }
+    }
+
+    let htaccess_rel = format!("{}/.htaccess", task.scoped_docroot.trim_start_matches('/'));
+    if let Ok(ht) = read_bounded_text_under_root(fs_root, Path::new(&htaccess_rel), 64 * 1024) {
+        let preview: Vec<String> = ht.lines().take(100).map(redact_sensitive_line).collect();
+        sections.push(format!(
+            "htaccess (first {} lines):\n{}",
+            preview.len(),
+            preview.join("\n")
+        ));
+    } else {
+        sections.push(String::from("htaccess: not found"));
+    }
+
+    Ok((sections.join("\n\n"), false))
+}
+
+fn run_tail_site_logs(
+    fs_root: &Path,
+    task: &DiagnosticTask,
+) -> Result<(String, bool), (DiagnosticStatus, String)> {
+    let domain = task.args.vhost.as_deref().unwrap_or(&task.domain);
+    if !is_valid_domain_name(domain) || !domain.eq_ignore_ascii_case(&task.domain) {
+        return Err((
+            DiagnosticStatus::DeniedPolicy,
+            format!("invalid or mismatched domain '{domain}'"),
+        ));
+    }
+    let max_lines = task.args.lines.unwrap_or(50).clamp(1, MAX_TAIL_ERROR_LINES);
+    let candidates = [
+        format!("home/{domain}/logs/{domain}.error_log"),
+        format!("home/{domain}/logs/error.log"),
+        format!("home/{domain}/logs/stderr.log"),
+        format!("usr/local/lsws/logs/{domain}.error.log"),
+        String::from("usr/local/lsws/logs/error.log"),
+        String::from("usr/local/lsws/logs/stderr.log"),
+    ];
+    for rel in candidates {
+        if let Ok(content) = read_bounded_text_under_root(fs_root, Path::new(&rel), 512 * 1024) {
+            let mut ring: VecDeque<String> = VecDeque::with_capacity(max_lines);
+            for line in content.lines() {
+                if ring.len() == max_lines {
+                    ring.pop_front();
+                }
+                ring.push_back(redact_sensitive_line(line));
+            }
+            let out = format!(
+                "source: /{rel}\nlines: {}\n\n{}",
+                ring.len(),
+                ring.into_iter().collect::<Vec<_>>().join("\n")
+            );
+            return Ok((out, false));
+        }
+    }
+    Ok((
+        format!("No readable error log found for domain '{domain}'."),
+        false,
+    ))
+}
+
+fn run_check_node_services(fs_root: &Path) -> Result<(String, bool), (DiagnosticStatus, String)> {
+    let core_units = [
+        "lsws", "nginx", "apache2", "httpd", "mariadb", "mysql", "mysqld", "crond", "cron", "pdns",
+        "sshd",
+    ];
+    let mut lines = Vec::new();
+    let is_live = fs_root == Path::new("/");
+    let mut svc_lines = Vec::new();
+    for unit in core_units {
+        if is_live {
+            if let Ok(out) = std::process::Command::new("systemctl")
+                .args(["is-active", unit])
+                .output()
+            {
+                let state = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !state.is_empty() && state != "unknown" {
+                    svc_lines.push(format!("- {unit}: {state}"));
+                }
+            }
+        } else if fs_root
+            .join(format!("etc/systemd/system/{unit}.service"))
+            .exists()
+        {
+            svc_lines.push(format!("- {unit}: configured"));
+        }
+    }
+    if svc_lines.is_empty() {
+        lines.push(String::from("services: none detected"));
+    } else {
+        lines.push(format!("services:\n{}", svc_lines.join("\n")));
+    }
+
+    // Count active lsphp worker processes from /proc (no shell).
+    let mut lsphp_count: usize = 0;
+    if let Ok(entries) = fs::read_dir(fs_root.join("proc")) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if !name.to_string_lossy().chars().all(|c| c.is_ascii_digit()) {
+                continue;
+            }
+            if let Ok(comm) = fs::read_to_string(entry.path().join("comm")) {
+                if comm.trim().to_ascii_lowercase().starts_with("lsphp") {
+                    lsphp_count += 1;
+                }
+            }
+        }
+    }
+    lines.push(format!("active_lsphp_workers: {lsphp_count}"));
+    Ok((lines.join("\n\n"), false))
+}
+
 fn is_valid_posix_username(user: &str) -> bool {
     let mut chars = user.chars();
     let Some(first) = chars.next() else {
@@ -645,5 +871,87 @@ mod tests {
         let ssrf_res = execute_diagnostic_task(&root, &ssrf_task).await;
         let _ = fs::remove_dir_all(&root);
         assert_eq!(ssrf_res.status, DiagnosticStatus::DeniedPolicy);
+    }
+
+    #[tokio::test]
+    async fn inspects_site_config_tails_site_logs_and_blocks_traversal_domain() {
+        let root = make_temp_root("site_diag");
+        let vh_dir = root.join("usr/local/lsws/conf/vhosts/site-a.example.test");
+        let docroot = root.join("home/site-a.example.test/public_html");
+        let logs_dir = root.join("home/site-a.example.test/logs");
+        fs::create_dir_all(&vh_dir).expect("vh dir");
+        fs::create_dir_all(&docroot).expect("docroot");
+        fs::create_dir_all(&logs_dir).expect("logs");
+        fs::write(
+            vh_dir.join("vhconf.conf"),
+            "docRoot /home/$VH_NAME/public_html\nextprocessor php82 {\n  path /usr/local/lsws/lsphp82/bin/lsphp\n}\nscripthandler {\n  add lsapi:php82 php\n}\n",
+        )
+        .expect("vhconf");
+        fs::write(docroot.join(".htaccess"), "RewriteEngine On\n").expect("htaccess");
+        fs::write(
+            logs_dir.join("site-a.example.test.error_log"),
+            "line 1 ok\nAPI_KEY=supersecretvalue123\n[ERROR] 503 backend timeout\n",
+        )
+        .expect("error log");
+
+        let cfg_task = DiagnosticTask {
+            domain: String::from("site-a.example.test"),
+            scoped_docroot: String::from("/home/site-a.example.test/public_html"),
+            vhost_config_path: String::from(
+                "/usr/local/lsws/conf/vhosts/site-a.example.test/vhconf.conf",
+            ),
+            ..base_task(
+                ReadOnlyTool::InspectSiteConfig,
+                DiagnosticToolArgs {
+                    vhost: Some(String::from("site-a.example.test")),
+                    ..Default::default()
+                },
+            )
+        };
+        let cfg_res = execute_diagnostic_task(&root, &cfg_task).await;
+        assert_eq!(cfg_res.status, DiagnosticStatus::Ok);
+        assert!(cfg_res.output.contains("php_runtime: lsphp82"));
+        assert!(cfg_res.output.contains("RewriteEngine On"));
+
+        let log_task = DiagnosticTask {
+            domain: String::from("site-a.example.test"),
+            scoped_docroot: String::from("/home/site-a.example.test/public_html"),
+            vhost_config_path: String::from(
+                "/usr/local/lsws/conf/vhosts/site-a.example.test/vhconf.conf",
+            ),
+            ..base_task(
+                ReadOnlyTool::TailSiteLogs,
+                DiagnosticToolArgs {
+                    vhost: Some(String::from("site-a.example.test")),
+                    lines: Some(10),
+                    ..Default::default()
+                },
+            )
+        };
+        let log_res = execute_diagnostic_task(&root, &log_task).await;
+        assert_eq!(log_res.status, DiagnosticStatus::Ok);
+        assert!(log_res.output.contains("503 backend timeout"));
+        assert!(!log_res.output.contains("supersecretvalue123"));
+        assert!(log_res.output.contains("[REDACTED]"));
+
+        let bad_domain = DiagnosticTask {
+            domain: String::from("../etc/passwd"),
+            ..base_task(
+                ReadOnlyTool::InspectSiteConfig,
+                DiagnosticToolArgs::default(),
+            )
+        };
+        let bad_res = execute_diagnostic_task(&root, &bad_domain).await;
+        assert_eq!(bad_res.status, DiagnosticStatus::DeniedPolicy);
+
+        let svc_task = base_task(
+            ReadOnlyTool::CheckNodeServices,
+            DiagnosticToolArgs::default(),
+        );
+        let svc_res = execute_diagnostic_task(&root, &svc_task).await;
+        assert_eq!(svc_res.status, DiagnosticStatus::Ok);
+        assert!(svc_res.output.contains("services:"));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

@@ -303,17 +303,19 @@ export async function executeScopedChatTurn(
       : null;
 
   for (const call of isGeneralSession ? [] : llmOut.diagnostic_calls) {
-    if (isWebhostWideSession && call.tool !== "check_persistence" && !matchedHostedDomain) {
+    const isHostWideTool =
+      call.tool === "check_persistence" || call.tool === "check_node_services";
+    if (isWebhostWideSession && !isHostWideTool && !matchedHostedDomain) {
       rejectedDiagnostics.push(
-        `${call.tool}: webhost-wide scope requires a focus_domain for this tool; only check_persistence is permitted`,
+        `${call.tool}: webhost-wide scope requires a focus_domain for this tool; only check_persistence and check_node_services are permitted host-wide`,
       );
       continue;
     }
 
-    // Webhost-wide mode permits host-level check_persistence, or read-only inspection of a
-    // domain that is explicitly present in this node's inventory and mentioned by the user.
+    // Webhost-wide mode permits host-level check_persistence/check_node_services, or read-only
+    // inspection of a domain that is explicitly present in this node's inventory and mentioned by the user.
     const scope =
-      isWebhostWideSession && call.tool === "check_persistence"
+      isWebhostWideSession && isHostWideTool
         ? {
             domain: session.nodeId,
             docroot: "/",

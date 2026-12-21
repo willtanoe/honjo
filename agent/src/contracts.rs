@@ -206,6 +206,9 @@ pub enum ReadOnlyTool {
     ListRecentModified,
     CheckPersistence,
     TailErrorLog,
+    InspectSiteConfig,
+    TailSiteLogs,
+    CheckNodeServices,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -34,6 +34,9 @@ enum ReadOnlyTool {
   list_recent_modified
   check_persistence
   tail_error_log
+  inspect_site_config
+  tail_site_logs
+  check_node_services
 }
 
 enum Severity {

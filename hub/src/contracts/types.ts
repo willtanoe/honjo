@@ -226,7 +226,10 @@ export type ReadOnlyToolName =
   | "read_file_snippet"
   | "list_recent_modified"
   | "check_persistence"
-  | "tail_error_log";
+  | "tail_error_log"
+  | "inspect_site_config"
+  | "tail_site_logs"
+  | "check_node_services";
 
 export interface DiagnosticToolArgs {
   readonly url?: string;
