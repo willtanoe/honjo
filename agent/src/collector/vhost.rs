@@ -248,7 +248,6 @@ fn discover_lsws_from_httpd_config(
 
         let mut docroot: Option<String> = None;
         let mut cert_file: Option<String> = None;
-        let mut php_runtime: Option<String> = None;
         let mut in_context = false;
         let mut inner_depth: usize = 0;
 
@@ -277,30 +276,20 @@ fn discover_lsws_from_httpd_config(
             };
             if !in_context && directive.eq_ignore_ascii_case("docRoot") {
                 if let Some(val) = parts.next() {
-                    let expanded = unquote(val)
-                        .replace("$VH_ROOT", &vh_root)
-                        .replace("$SERVER_ROOT", "/usr/local/lsws");
+                    let expanded = expand_lsws_vars(&unquote(val), &vh_root, &vh_name);
                     docroot = Some(expanded);
                 }
             } else if directive.eq_ignore_ascii_case("certFile") {
                 if let Some(val) = parts.next() {
-                    cert_file = Some(
-                        unquote(val)
-                            .replace("$VH_ROOT", &vh_root)
-                            .replace("$SERVER_ROOT", "/usr/local/lsws"),
-                    );
-                }
-            } else if php_runtime.is_none()
-                && (line.to_ascii_lowercase().contains("lsphp")
-                    || directive.eq_ignore_ascii_case("add"))
-            {
-                if let Some(ver) = detect_php_version(line) {
-                    php_runtime = Some(ver);
+                    cert_file = Some(expand_lsws_vars(&unquote(val), &vh_root, &vh_name));
                 }
             }
         }
+        let php_runtime = extract_lsws_php_runtime(&vhconf_text);
 
-        let resolved_docroot = docroot.unwrap_or_else(|| format!("{vh_root}/public_html"));
+        let resolved_docroot = docroot
+            .map(|d| expand_lsws_vars(&d, &vh_root, &vh_name))
+            .unwrap_or_else(|| format!("{vh_root}/public_html"));
         for domain in domains {
             let (is_live, live_reason) =
                 evaluate_site_live_status(root, &resolved_docroot, &domain, cert_file.as_deref());
@@ -317,6 +306,105 @@ fn discover_lsws_from_httpd_config(
         }
     }
     out
+}
+
+fn expand_lsws_vars(raw: &str, vh_root: &str, vh_name: &str) -> String {
+    raw.replace("$VH_ROOT", vh_root)
+        .replace("$VH_NAME", vh_name)
+        .replace("$SERVER_ROOT", "/usr/local/lsws")
+}
+
+fn extract_lsphp_tag(text: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    for (idx, _) in lower.match_indices("lsphp") {
+        let rest = &lower[idx + "lsphp".len()..];
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if digits.len() == 2 {
+            let mut chars = digits.chars();
+            let major = chars.next()?;
+            if matches!(major, '7' | '8' | '5') {
+                return Some(format!("lsphp{digits}"));
+            }
+        }
+    }
+    None
+}
+
+pub fn extract_lsws_php_runtime(vhconf_text: &str) -> Option<String> {
+    let mut handler_name: Option<String> = None;
+    let mut ext_paths: BTreeMap<String, String> = BTreeMap::new();
+    let mut current_block: Option<String> = None;
+    let mut current_ext: Option<String> = None;
+    let mut depth: usize = 0;
+
+    for raw_line in vhconf_text.lines() {
+        let line = strip_hash_comment(raw_line).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.ends_with('{') {
+            depth += 1;
+            let header = line.trim_end_matches('{').trim();
+            let mut parts = header.split_whitespace();
+            let kind = parts.next().unwrap_or("").to_ascii_lowercase();
+            if depth == 1 {
+                current_block = Some(kind.clone());
+                if kind == "extprocessor" {
+                    current_ext = parts.next().map(|n| n.to_string());
+                }
+            }
+            continue;
+        }
+        if line == "}" {
+            if depth == 1 {
+                current_block = None;
+                current_ext = None;
+            }
+            depth = depth.saturating_sub(1);
+            continue;
+        }
+
+        let mut parts = line.split_whitespace();
+        let Some(directive) = parts.next() else {
+            continue;
+        };
+        if current_block.as_deref() == Some("scripthandler")
+            && directive.eq_ignore_ascii_case("add")
+        {
+            let target = parts.next().unwrap_or("");
+            let ext = parts.next().unwrap_or("");
+            if ext.eq_ignore_ascii_case("php") {
+                if let Some(name) = target.strip_prefix("lsapi:") {
+                    if !name.is_empty() {
+                        handler_name = Some(name.to_string());
+                    }
+                }
+            }
+        } else if current_block.as_deref() == Some("extprocessor")
+            && directive.eq_ignore_ascii_case("path")
+        {
+            if let (Some(ext_name), Some(bin_path)) = (current_ext.as_ref(), parts.next()) {
+                if let Some(tag) = extract_lsphp_tag(bin_path) {
+                    ext_paths.insert(ext_name.clone(), tag);
+                }
+            }
+        }
+    }
+
+    if let Some(handler) = handler_name.as_deref() {
+        if let Some(tag) = ext_paths.get(handler) {
+            return Some(tag.clone());
+        }
+        if let Some(tag) = extract_lsphp_tag(handler) {
+            return Some(tag);
+        }
+    }
+
+    if let Some(tag) = ext_paths.values().next() {
+        return Some(tag.clone());
+    }
+
+    extract_lsphp_tag(vhconf_text).or_else(|| detect_php_version(vhconf_text))
 }
 
 fn evaluate_site_live_status(
@@ -1053,7 +1141,7 @@ listener SSL {
         assert_eq!(live.docroot, "/home/live.example.com/public_html");
         assert_eq!(live.is_live, Some(true));
         assert_eq!(live.live_reason.as_deref(), Some("docroot + ssl"));
-        assert_eq!(live.php_runtime.as_deref(), Some("php-8.3"));
+        assert_eq!(live.php_runtime.as_deref(), Some("lsphp83"));
 
         let empty = domains
             .iter()
@@ -1061,5 +1149,58 @@ listener SSL {
             .expect("empty");
         assert_eq!(empty.is_live, Some(false));
         assert_eq!(empty.live_reason.as_deref(), Some("empty docroot"));
+    }
+
+    #[test]
+    fn expands_vh_name_and_extracts_lsphp_from_extprocessor() {
+        let root = std::env::temp_dir().join(format!(
+            "honjo-vhname-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let lsws_conf = root.join("usr/local/lsws/conf");
+        let vh_dir = lsws_conf.join("vhosts/site-a.example.test");
+        fs::create_dir_all(&vh_dir).expect("vh dir");
+        fs::write(
+            lsws_conf.join("httpd_config.conf"),
+            r#"
+virtualhost site-a.example.test {
+    vhRoot /home/site-a.example.test
+    configFile $SERVER_ROOT/conf/vhosts/site-a.example.test/vhconf.conf
+}
+listener SSL {
+    map site-a.example.test site-a.example.test
+}
+"#,
+        )
+        .expect("httpd_config");
+        fs::write(
+            vh_dir.join("vhconf.conf"),
+            r#"
+docRoot /home/$VH_NAME/public_html
+extprocessor app_php {
+    type lsapi
+    path /usr/local/lsws/lsphp82/bin/lsphp
+}
+scripthandler {
+    add lsapi:app_php php
+}
+"#,
+        )
+        .expect("vhconf");
+        let docroot = root.join("home/site-a.example.test/public_html");
+        fs::create_dir_all(&docroot).expect("docroot");
+        fs::write(docroot.join("index.php"), "<?php phpinfo();").expect("index");
+
+        let mut warnings = Vec::new();
+        let domains = discover_domains(&root, &mut warnings);
+        let _ = fs::remove_dir_all(&root);
+
+        assert_eq!(domains.len(), 1);
+        assert_eq!(domains[0].docroot, "/home/site-a.example.test/public_html");
+        assert_eq!(domains[0].php_runtime.as_deref(), Some("lsphp82"));
+        assert_eq!(domains[0].is_live, Some(true));
     }
 }
