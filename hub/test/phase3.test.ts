@@ -633,13 +633,31 @@ describe("Phase 3: Execution Dispatch, Precondition Digest & Signed Self-Update"
     const tls = { ca: caCert, cert: nodeCert, key: nodeKey };
     const artifact = Buffer.from("honjo-agent-0.3.0-binary");
     const artifactSha = createHash("sha256").update(artifact).digest("hex");
+    const serviceSha = createHash("sha256").update("[Unit]\nDescription=Honjo Agent\n").digest("hex");
     const manifestBytes = Buffer.from(
       JSON.stringify({
         version: "0.3.0",
         sha256: artifactSha,
+        service_file: "honjo-agent.service",
+        service_sha256: serviceSha,
       }) + "\n",
     );
     const sigBytes = Buffer.from(`${sign(null, manifestBytes, privateKeyPem).toString("base64")}\n`);
+
+    const missingSig = await callPlainHttpServer(
+      adminServer,
+      "POST",
+      "/api/admin/updates/releases",
+      {
+        token: ADMIN_TOKEN,
+        body: {
+          version: "0.3.0",
+          artifact_base64: artifact.toString("base64"),
+          canary_node_ids: ["node-01"],
+        },
+      },
+    );
+    assert.equal(missingSig.statusCode, 400);
 
     const publish = await callPlainHttpServer(
       adminServer,
@@ -709,6 +727,20 @@ describe("Phase 3: Execution Dispatch, Precondition Digest & Signed Self-Update"
     assert.equal(hb2.statusCode, 200);
     assert.equal(hb2.json["self_update"], null);
 
+    const nonCanaryArtifact = Buffer.from("other");
+    const nonCanarySha = createHash("sha256").update(nonCanaryArtifact).digest("hex");
+    const nonCanaryManifest = Buffer.from(
+      JSON.stringify({
+        version: "0.4.0",
+        sha256: nonCanarySha,
+        service_file: "honjo-agent.service",
+        service_sha256: serviceSha,
+      }) + "\n",
+    );
+    const nonCanarySig = Buffer.from(
+      `${sign(null, nonCanaryManifest, privateKeyPem).toString("base64")}\n`,
+    );
+
     const nonCanary = await callPlainHttpServer(
       adminServer,
       "POST",
@@ -717,7 +749,9 @@ describe("Phase 3: Execution Dispatch, Precondition Digest & Signed Self-Update"
         token: ADMIN_TOKEN,
         body: {
           version: "0.4.0",
-          artifact_base64: Buffer.from("other").toString("base64"),
+          artifact_base64: nonCanaryArtifact.toString("base64"),
+          manifest_base64: nonCanaryManifest.toString("base64"),
+          signature_base64: nonCanarySig.toString("base64"),
           canary_node_ids: ["node-02"],
         },
       },
