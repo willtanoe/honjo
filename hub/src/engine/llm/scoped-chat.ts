@@ -223,6 +223,18 @@ export async function executeScopedChatTurn(
   const siteCount = asset?.domains.length ?? 0;
   const globalPhpRuntimes =
     asset?.latestTelemetry?.hardwareInfoJson?.php_runtimes ?? [];
+  const hostedDomains = (asset?.domains ?? []).slice(0, 50).map((d) => {
+    const ext = d as unknown as {
+      isLive?: boolean | null;
+      phpRuntime?: string | null;
+    };
+    return {
+      domain: d.domain,
+      docroot: d.docroot,
+      is_live: typeof ext.isLive === "boolean" ? ext.isLive : null,
+      php_runtime: ext.phpRuntime ?? d.runtimeVersion ?? null,
+    };
+  });
 
   const llmOut = await llmClient.runScopedChatTurn({
     domain: hasFocusDomain ? session.domain : null,
@@ -234,6 +246,7 @@ export async function executeScopedChatTurn(
     siteCount,
     phpRuntimes: globalPhpRuntimes,
     webhostHostname: asset?.node.hostname ?? null,
+    hostedDomains,
     history: session.messages.map((m) => ({
       role: m.role,
       content: m.content,
@@ -276,27 +289,47 @@ export async function executeScopedChatTurn(
     }
   }
 
+  const lowerMsg = trimmedMsg.toLowerCase();
+  const matchedHostedDomain =
+    isWebhostWideSession && asset
+      ? asset.domains.find((d) => {
+          const dom = d.domain.toLowerCase();
+          if (lowerMsg.includes(dom)) {
+            return true;
+          }
+          const label = dom.split(".")[0];
+          return Boolean(label && label.length >= 4 && lowerMsg.includes(label));
+        }) ?? null
+      : null;
+
   for (const call of isGeneralSession ? [] : llmOut.diagnostic_calls) {
-    if (isWebhostWideSession && call.tool !== "check_persistence") {
+    if (isWebhostWideSession && call.tool !== "check_persistence" && !matchedHostedDomain) {
       rejectedDiagnostics.push(
         `${call.tool}: webhost-wide scope requires a focus_domain for this tool; only check_persistence is permitted`,
       );
       continue;
     }
 
-    // Webhost-wide mode permits only host-level check_persistence. The synthetic scope values
-    // satisfy the DiagnosticTask contract; the Agent ignores docroot/vhost for check_persistence.
-    const scope = isWebhostWideSession
-      ? {
-          domain: session.nodeId,
-          docroot: "/",
-          vhostConfigPath: "/etc/hosts",
-        }
-      : {
-          domain: session.domain,
-          docroot: session.scopedDocroot,
-          vhostConfigPath: session.vhostConfigPath,
-        };
+    // Webhost-wide mode permits host-level check_persistence, or read-only inspection of a
+    // domain that is explicitly present in this node's inventory and mentioned by the user.
+    const scope =
+      isWebhostWideSession && call.tool === "check_persistence"
+        ? {
+            domain: session.nodeId,
+            docroot: "/",
+            vhostConfigPath: "/etc/hosts",
+          }
+        : isWebhostWideSession && matchedHostedDomain
+          ? {
+              domain: matchedHostedDomain.domain,
+              docroot: matchedHostedDomain.docroot,
+              vhostConfigPath: matchedHostedDomain.vhostConfigPath,
+            }
+          : {
+              domain: session.domain,
+              docroot: session.scopedDocroot,
+              vhostConfigPath: session.vhostConfigPath,
+            };
     const scopeCheck = validateScopedDiagnosticCall(call.tool, call.args, scope);
     if (!scopeCheck.ok) {
       rejectedDiagnostics.push(`${call.tool}: ${scopeCheck.reason}`);
