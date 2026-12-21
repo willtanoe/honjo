@@ -7,8 +7,10 @@
     confirmingJobId: null,
     activeTab: "health",
     chatSession: null,
+    chatSessions: [],
     chatSending: false,
     pendingChatUserMessage: null,
+    pendingRouteSessionId: null,
     laptriSession: null,
     reports: [],
     domains: [],
@@ -317,36 +319,208 @@
     return { expired: false, text: `TTL ${mins}m ${secs}s` };
   }
 
-  function switchTab(tabName) {
-    state.activeTab = tabName;
+  const VALID_TABS = new Set(["health", "inbox", "chat", "laptri", "assets"]);
+
+  function parseHashRoute() {
+    const raw = String(window.location.hash || "").replace(/^#\/?/, "");
+    if (!raw) {
+      return { tab: "health", sessionId: null };
+    }
+    const parts = raw.split("/").filter(Boolean);
+    const tab = parts[0] && VALID_TABS.has(parts[0]) ? parts[0] : "health";
+    const sessionId =
+      tab === "chat" && parts[1] ? decodeURIComponent(parts[1]) : null;
+    return { tab, sessionId };
+  }
+
+  function updateHash(tabName, sessionId) {
+    const target =
+      tabName === "chat" && sessionId
+        ? `#/chat/${encodeURIComponent(sessionId)}`
+        : `#/${tabName}`;
+    if (window.location.hash !== target) {
+      window.history.replaceState(null, "", target);
+    }
+  }
+
+  function switchTab(tabName, opts) {
+    const safeTab = VALID_TABS.has(tabName) ? tabName : "health";
+    const updateHashFlag = !opts || opts.updateHash !== false;
+    state.activeTab = safeTab;
+    if (updateHashFlag) {
+      const sid = safeTab === "chat" && state.chatSession ? state.chatSession.id : null;
+      updateHash(safeTab, sid);
+    }
     if (state.authenticated) {
-      updateDocumentTitle(tabName);
+      updateDocumentTitle(safeTab);
     }
     for (const name of ["health", "inbox", "chat", "laptri", "assets"]) {
       const btn = el(`tab-${name}`);
       if (btn) {
-        btn.setAttribute("aria-selected", String(name === tabName));
+        btn.setAttribute("aria-selected", String(name === safeTab));
       }
     }
     for (const name of ["health", "inbox", "chat", "laptri", "assets"]) {
       const view = el(`view-${name}`);
       if (view) {
-        view.hidden = name !== tabName;
+        view.hidden = name !== safeTab;
       }
     }
-    if (tabName === "health" && state.authenticated) {
+    if (safeTab === "health" && state.authenticated) {
       void loadHealth();
     }
-    if (tabName === "assets" && state.authenticated) {
+    if (safeTab === "assets" && state.authenticated) {
       void loadAssets();
       void loadDiff();
     }
-    if (tabName === "laptri" && state.authenticated) {
+    if (safeTab === "laptri" && state.authenticated) {
       renderLaptri();
       void loadReports();
     }
-    if (tabName === "chat") {
+    if (safeTab === "chat") {
+      if (state.authenticated) {
+        void loadChatSessions();
+      }
       renderChat();
+    }
+  }
+
+  function renderChatHistory() {
+    const list = el("chat-history-list");
+    if (!list) {
+      return;
+    }
+    list.textContent = "";
+    const sessions = Array.isArray(state.chatSessions) ? state.chatSessions : [];
+    if (sessions.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "chat-history-empty";
+      empty.textContent = "No saved conversations yet.";
+      list.appendChild(empty);
+      return;
+    }
+    const activeId = state.chatSession ? state.chatSession.id : null;
+    for (const item of sessions) {
+      const row = document.createElement("div");
+      row.className = `chat-history-item${item.id === activeId ? " is-active" : ""}`;
+      row.setAttribute("role", "listitem");
+      row.tabIndex = 0;
+
+      const title = document.createElement("div");
+      title.className = "chat-history-title";
+      title.textContent = item.title || "New chat";
+      title.title = item.title || "New chat";
+
+      const meta = document.createElement("div");
+      meta.className = "chat-history-meta mono";
+      const badge = document.createElement("span");
+      badge.className = "chat-history-badge";
+      badge.textContent = item.focus_domain || item.node_id || "general";
+      const when = document.createElement("span");
+      when.textContent = formatRelativeTime(item.updated_at || item.created_at);
+      meta.append(badge, document.createTextNode("\u00b7"), when);
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "chat-history-delete";
+      delBtn.textContent = "\u00d7";
+      delBtn.title = "Delete conversation";
+      delBtn.setAttribute("aria-label", `Delete ${item.title || "conversation"}`);
+      delBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        void deleteChatSession(item.id);
+      });
+
+      row.append(title, meta, delBtn);
+      row.addEventListener("click", () => void resumeChatSession(item.id));
+      row.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          void resumeChatSession(item.id);
+        }
+      });
+      list.appendChild(row);
+    }
+  }
+
+  async function loadChatSessions() {
+    if (!state.authenticated) {
+      return;
+    }
+    try {
+      const data = await apiCall("/api/admin/chat/sessions?limit=50");
+      state.chatSessions = Array.isArray(data.sessions) ? data.sessions : [];
+      renderChatHistory();
+    } catch {
+      // Non-fatal; keep existing sidebar list.
+    }
+  }
+
+  async function resumeChatSession(sessionId, opts) {
+    if (!sessionId) {
+      return;
+    }
+    setError(null);
+    try {
+      const data = await apiCall(`/api/admin/chat/sessions/${encodeURIComponent(sessionId)}`);
+      const session = data.session;
+      state.chatSession = session;
+      state.lastTurnCallsCount = 0;
+      const nodeSelect = el("chat-node-select");
+      if (nodeSelect && session.node_id) {
+        nodeSelect.value = session.node_id;
+        populateChatDomainOptions();
+      }
+      const domainSelect = el("chat-domain-input");
+      if (domainSelect) {
+        domainSelect.value = session.focus_domain || "";
+      }
+      if (!opts || opts.updateHash !== false) {
+        updateHash("chat", session.id);
+      }
+      renderChatHistory();
+      renderChat();
+    } catch (err) {
+      if (!opts || !opts.silentNotFound) {
+        setError(err instanceof Error ? err.message : "Failed to load conversation");
+      }
+      if (state.chatSession && state.chatSession.id === sessionId) {
+        state.chatSession = null;
+      }
+      renderChatHistory();
+      renderChat();
+    }
+  }
+
+  async function deleteChatSession(sessionId) {
+    setError(null);
+    try {
+      await apiCall(`/api/admin/chat/sessions/${encodeURIComponent(sessionId)}`, {
+        method: "DELETE",
+      });
+      state.chatSessions = (state.chatSessions || []).filter((s) => s.id !== sessionId);
+      if (state.chatSession && state.chatSession.id === sessionId) {
+        state.chatSession = null;
+        state.lastTurnCallsCount = 0;
+        updateHash("chat", null);
+        renderChat();
+      }
+      renderChatHistory();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete conversation");
+    }
+  }
+
+  function startNewChat() {
+    state.chatSession = null;
+    state.lastTurnCallsCount = 0;
+    state.pendingChatUserMessage = null;
+    updateHash("chat", null);
+    renderChatHistory();
+    renderChat();
+    const nodeSelect = el("chat-node-select");
+    if (nodeSelect) {
+      nodeSelect.focus();
     }
   }
 
@@ -739,6 +913,8 @@
       });
       state.chatSession = data.session;
       state.lastTurnCallsCount = 0;
+      updateHash("chat", data.session.id);
+      void loadChatSessions();
       renderChat();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to lock webhost scope");
@@ -938,6 +1114,8 @@
       );
       state.chatSession = data.session;
       state.lastTurnCallsCount = (data.queued_diagnostics || []).length;
+      updateHash("chat", data.session.id);
+      void loadChatSessions();
       if (data.draft_acc_job) {
         await loadJobs();
       }
@@ -2580,17 +2758,20 @@
   }
 
   async function enterApp() {
+    const route = parseHashRoute();
+    const targetTab = route.tab || "health";
     await loadJobs();
     await loadAssets();
     await loadHealth();
     startHealthPolling();
-    if (state.activeTab === "assets") {
-      await loadAssets();
-      await loadDiff();
-    }
-    if (state.activeTab === "laptri") {
-      renderLaptri();
-      await loadReports();
+    switchTab(targetTab, { updateHash: false });
+    if (targetTab === "chat") {
+      await loadChatSessions();
+      const resumeId = route.sessionId || state.pendingRouteSessionId;
+      state.pendingRouteSessionId = null;
+      if (resumeId) {
+        await resumeChatSession(resumeId, { updateHash: false, silentNotFound: true });
+      }
     }
   }
 
@@ -2957,7 +3138,37 @@
       }
     });
 
+    const newChatBtn = el("btn-chat-new");
+    if (newChatBtn) {
+      newChatBtn.addEventListener("click", () => startNewChat());
+    }
+    const sidebarToggle = el("btn-chat-sidebar-toggle");
+    if (sidebarToggle) {
+      sidebarToggle.addEventListener("click", () => {
+        const sidebar = el("chat-sidebar");
+        if (sidebar) {
+          sidebar.classList.toggle("is-collapsed");
+        }
+      });
+    }
+    window.addEventListener("hashchange", () => {
+      if (!state.authenticated) {
+        return;
+      }
+      const route = parseHashRoute();
+      if (route.tab !== state.activeTab) {
+        switchTab(route.tab, { updateHash: false });
+      }
+      if (route.tab === "chat" && route.sessionId && (!state.chatSession || state.chatSession.id !== route.sessionId)) {
+        void resumeChatSession(route.sessionId, { updateHash: false, silentNotFound: true });
+      }
+    });
+
     initTheme();
+    const initialRoute = parseHashRoute();
+    state.activeTab = initialRoute.tab;
+    state.pendingRouteSessionId = initialRoute.sessionId;
+    renderChatHistory();
     renderChat();
     renderLaptri();
     void checkSession();

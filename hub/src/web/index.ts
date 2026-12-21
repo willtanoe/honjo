@@ -360,34 +360,43 @@ export function renderOperationalConsoleHtml(): string {
     </section>
 
     <section id="view-chat" class="view view-chat" hidden aria-labelledby="heading-chat">
-      <div class="chat-shell">
-        <div class="chat-head">
-          <div>
-            <h2 id="heading-chat" class="view-title">Chat</h2>
-            <p class="view-sub">Read-only webhost-first diagnostics with optional site focus</p>
+      <div class="chat-layout">
+        <aside id="chat-sidebar" class="chat-sidebar" aria-label="Chat history">
+          <div class="chat-sidebar-head">
+            <button id="btn-chat-new" type="button" class="btn btn-primary btn-sm chat-new-btn">+ New Chat</button>
+            <button id="btn-chat-sidebar-toggle" type="button" class="btn btn-ghost btn-sm chat-sidebar-toggle" aria-label="Toggle chat history">History</button>
           </div>
-        </div>
+          <div id="chat-history-list" class="chat-history-list" role="list"></div>
+        </aside>
+        <div class="chat-shell">
+          <div class="chat-head">
+            <div>
+              <h2 id="heading-chat" class="view-title">Chat</h2>
+              <p class="view-sub">Read-only webhost-first diagnostics with optional site focus</p>
+            </div>
+          </div>
 
-        <form id="scope-form" class="scope-form">
-          <select id="chat-node-select" class="select-control mono" aria-label="Webhost to lock">
-            <option value="">Select a webhost</option>
-          </select>
-          <select id="chat-domain-input" class="select-control mono" aria-label="Optional focus domain">
-            <option value="">All sites (webhost-wide)</option>
-          </select>
-          <button type="submit" class="btn btn-primary btn-sm">Lock Webhost</button>
-        </form>
+          <form id="scope-form" class="scope-form">
+            <select id="chat-node-select" class="select-control mono" aria-label="Webhost to lock">
+              <option value="">Select a webhost</option>
+            </select>
+            <select id="chat-domain-input" class="select-control mono" aria-label="Optional focus domain">
+              <option value="">All sites (webhost-wide)</option>
+            </select>
+            <button type="submit" class="btn btn-primary btn-sm">Lock Webhost</button>
+          </form>
 
           <div id="chat-scope-pill" class="scope-pill mono" aria-live="polite" hidden></div>
           <div id="chat-scope-banner" class="scope-banner" aria-live="polite" hidden></div>
-        <div id="chat-stream" class="chat-stream" aria-live="polite"></div>
+          <div id="chat-stream" class="chat-stream" aria-live="polite"></div>
 
-        <form id="chat-form" class="chat-composer">
-          <textarea id="chat-message-input" class="composer-input" placeholder="Ask about global PHP, services, persistence, or a focused site..." aria-label="Chat message" disabled></textarea>
-          <button id="btn-chat-send" type="submit" class="send-btn" aria-label="Send message" disabled>
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12l16-8-6 16-2.5-6.5L4 12z"/></svg>
-          </button>
-        </form>
+          <form id="chat-form" class="chat-composer">
+            <textarea id="chat-message-input" class="composer-input" placeholder="Ask about global PHP, services, persistence, or a focused site..." aria-label="Chat message" disabled></textarea>
+            <button id="btn-chat-send" type="submit" class="send-btn" aria-label="Send message" disabled>
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12l16-8-6 16-2.5-6.5L4 12z"/></svg>
+            </button>
+          </form>
+        </div>
       </div>
     </section>
 
