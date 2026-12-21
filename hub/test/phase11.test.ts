@@ -208,6 +208,27 @@ describe("Phase 9/11: Zero-Trust One-Line Node Enrollment & Release Mirror", () 
       assert.match(scriptRes.text, /systemctl stop honjo-agent/);
       assert.match(scriptRes.text, /mv -f \/usr\/local\/bin\/honjo-agent\.new \/usr\/local\/bin\/honjo-agent/);
 
+      // Ensure the rendered CSR_JSON builder produces valid JSON without awk -v newline unescaping.
+      const csrJsonLine = scriptRes.text.split("\n").find((l) => l.startsWith("CSR_JSON="));
+      assert.ok(csrJsonLine, "expected CSR_JSON line in install.sh");
+      assert.ok(!csrJsonLine.includes("awk -v csr="), "CSR_JSON must not use awk -v");
+      const sampleCsrPath = join(tmpdir(), `honjo-csr-test-${Date.now()}.csr`);
+      writeFileSync(sampleCsrPath, "-----BEGIN CERTIFICATE REQUEST-----\nMIIBMQ==\n-----END CERTIFICATE REQUEST-----\n");
+      try {
+        const renderedJson = execFileSync(
+          "bash",
+          ["-euo", "pipefail", "-c", `CSR_PATH="$1"; ${csrJsonLine}; printf "%s" "$CSR_JSON"`, "--", sampleCsrPath],
+          { encoding: "utf8" },
+        );
+        const parsed = JSON.parse(renderedJson) as { csr_pem: string };
+        assert.equal(
+          parsed.csr_pem,
+          "-----BEGIN CERTIFICATE REQUEST-----\nMIIBMQ==\n-----END CERTIFICATE REQUEST-----\n",
+        );
+      } finally {
+        rmSync(sampleCsrPath, { force: true });
+      }
+
       // GET install.sh must not consume the token.
       const listed = await callServer(server, "GET", "/api/admin/enrollments", { token: ADMIN_TOKEN });
       assert.equal(listed.statusCode, 200);

@@ -360,7 +360,7 @@ chown root:root "$KEY_PATH"
 openssl req -new -key "$KEY_PATH" -subj "/CN=\${NODE_ID}" -out "$CSR_PATH"
 
 echo "[4/5] Exchanging CSR for signed mTLS client certificate..."
-CSR_JSON="$(openssl base64 -A < "$CSR_PATH" | awk -v csr="$(awk '{printf "%s\\n", $0}' "$CSR_PATH")" 'END { printf "{\\"csr_pem\\":\\"%s\\"}", csr }')"
+CSR_JSON="$(awk 'BEGIN { printf "{\\"csr_pem\\":\\"" } { sub(/\\r$/, ""); printf "%s\\\\n", $0 } END { printf "\\"}" }' "$CSR_PATH")"
 RESP_FILE="$WORKDIR/exchange.json"
 HTTP_CODE="$(curl -sS -o "$RESP_FILE" -w '%{http_code}' \\
   -X POST -H 'content-type: application/json' \\
