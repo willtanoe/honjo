@@ -1278,6 +1278,19 @@ function mapHardwareInfo(raw: unknown): HardwareInfo | null {
     ip_addresses: Array.isArray(obj["ip_addresses"])
       ? obj["ip_addresses"].filter((ip): ip is string => typeof ip === "string")
       : [],
+    ...(Array.isArray(obj["php_runtimes"])
+      ? {
+          php_runtimes: obj["php_runtimes"].filter(
+            (r): r is string => typeof r === "string",
+          ),
+        }
+      : {}),
+    ...(typeof obj["disk_total_gb"] === "number"
+      ? { disk_total_gb: obj["disk_total_gb"] }
+      : {}),
+    ...(typeof obj["disk_used_gb"] === "number"
+      ? { disk_used_gb: obj["disk_used_gb"] }
+      : {}),
   };
 }
 

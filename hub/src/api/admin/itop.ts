@@ -81,9 +81,23 @@ export async function handleListItopAssets(
   repository: HubRepository,
 ): Promise<AdminHttpResponse> {
   const assets = await repository.listAssetNodes();
+  const healthByNode = new Map<string, { diskTotalGb: number | null; diskUsedGb: number | null }>();
+  if (repository.listNodeHealthStates) {
+    const states = await repository.listNodeHealthStates();
+    for (const s of states) {
+      healthByNode.set(s.nodeId, {
+        diskTotalGb: s.diskTotalGb,
+        diskUsedGb: s.diskUsedGb,
+      });
+    }
+  }
   return {
     statusCode: 200,
-    body: { assets: assets.map(serializeAssetForApi) },
+    body: {
+      assets: assets.map((asset) =>
+        serializeAssetForApi(asset, healthByNode.get(asset.node.id) ?? null),
+      ),
+    },
   };
 }
 

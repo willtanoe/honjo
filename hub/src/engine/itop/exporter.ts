@@ -231,14 +231,32 @@ export function buildSmartMergedCsv(
   return serializeCsv(headers, rows);
 }
 
-export function serializeAssetForApi(asset: AssetNodeRecord): Record<string, unknown> {
+export function serializeAssetForApi(
+  asset: AssetNodeRecord,
+  health?: { readonly diskTotalGb: number | null; readonly diskUsedGb: number | null } | null,
+): Record<string, unknown> {
+  const rawHw = asset.latestTelemetry?.hardwareInfoJson ?? null;
+  const mergedHw =
+    rawHw || health?.diskTotalGb != null || health?.diskUsedGb != null
+      ? {
+          brand: rawHw?.brand ?? null,
+          model: rawHw?.model ?? null,
+          serial_number: rawHw?.serial_number ?? null,
+          cpu_cores: rawHw?.cpu_cores ?? null,
+          ram_total_mb: rawHw?.ram_total_mb ?? null,
+          ip_addresses: rawHw?.ip_addresses ?? [],
+          ...(rawHw?.php_runtimes ? { php_runtimes: rawHw.php_runtimes } : {}),
+          disk_total_gb: rawHw?.disk_total_gb ?? health?.diskTotalGb ?? null,
+          disk_used_gb: rawHw?.disk_used_gb ?? health?.diskUsedGb ?? null,
+        }
+      : null;
   return {
     node_id: asset.node.id,
     hostname: asset.node.hostname,
     agent_version: asset.node.agentVersion,
     last_seen_at: asset.node.lastSeenAt.toISOString(),
-    hardware: asset.latestTelemetry?.hardwareInfoJson ?? null,
-    php_runtimes: asset.latestTelemetry?.hardwareInfoJson?.php_runtimes ?? [],
+    hardware: mergedHw,
+    php_runtimes: rawHw?.php_runtimes ?? [],
     domain_count: asset.domains.length,
     active_services: asset.latestTelemetry?.activeServicesJson ?? [],
     domains: asset.domains.map((domain) => ({
