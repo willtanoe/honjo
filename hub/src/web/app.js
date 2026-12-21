@@ -33,6 +33,9 @@
     websiteFilterWebhost: "",
     websiteFilterPhp: "",
     websiteFilterSearch: "",
+    currentUser: null,
+    users: [],
+    editingUserId: null,
   };
 
   const el = (id) => document.getElementById(id);
@@ -91,6 +94,7 @@
     laptri: "Laptri",
     assets: "Assets",
     website: "Website",
+    users: "Users",
   };
 
   function updateDocumentTitle(tabName) {
@@ -329,7 +333,7 @@
     return { expired: false, text: `TTL ${mins}m ${secs}s` };
   }
 
-  const VALID_TABS = new Set(["health", "inbox", "chat", "laptri", "assets", "website"]);
+  const VALID_TABS = new Set(["health", "inbox", "chat", "laptri", "assets", "website", "users"]);
 
   function parseHashRoute() {
     const raw = String(window.location.hash || "").replace(/^#\/?/, "");
@@ -364,13 +368,13 @@
     if (state.authenticated) {
       updateDocumentTitle(safeTab);
     }
-    for (const name of ["health", "inbox", "chat", "laptri", "assets", "website"]) {
+    for (const name of ["health", "inbox", "chat", "laptri", "assets", "website", "users"]) {
       const btn = el(`tab-${name}`);
       if (btn) {
         btn.setAttribute("aria-selected", String(name === safeTab));
       }
     }
-    for (const name of ["health", "inbox", "chat", "laptri", "assets", "website"]) {
+    for (const name of ["health", "inbox", "chat", "laptri", "assets", "website", "users"]) {
       const view = el(`view-${name}`);
       if (view) {
         view.hidden = name !== safeTab;
@@ -385,6 +389,9 @@
     }
     if (safeTab === "website" && state.authenticated) {
       void loadWebsites();
+    }
+    if (safeTab === "users" && state.authenticated) {
+      void loadUsers();
     }
     if (safeTab === "laptri" && state.authenticated) {
       renderLaptri();
@@ -611,6 +618,232 @@
       tr.appendChild(actTd);
 
       tbody.appendChild(tr);
+    }
+  }
+
+  function applyRoleUi() {
+    const user = state.currentUser;
+    const role = user && user.role ? user.role : "admin";
+    const isAdmin = role === "admin";
+    const isViewer = role === "viewer";
+
+    const showTab = (id, visible) => {
+      const t = el(id);
+      if (t) {
+        t.hidden = !visible;
+      }
+    };
+    showTab("tab-health", !isViewer);
+    showTab("tab-inbox", !isViewer);
+    showTab("tab-laptri", !isViewer);
+    showTab("tab-assets", !isViewer);
+    showTab("tab-website", true);
+    showTab("tab-chat", true);
+    showTab("tab-users", isAdmin);
+
+    const accBadge = el("pending-acc-badge");
+    if (accBadge) accBadge.hidden = isViewer;
+    const addHostBtn = el("btn-health-add-webhost");
+    if (addHostBtn) addHostBtn.hidden = !isAdmin;
+    const updateAllBtn = el("btn-health-update-all");
+    if (updateAllBtn && !isAdmin) updateAllBtn.hidden = true;
+    const domainInput = el("chat-domain-input");
+    if (domainInput && domainInput.options && domainInput.options[0]) {
+      domainInput.options[0].hidden = isViewer;
+      if (isViewer && domainInput.value === "" && domainInput.options.length > 1) {
+        domainInput.selectedIndex = 1;
+      }
+    }
+  }
+
+  async function loadUsers() {
+    if (!state.authenticated) {
+      return;
+    }
+    try {
+      const data = await apiCall("/api/admin/users");
+      state.users = Array.isArray(data.users) ? data.users : [];
+      renderUsers();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load users");
+    }
+  }
+
+  function formatUserScope(user) {
+    if (user.role === "admin" || user.all_access) {
+      return "All Webhosts";
+    }
+    const nodes = Array.isArray(user.allowed_node_ids) ? user.allowed_node_ids.length : 0;
+    const domains = Array.isArray(user.allowed_domains) ? user.allowed_domains.length : 0;
+    const parts = [];
+    if (nodes > 0) parts.push(`${nodes} webhost${nodes === 1 ? "" : "s"}`);
+    if (domains > 0) parts.push(`${domains} website${domains === 1 ? "" : "s"}`);
+    return parts.length > 0 ? parts.join(", ") : "None";
+  }
+
+  function renderUsers() {
+    const tbody = el("users-tbody");
+    if (!tbody) {
+      return;
+    }
+    tbody.textContent = "";
+    if (!state.users || state.users.length === 0) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 6;
+      td.className = "empty-cell";
+      td.textContent = "No users configured.";
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+      return;
+    }
+    for (const u of state.users) {
+      const tr = document.createElement("tr");
+      const nameTd = document.createElement("td");
+      nameTd.className = "mono";
+      nameTd.textContent = u.username;
+      tr.appendChild(nameTd);
+
+      const roleTd = document.createElement("td");
+      const rolePill = document.createElement("span");
+      rolePill.className = u.role === "admin" ? "pill pill-ok mono" : "pill mono";
+      rolePill.textContent = u.role;
+      roleTd.appendChild(rolePill);
+      tr.appendChild(roleTd);
+
+      const scopeTd = document.createElement("td");
+      scopeTd.textContent = formatUserScope(u);
+      tr.appendChild(scopeTd);
+
+      const statusTd = document.createElement("td");
+      const stPill = document.createElement("span");
+      stPill.className = u.is_active ? "pill pill-ok" : "pill";
+      stPill.textContent = u.is_active ? "Active" : "Disabled";
+      statusTd.appendChild(stPill);
+      tr.appendChild(statusTd);
+
+      const loginTd = document.createElement("td");
+      loginTd.className = "mono";
+      loginTd.textContent = u.last_login_at ? formatRelativeTime(u.last_login_at) : DASH;
+      tr.appendChild(loginTd);
+
+      const actTd = document.createElement("td");
+      const wrap = document.createElement("div");
+      wrap.className = "health-actions-inline";
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.className = "btn btn-ghost btn-sm";
+      editBtn.textContent = "Edit";
+      editBtn.addEventListener("click", () => openUserModal(u));
+      const toggleBtn = document.createElement("button");
+      toggleBtn.type = "button";
+      toggleBtn.className = "btn btn-ghost btn-sm";
+      toggleBtn.textContent = u.is_active ? "Disable" : "Enable";
+      toggleBtn.addEventListener("click", () => void toggleUserActive(u));
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "btn btn-ghost btn-sm";
+      delBtn.textContent = "Delete";
+      delBtn.addEventListener("click", () => void deleteUserAccount(u));
+      wrap.append(editBtn, toggleBtn, delBtn);
+      actTd.appendChild(wrap);
+      tr.appendChild(actTd);
+      tbody.appendChild(tr);
+    }
+  }
+
+  function openUserModal(user) {
+    state.editingUserId = user ? user.id : null;
+    if (el("user-modal-title")) el("user-modal-title").textContent = user ? `Edit ${user.username}` : "New User";
+    const uname = el("user-username");
+    if (uname) {
+      uname.value = user ? user.username : "";
+      uname.disabled = Boolean(user);
+    }
+    if (el("user-password")) el("user-password").value = "";
+    if (el("user-password-hint")) {
+      el("user-password-hint").textContent = user ? "(leave blank to keep current)" : "(min 8 chars)";
+    }
+    if (el("user-role")) el("user-role").value = user ? user.role : "viewer";
+    if (el("user-all-access")) el("user-all-access").checked = Boolean(user && user.all_access);
+    if (el("user-nodes")) {
+      el("user-nodes").value = user && Array.isArray(user.allowed_node_ids) ? user.allowed_node_ids.join(", ") : "";
+    }
+    if (el("user-domains")) {
+      el("user-domains").value = user && Array.isArray(user.allowed_domains) ? user.allowed_domains.join(", ") : "";
+    }
+    if (el("user-active")) el("user-active").checked = user ? Boolean(user.is_active) : true;
+    const modal = el("user-modal");
+    if (modal) modal.hidden = false;
+  }
+
+  function closeUserModal() {
+    const modal = el("user-modal");
+    if (modal) modal.hidden = true;
+    state.editingUserId = null;
+  }
+
+  async function saveUserForm(ev) {
+    ev.preventDefault();
+    const parseList = (id) =>
+      String((el(id) && el(id).value) || "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+    const payload = {
+      role: el("user-role").value,
+      all_access: Boolean(el("user-all-access").checked),
+      allowed_node_ids: parseList("user-nodes"),
+      allowed_domains: parseList("user-domains"),
+      is_active: Boolean(el("user-active").checked),
+    };
+    const pw = el("user-password").value;
+    if (pw) {
+      payload.password = pw;
+    }
+    setError(null);
+    try {
+      if (state.editingUserId) {
+        await apiCall(`/api/admin/users/${encodeURIComponent(state.editingUserId)}`, {
+          method: "PATCH",
+          body: JSON.stringify(payload),
+        });
+      } else {
+        payload.username = el("user-username").value.trim();
+        await apiCall("/api/admin/users", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+      }
+      closeUserModal();
+      await loadUsers();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save user");
+    }
+  }
+
+  async function toggleUserActive(user) {
+    setError(null);
+    try {
+      await apiCall(`/api/admin/users/${encodeURIComponent(user.id)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ is_active: !user.is_active }),
+      });
+      await loadUsers();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update user status");
+    }
+  }
+
+  async function deleteUserAccount(user) {
+    setError(null);
+    try {
+      await apiCall(`/api/admin/users/${encodeURIComponent(user.id)}`, {
+        method: "DELETE",
+      });
+      await loadUsers();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete user");
     }
   }
 
@@ -3022,12 +3255,31 @@
   }
 
   async function enterApp() {
+    try {
+      const me = await apiCall("/api/admin/me");
+      state.currentUser = me;
+    } catch {
+      state.currentUser = { username: state.username, role: "admin", all_access: true };
+    }
+    applyRoleUi();
+    const role = (state.currentUser && state.currentUser.role) || "admin";
     const route = parseHashRoute();
-    const targetTab = route.tab || "health";
-    await loadJobs();
-    await loadAssets();
-    await loadHealth();
-    startHealthPolling();
+    const defaultTab = role === "viewer" ? "website" : "health";
+    const targetTab =
+      role === "viewer" && route.tab !== "website" && route.tab !== "chat"
+        ? "website"
+        : role !== "admin" && route.tab === "users"
+          ? defaultTab
+          : route.tab || defaultTab;
+
+    if (role !== "viewer") {
+      await loadJobs();
+      await loadAssets();
+      await loadHealth();
+      startHealthPolling();
+    } else {
+      await loadWebsites();
+    }
     switchTab(targetTab, { updateHash: false });
     if (targetTab === "chat") {
       await loadChatSessions();
@@ -3200,11 +3452,23 @@
     }
     el("btn-refresh-reports").addEventListener("click", () => void loadReports());
 
-    for (const tab of ["health", "inbox", "chat", "laptri", "assets", "website"]) {
+    for (const tab of ["health", "inbox", "chat", "laptri", "assets", "website", "users"]) {
       const tabEl = el(`tab-${tab}`);
       if (tabEl) {
         tabEl.addEventListener("click", () => switchTab(tab));
       }
+    }
+    if (el("btn-users-new")) {
+      el("btn-users-new").addEventListener("click", () => openUserModal(null));
+    }
+    if (el("btn-user-close")) {
+      el("btn-user-close").addEventListener("click", () => closeUserModal());
+    }
+    if (el("btn-user-cancel")) {
+      el("btn-user-cancel").addEventListener("click", () => closeUserModal());
+    }
+    if (el("user-form")) {
+      el("user-form").addEventListener("submit", (ev) => void saveUserForm(ev));
     }
     if (el("btn-website-refresh")) {
       el("btn-website-refresh").addEventListener("click", () => void loadWebsites());

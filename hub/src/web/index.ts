@@ -116,6 +116,10 @@ export function renderOperationalConsoleHtml(): string {
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18"/><path d="M12 3a14 14 0 0 0 0 18"/></svg>
         <span>Website</span>
       </button>
+      <button id="tab-users" type="button" role="tab" aria-selected="false" class="nav-tab" hidden>
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3 20c1.2-3 3.4-4.5 6-4.5s4.8 1.5 6 4.5"/><circle cx="17" cy="9" r="2.2"/><path d="M15.5 16c1.9.3 3.6 1.6 4.5 4"/></svg>
+        <span>Users</span>
+      </button>
     </nav>
 
     <div class="topbar-right">
@@ -404,6 +408,82 @@ export function renderOperationalConsoleHtml(): string {
             </thead>
             <tbody id="website-tbody"></tbody>
           </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="view-users" class="view view-health" hidden aria-labelledby="heading-users">
+      <div class="health-shell">
+        <div class="health-head">
+          <div>
+            <h2 id="heading-users" class="view-title">Users</h2>
+            <p class="view-sub">Manage admin, operator, and viewer accounts with webhost or website scope</p>
+          </div>
+          <div class="health-head-actions">
+            <button id="btn-users-new" type="button" class="btn btn-primary btn-sm">+ New User</button>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>USERNAME</th>
+                <th>ROLE</th>
+                <th>SCOPE</th>
+                <th>STATUS</th>
+                <th>LAST LOGIN</th>
+                <th>ACTIONS</th>
+              </tr>
+            </thead>
+            <tbody id="users-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div id="user-modal" class="drawer-backdrop" hidden>
+        <div class="drawer-panel" role="dialog" aria-modal="true" aria-labelledby="user-modal-title">
+          <div class="drawer-head">
+            <h3 id="user-modal-title" class="view-title">New User</h3>
+            <button id="btn-user-close" type="button" class="icon-btn" aria-label="Close user modal">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></svg>
+            </button>
+          </div>
+          <form id="user-form" class="drawer-body">
+            <label class="field-label" for="user-username">Username</label>
+            <input id="user-username" type="text" class="input-control mono" placeholder="admin-kosmos" required>
+
+            <label class="field-label" for="user-password">Password <span id="user-password-hint" class="cell-sub">(min 8 chars)</span></label>
+            <input id="user-password" type="password" class="input-control" placeholder="••••••••">
+
+            <label class="field-label" for="user-role">Role</label>
+            <select id="user-role" class="select-control">
+              <option value="viewer">viewer (Website + Chat only)</option>
+              <option value="operator">operator (Ops, no Users/Updates)</option>
+              <option value="admin">admin (Full access)</option>
+            </select>
+
+            <label class="field-label" style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+              <input id="user-all-access" type="checkbox">
+              <span>All Webhosts / All Websites</span>
+            </label>
+
+            <label class="field-label" for="user-nodes">Allowed Webhosts (comma-separated node IDs)</label>
+            <input id="user-nodes" type="text" class="input-control mono" placeholder="webhost-01, webhost-02">
+
+            <label class="field-label" for="user-domains">Allowed Websites (comma-separated domains)</label>
+            <input id="user-domains" type="text" class="input-control mono" placeholder="site-a.example.test, site-b.example.test">
+
+            <label class="field-label" style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+              <input id="user-active" type="checkbox" checked>
+              <span>Active account</span>
+            </label>
+
+            <div class="drawer-actions">
+              <button id="btn-user-cancel" type="button" class="btn btn-ghost btn-sm">Cancel</button>
+              <button type="submit" class="btn btn-primary btn-sm">Save User</button>
+            </div>
+          </form>
         </div>
       </div>
     </section>
