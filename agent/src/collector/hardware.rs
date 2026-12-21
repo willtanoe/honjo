@@ -18,6 +18,7 @@ pub fn collect_hardware_info(root: &Path, warnings: &mut Vec<CollectorWarning>) 
     let ram_total_mb = read_ram_total_mb(root, warnings);
     let ip_addresses = collect_ip_addresses(root, warnings);
     let php_runtimes = collect_php_runtimes(root);
+    let (disk_total_gb, disk_used_gb) = collect_disk_capacity_gb(root);
 
     HardwareInfo {
         brand,
@@ -27,9 +28,98 @@ pub fn collect_hardware_info(root: &Path, warnings: &mut Vec<CollectorWarning>) 
         ram_total_mb,
         ip_addresses,
         php_runtimes: Some(php_runtimes),
-        disk_total_gb: None,
-        disk_used_gb: None,
+        disk_total_gb,
+        disk_used_gb,
     }
+}
+
+fn is_physical_disk_name(name: &str) -> bool {
+    for skip in ["loop", "ram", "dm-", "sr", "fd", "zram"] {
+        if name.starts_with(skip) {
+            return false;
+        }
+    }
+    if let Some(rest) = name.strip_prefix("nvme") {
+        // Match nvme0n1, nvme1n2, etc. (exclude partitions like nvme0n1p1)
+        if let Some((ctrl, ns)) = rest.split_once('n') {
+            return !ctrl.is_empty()
+                && ctrl.chars().all(|c| c.is_ascii_digit())
+                && !ns.is_empty()
+                && ns.chars().all(|c| c.is_ascii_digit());
+        }
+        return false;
+    }
+    for prefix in ["xvd", "sd", "vd"] {
+        if let Some(rest) = name.strip_prefix(prefix) {
+            return !rest.is_empty() && rest.chars().all(|c| c.is_ascii_lowercase());
+        }
+    }
+    false
+}
+
+pub fn collect_disk_total_gb(root: &Path) -> Option<f64> {
+    let mut total_sectors: u64 = 0;
+    let block_dir = root.join("sys/block");
+    if let Ok(entries) = fs::read_dir(&block_dir) {
+        for entry in entries.take(512).flatten() {
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else {
+                continue;
+            };
+            if !is_physical_disk_name(name_str) {
+                continue;
+            }
+            let dev_path = entry.path();
+            // Do not require device/type (VMware NVMe omits it).
+            if let Ok(removable) = fs::read_to_string(dev_path.join("removable")) {
+                if removable.trim() == "1" {
+                    continue;
+                }
+            }
+            if let Ok(size_raw) = fs::read_to_string(dev_path.join("size")) {
+                if let Ok(sectors) = size_raw.trim().parse::<u64>() {
+                    total_sectors = total_sectors.saturating_add(sectors);
+                }
+            }
+        }
+    }
+    if total_sectors > 0 {
+        let total_bytes = (total_sectors as f64) * 512.0;
+        let gib = 1024.0 * 1024.0 * 1024.0;
+        return Some((total_bytes / gib * 10.0).round() / 10.0);
+    }
+    read_statvfs_capacity_gb(root).0
+}
+
+fn collect_disk_capacity_gb(root: &Path) -> (Option<f64>, Option<f64>) {
+    let (fs_total_gb, fs_used_gb) = read_statvfs_capacity_gb(root);
+    let total_gb = collect_disk_total_gb(root).or(fs_total_gb);
+    (total_gb, fs_used_gb)
+}
+
+fn read_statvfs_capacity_gb(root: &Path) -> (Option<f64>, Option<f64>) {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let path = if root.as_os_str().is_empty() {
+        Path::new("/")
+    } else {
+        root
+    };
+    let Ok(c_path) = CString::new(path.as_os_str().as_bytes()) else {
+        return (None, None);
+    };
+    let mut buf: libc::statvfs = unsafe { std::mem::zeroed() };
+    let rc = unsafe { libc::statvfs(c_path.as_ptr(), &mut buf) };
+    if rc != 0 {
+        return (None, None);
+    }
+    let frsize = buf.f_frsize as f64;
+    let total_bytes = (buf.f_blocks as f64) * frsize;
+    let used_bytes = (buf.f_blocks.saturating_sub(buf.f_bfree) as f64) * frsize;
+    let gib = 1024.0 * 1024.0 * 1024.0;
+    let total_gb = (total_bytes > 0.0).then_some((total_bytes / gib * 10.0).round() / 10.0);
+    let used_gb = (total_bytes > 0.0).then_some((used_bytes / gib * 10.0).round() / 10.0);
+    (total_gb, used_gb)
 }
 
 fn read_dmi_field(path: &Path, warnings: &mut Vec<CollectorWarning>) -> Option<String> {
@@ -665,5 +755,36 @@ mod tests {
         assert_eq!(canonical_service_name("mysqld"), Some("mysql"));
         assert_eq!(canonical_service_name("postgres"), Some("postgresql"));
         assert_eq!(canonical_service_name("cron"), None);
+    }
+
+    #[test]
+    fn collects_nvme_and_vm_block_devices_without_device_type() {
+        let root = temp_root("sys-block");
+        let block = root.join("sys/block");
+        // 100 GiB = 209715200 512-byte sectors (nvme0n1 without device/type)
+        fs::create_dir_all(block.join("nvme0n1")).expect("nvme0n1");
+        fs::write(block.join("nvme0n1/size"), "209715200\n").expect("nvme size");
+        fs::write(block.join("nvme0n1/removable"), "0\n").expect("nvme removable");
+        // 50 GiB = 104857600 sectors (sda)
+        fs::create_dir_all(block.join("sda")).expect("sda");
+        fs::write(block.join("sda/size"), "104857600\n").expect("sda size");
+        fs::write(block.join("sda/removable"), "0\n").expect("sda removable");
+        // Ignored devices: loop0, sr0, removable sdb, partition nvme0n1p1
+        fs::create_dir_all(block.join("loop0")).expect("loop0");
+        fs::write(block.join("loop0/size"), "104857600\n").expect("loop size");
+        fs::create_dir_all(block.join("sr0")).expect("sr0");
+        fs::write(block.join("sr0/size"), "2097152\n").expect("sr size");
+        fs::create_dir_all(block.join("sdb")).expect("sdb");
+        fs::write(block.join("sdb/size"), "104857600\n").expect("sdb size");
+        fs::write(block.join("sdb/removable"), "1\n").expect("sdb removable");
+        fs::create_dir_all(block.join("nvme0n1p1")).expect("nvme0n1p1");
+        fs::write(block.join("nvme0n1p1/size"), "104857600\n").expect("part size");
+
+        let total_gb = collect_disk_total_gb(&root).expect("disk total");
+        assert!(
+            (total_gb - 150.0).abs() < 0.1,
+            "expected ~150.0 GB, got {total_gb}"
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 }
