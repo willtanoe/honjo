@@ -2,7 +2,7 @@
 //! agent.prev retention, and automatic rollback when the post-restart health check fails.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 use crate::contracts::SelfUpdateManifest;
@@ -26,6 +26,9 @@ struct PendingUpdate {
     version: String,
     previous_binary: String,
     current_binary: String,
+    current_sha256: String,
+    #[serde(default)]
+    previous_sha256: Option<String>,
 }
 
 pub fn verify_manifest(
@@ -117,7 +120,11 @@ where
     write_executable(&tmp_bin, artifact)?;
 
     // Preserve the currently running binary before touching the live path.
+    let mut previous_sha256: Option<String> = None;
     if current_bin.exists() {
+        let old_bytes = fs::read(&current_bin)
+            .map_err(|e| format!("failed to read current binary for checksum: {e}"))?;
+        previous_sha256 = Some(sha256_hex(&old_bytes));
         let backup_tmp = install_dir.join(format!(
             ".{PREV_BINARY_NAME}.tmp-{}-{}",
             std::process::id(),
@@ -135,11 +142,13 @@ where
         version: manifest.version.clone(),
         previous_binary: prev_bin.to_string_lossy().to_string(),
         current_binary: current_bin.to_string_lossy().to_string(),
+        current_sha256: artifact_sha,
+        previous_sha256,
     };
     let pending_bytes = serde_json::to_vec(&pending)
         .map_err(|e| format!("failed to serialize update marker: {e}"))?;
     // Write the marker before the swap so a crash immediately after rename still triggers rollback.
-    fs::write(&marker_path, pending_bytes)
+    write_restricted_file(&marker_path, &pending_bytes)
         .map_err(|e| format!("failed to write update marker: {e}"))?;
 
     if let Err(e) = fs::rename(&tmp_bin, &current_bin) {
@@ -161,8 +170,9 @@ where
     Ok(UpdateOutcome::RolledBack { reason })
 }
 
-/// Runs at startup: if a previous update left a pending marker, verify the current binary and
-/// roll back to agent.prev when the health check fails.
+/// Runs at startup: if a previous update left a pending marker, verify the marker paths stay
+/// inside `install_dir`, check SHA-256 digests against the marker, and roll back to agent.prev
+/// when the health check fails.
 pub fn reconcile_pending_update<F>(
     install_dir: &Path,
     health_check: F,
@@ -174,11 +184,34 @@ where
     if !marker_path.is_file() {
         return Err(String::from("no pending update marker"));
     }
+    let marker_meta = fs::symlink_metadata(&marker_path)
+        .map_err(|e| format!("failed to stat update marker: {e}"))?;
+    if marker_meta.file_type().is_symlink() {
+        return Err(String::from("update marker must not be a symlink"));
+    }
     let raw = fs::read(&marker_path).map_err(|e| format!("failed to read update marker: {e}"))?;
     let pending: PendingUpdate =
         serde_json::from_slice(&raw).map_err(|e| format!("invalid update marker: {e}"))?;
-    let current_bin = PathBuf::from(&pending.current_binary);
-    let prev_bin = PathBuf::from(&pending.previous_binary);
+
+    let canonical_install_dir = fs::canonicalize(install_dir)
+        .map_err(|e| format!("failed to canonicalize install_dir: {e}"))?;
+    let current_bin = validate_marker_binary_path(
+        &canonical_install_dir,
+        &pending.current_binary,
+        AGENT_BINARY_NAME,
+        true,
+    )?;
+    let prev_bin = validate_marker_binary_path(
+        &canonical_install_dir,
+        &pending.previous_binary,
+        PREV_BINARY_NAME,
+        false,
+    )?;
+
+    if !is_valid_sha256_hex(&pending.current_sha256) {
+        return Err(String::from("invalid current_sha256 in update marker"));
+    }
+    verify_file_sha256(&current_bin, &pending.current_sha256, "current binary")?;
 
     if health_check(&current_bin) {
         let _ = fs::remove_file(&marker_path);
@@ -187,11 +220,115 @@ where
         });
     }
 
+    if let Some(expected_prev_sha) = &pending.previous_sha256 {
+        if !is_valid_sha256_hex(expected_prev_sha) {
+            return Err(String::from("invalid previous_sha256 in update marker"));
+        }
+        verify_file_sha256(&prev_bin, expected_prev_sha, "agent.prev")?;
+    }
+
     restore_previous_binary(&current_bin, &prev_bin)?;
     let _ = fs::remove_file(&marker_path);
     Ok(UpdateOutcome::RolledBack {
         reason: String::from("post-restart health check failed"),
     })
+}
+
+fn is_valid_sha256_hex(value: &str) -> bool {
+    value.len() == 64 && value.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+fn verify_file_sha256(path: &Path, expected_hex: &str, label: &str) -> Result<(), String> {
+    let bytes = fs::read(path).map_err(|e| format!("failed to read {label}: {e}"))?;
+    let actual = sha256_hex(&bytes);
+    if actual != expected_hex.to_ascii_lowercase() {
+        return Err(format!("{label} sha256 mismatch against update marker"));
+    }
+    Ok(())
+}
+
+fn validate_marker_binary_path(
+    canonical_install_dir: &Path,
+    raw_path: &str,
+    expected_name: &str,
+    must_exist: bool,
+) -> Result<PathBuf, String> {
+    if raw_path.trim().is_empty() {
+        return Err(format!("update marker missing path for {expected_name}"));
+    }
+    let candidate = Path::new(raw_path);
+    if candidate
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(format!(
+            "update marker path for {expected_name} must not contain '..'"
+        ));
+    }
+    if candidate.file_name().and_then(|n| n.to_str()) != Some(expected_name) {
+        return Err(format!(
+            "update marker path for {expected_name} has unexpected filename"
+        ));
+    }
+
+    let expected_path = canonical_install_dir.join(expected_name);
+    if candidate.exists() || must_exist {
+        let meta = fs::symlink_metadata(candidate)
+            .map_err(|e| format!("failed to inspect {expected_name}: {e}"))?;
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "update marker path for {expected_name} must not be a symlink"
+            ));
+        }
+        let canonical_candidate = fs::canonicalize(candidate)
+            .map_err(|e| format!("failed to canonicalize {expected_name}: {e}"))?;
+        if canonical_candidate.parent() != Some(canonical_install_dir)
+            || canonical_candidate != expected_path
+        {
+            return Err(format!(
+                "update marker path for {expected_name} escapes install_dir"
+            ));
+        }
+        return Ok(canonical_candidate);
+    }
+
+    let parent = candidate
+        .parent()
+        .ok_or_else(|| format!("update marker path for {expected_name} has no parent"))?;
+    let canonical_parent = fs::canonicalize(parent)
+        .map_err(|e| format!("failed to canonicalize parent for {expected_name}: {e}"))?;
+    if canonical_parent != canonical_install_dir {
+        return Err(format!(
+            "update marker path for {expected_name} escapes install_dir"
+        ));
+    }
+    Ok(expected_path)
+}
+
+fn write_restricted_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let _ = fs::remove_file(path);
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts
+        .open(path)
+        .map_err(|e| format!("failed to create file: {e}"))?;
+    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        let _ = fs::remove_file(path);
+        return Err(format!("failed to write file: {e}"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("failed to chmod marker file: {e}"))?;
+    }
+    Ok(())
 }
 
 fn restore_previous_binary(current_bin: &Path, prev_bin: &Path) -> Result<(), String> {
@@ -450,6 +587,95 @@ mod tests {
         assert_eq!(fs::read(&current).expect("restored"), b"old-binary");
         assert!(!dir.join(PENDING_MARKER_NAME).exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reconcile_validates_marker_paths_and_checksums() {
+        let dir = temp_dir("marker-validate");
+        let outside = temp_dir("marker-outside");
+        let current = dir.join(AGENT_BINARY_NAME);
+        let prev = dir.join(PREV_BINARY_NAME);
+        fs::write(&current, b"valid-new").expect("write current");
+        fs::write(&prev, b"valid-old").expect("write prev");
+
+        // 1) Reject '..' path traversal
+        let traversal_marker = PendingUpdate {
+            version: String::from("0.3.0"),
+            previous_binary: prev.to_string_lossy().to_string(),
+            current_binary: dir
+                .join("..")
+                .join(AGENT_BINARY_NAME)
+                .to_string_lossy()
+                .to_string(),
+            current_sha256: sha256_hex(b"valid-new"),
+            previous_sha256: Some(sha256_hex(b"valid-old")),
+        };
+        fs::write(
+            dir.join(PENDING_MARKER_NAME),
+            serde_json::to_vec(&traversal_marker).expect("json"),
+        )
+        .expect("marker");
+        let err = reconcile_pending_update(&dir, |_| true).expect_err("must reject traversal");
+        assert!(err.contains(".."));
+
+        // 2) Reject path outside install_dir
+        let outside_bin = outside.join(AGENT_BINARY_NAME);
+        fs::write(&outside_bin, b"evil").expect("outside bin");
+        let outside_marker = PendingUpdate {
+            version: String::from("0.3.0"),
+            previous_binary: prev.to_string_lossy().to_string(),
+            current_binary: outside_bin.to_string_lossy().to_string(),
+            current_sha256: sha256_hex(b"evil"),
+            previous_sha256: Some(sha256_hex(b"valid-old")),
+        };
+        fs::write(
+            dir.join(PENDING_MARKER_NAME),
+            serde_json::to_vec(&outside_marker).expect("json"),
+        )
+        .expect("marker");
+        let err = reconcile_pending_update(&dir, |_| true).expect_err("must reject outside path");
+        assert!(err.contains("escapes install_dir"));
+
+        // 3) Reject sha256 mismatch before running health_check
+        let bad_sha_marker = PendingUpdate {
+            version: String::from("0.3.0"),
+            previous_binary: prev.to_string_lossy().to_string(),
+            current_binary: current.to_string_lossy().to_string(),
+            current_sha256: "0".repeat(64),
+            previous_sha256: Some(sha256_hex(b"valid-old")),
+        };
+        fs::write(
+            dir.join(PENDING_MARKER_NAME),
+            serde_json::to_vec(&bad_sha_marker).expect("json"),
+        )
+        .expect("marker");
+        let err = reconcile_pending_update(&dir, |_| panic!("health_check must not run"))
+            .expect_err("must reject sha256 mismatch");
+        assert!(err.contains("sha256 mismatch"));
+
+        // 4) Valid marker inside install_dir passes checksum and applies
+        let ok_marker = PendingUpdate {
+            version: String::from("0.3.0"),
+            previous_binary: prev.to_string_lossy().to_string(),
+            current_binary: current.to_string_lossy().to_string(),
+            current_sha256: sha256_hex(b"valid-new"),
+            previous_sha256: Some(sha256_hex(b"valid-old")),
+        };
+        fs::write(
+            dir.join(PENDING_MARKER_NAME),
+            serde_json::to_vec(&ok_marker).expect("json"),
+        )
+        .expect("marker");
+        let outcome = reconcile_pending_update(&dir, |_| true).expect("valid reconcile");
+        assert_eq!(
+            outcome,
+            UpdateOutcome::Applied {
+                version: String::from("0.3.0")
+            }
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&outside);
     }
 
     #[test]
