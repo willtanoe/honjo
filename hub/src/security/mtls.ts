@@ -7,6 +7,8 @@ export interface VerifiedAgentIdentity {
   readonly nodeId: string;
   /** Node TLS colon-separated SHA-256 fingerprint (cert.fingerprint256). */
   readonly certFingerprintSha256: string;
+  /** Expiration timestamp parsed from the verified mTLS peer certificate. */
+  readonly certExpiresAt?: Date;
 }
 
 function parseDnsNamesFromSan(subjectAltName: string | undefined): string[] {
@@ -72,8 +74,17 @@ export function extractVerifiedAgentIdentity(
     return null;
   }
 
+  let certExpiresAt: Date | undefined;
+  if (typeof cert.valid_to === "string" && cert.valid_to.trim().length > 0) {
+    const parsed = new Date(cert.valid_to);
+    if (!Number.isNaN(parsed.getTime())) {
+      certExpiresAt = parsed;
+    }
+  }
+
   return {
     nodeId: candidateNodeId,
     certFingerprintSha256: cert.fingerprint256,
+    ...(certExpiresAt ? { certExpiresAt } : {}),
   };
 }

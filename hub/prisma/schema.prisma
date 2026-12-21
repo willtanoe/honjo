@@ -280,9 +280,10 @@ model NodeHealthState {
   inodeTotal        BigInt?  @map("inode_total")
   inodeUsed         BigInt?  @map("inode_used")
   inodeUsedPct      Float?   @map("inode_used_pct")
-  serviceStatesJson Json     @default("[]") @map("service_states_json")
-  lastTriggersJson  Json     @default("[]") @map("last_triggers_json")
-  updatedAt         DateTime @updatedAt @map("updated_at")
+  serviceStatesJson Json      @default("[]") @map("service_states_json")
+  lastTriggersJson  Json      @default("[]") @map("last_triggers_json")
+  certExpiresAt     DateTime? @map("cert_expires_at")
+  updatedAt         DateTime  @updatedAt @map("updated_at")
 
   @@map("node_health_states")
 }

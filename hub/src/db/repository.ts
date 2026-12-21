@@ -274,6 +274,7 @@ export interface NodeHealthStateRecord {
   readonly inodeUsedPct: number | null;
   readonly serviceStatesJson: readonly HealthServiceStateRecord[];
   readonly lastTriggersJson: readonly string[];
+  readonly certExpiresAt?: Date | null;
   readonly updatedAt: Date;
 }
 
@@ -845,6 +846,7 @@ interface PrismaNodeHealthStateRow {
   readonly inodeUsedPct: number | null;
   readonly serviceStatesJson: unknown;
   readonly lastTriggersJson: unknown;
+  readonly certExpiresAt?: Date | null;
   readonly updatedAt: Date;
 }
 
@@ -928,6 +930,7 @@ function mapNodeHealthStateRow(raw: unknown): NodeHealthStateRecord {
     lastTriggersJson: Array.isArray(row.lastTriggersJson)
       ? (row.lastTriggersJson as string[])
       : [],
+    certExpiresAt: row.certExpiresAt ?? null,
     updatedAt: row.updatedAt,
   };
 }
@@ -1601,6 +1604,7 @@ export class PrismaAgentRepository implements HubRepository {
         inodeUsedPct: payload.inode_used_pct,
         serviceStatesJson: serviceStates,
         lastTriggersJson: payload.triggers ? [...payload.triggers] : [],
+        ...(identity.certExpiresAt ? { certExpiresAt: identity.certExpiresAt } : {}),
         updatedAt: now,
       };
       return tx.nodeHealthState.upsert({
@@ -2499,6 +2503,7 @@ export class PrismaAgentRepository implements HubRepository {
       readonly inodeUsedPct: number | null;
       readonly serviceStatesJson: readonly HealthServiceStateRecord[];
       readonly lastTriggersJson: readonly string[];
+      readonly certExpiresAt?: Date | null;
     },
     now: Date = new Date(),
   ): Promise<NodeHealthStateRecord> {
@@ -2524,6 +2529,7 @@ export class PrismaAgentRepository implements HubRepository {
         inodeUsedPct: state.inodeUsedPct,
         serviceStatesJson: state.serviceStatesJson,
         lastTriggersJson: state.lastTriggersJson,
+        ...(state.certExpiresAt !== undefined ? { certExpiresAt: state.certExpiresAt } : {}),
         updatedAt: now,
       };
       return tx.nodeHealthState.upsert({
@@ -3065,6 +3071,8 @@ export class InMemoryAgentRepository implements HubRepository {
         ...(svc.detail !== undefined ? { detail: svc.detail } : {}),
       })),
       lastTriggersJson: payload.triggers ? [...payload.triggers] : [],
+      certExpiresAt:
+        identity.certExpiresAt ?? this.nodeHealthStates.get(nodeId)?.certExpiresAt ?? null,
       updatedAt: now,
     };
     this.nodeHealthStates.set(nodeId, state);
@@ -3889,12 +3897,14 @@ export class InMemoryAgentRepository implements HubRepository {
       readonly inodeUsedPct: number | null;
       readonly serviceStatesJson: readonly HealthServiceStateRecord[];
       readonly lastTriggersJson: readonly string[];
+      readonly certExpiresAt?: Date | null;
     },
     now: Date = new Date(),
   ): Promise<NodeHealthStateRecord> {
     const record: NodeHealthStateRecord = {
       nodeId,
       ...state,
+      certExpiresAt: state.certExpiresAt ?? this.nodeHealthStates.get(nodeId)?.certExpiresAt ?? null,
       serviceStatesJson: [...state.serviceStatesJson],
       lastTriggersJson: [...state.lastTriggersJson],
       updatedAt: now,

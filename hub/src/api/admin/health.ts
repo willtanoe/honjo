@@ -16,10 +16,25 @@ export interface AdminHttpResponse {
   readonly headers?: Readonly<Record<string, string | string[]>>;
 }
 
-function serializeHealthState(state: NodeHealthStateRecord | null): Record<string, unknown> | null {
+export function computeCertDaysRemaining(
+  certExpiresAt: Date | null | undefined,
+  now: Date = new Date(),
+): number | null {
+  if (!certExpiresAt) {
+    return null;
+  }
+  const diffMs = certExpiresAt.getTime() - now.getTime();
+  return Math.ceil(diffMs / 86_400_000);
+}
+
+function serializeHealthState(
+  state: NodeHealthStateRecord | null,
+  now: Date = new Date(),
+): Record<string, unknown> | null {
   if (!state) {
     return null;
   }
+  const certExpiresAt = state.certExpiresAt ?? null;
   return {
     node_id: state.nodeId,
     status: state.status,
@@ -44,6 +59,8 @@ function serializeHealthState(state: NodeHealthStateRecord | null): Record<strin
     inode_used_pct: state.inodeUsedPct,
     service_states: state.serviceStatesJson,
     triggers: state.lastTriggersJson,
+    cert_expires_at: certExpiresAt ? certExpiresAt.toISOString() : null,
+    cert_days_remaining: computeCertDaysRemaining(certExpiresAt, now),
     updated_at: state.updatedAt.toISOString(),
   };
 }
@@ -88,13 +105,16 @@ export async function handleGetHealth(
       now.getTime() - state.lastHeartbeatAt.getTime() >
         thresholds.offlineThresholdSecs * 1000;
     const derivedStatus = stale ? "offline" : state?.status ?? "offline";
+    const certExpiresAt = state?.certExpiresAt ?? null;
     return {
       node_id: asset.node.id,
       hostname: asset.node.hostname,
       status: derivedStatus,
       site_count: asset.domains.length,
       php_runtimes: hardware?.php_runtimes ?? [],
-      health: serializeHealthState(state),
+      cert_expires_at: certExpiresAt ? certExpiresAt.toISOString() : null,
+      cert_days_remaining: computeCertDaysRemaining(certExpiresAt, now),
+      health: serializeHealthState(state, now),
       open_alerts: nodeAlerts.map(serializeHealthAlert),
     };
   });
@@ -126,6 +146,20 @@ export async function handleGetHealth(
       alerts: openAlerts.map(serializeHealthAlert),
       asset_count: assets.length,
       known_states: states.length,
+    },
+  };
+}
+
+export async function handleGetHealthNodes(
+  repository: HubRepository,
+  now: Date = new Date(),
+): Promise<AdminHttpResponse> {
+  const health = await handleGetHealth(repository, now);
+  return {
+    statusCode: health.statusCode,
+    body: {
+      nodes: health.body["webhosts"] ?? [],
+      server_time: health.body["server_time"],
     },
   };
 }
