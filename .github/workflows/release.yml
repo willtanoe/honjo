@@ -188,6 +188,7 @@ jobs:
 
           # Systemd unit and agent env template for operators installing from the release tarball.
           cp deploy/honjo-agent.service "package/honjo-agent.service"
+          cp deploy/honjo-agent.service "dist/honjo-agent.service"
           cat > "package/agent.env.example" <<'EOF'
           # Honjo Agent environment template. Copy to /etc/honjo/agent.env (mode 0600).
           HONJO_HUB_URL=https://hub.example.com:8443
@@ -243,7 +244,7 @@ jobs:
           (
             cd dist
             : > SHA256SUMS
-            for file in "$BINARY_NAME" "$TARBALL_NAME" manifest.json; do
+            for file in "$BINARY_NAME" "$TARBALL_NAME" honjo-agent.service manifest.json; do
               sha256sum "$file" >> SHA256SUMS
             done
             if [ -f manifest.sig ]; then

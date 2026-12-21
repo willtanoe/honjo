@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, createPublicKey, verify, type KeyObject } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -16,7 +16,11 @@ export const AGENT_BINARY_NAME = "honjo-agent-linux-x86_64-musl";
 export const SHA256SUMS_NAME = "SHA256SUMS";
 export const MANIFEST_JSON_NAME = "manifest.json";
 export const MANIFEST_SIG_NAME = "manifest.sig";
+export const AGENT_SERVICE_NAME = "honjo-agent.service";
 export const DEFAULT_GITHUB_REPO = "willtanoe/honjo";
+
+const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
+const syncLocks = new Map<string, Promise<unknown>>();
 
 const REPO_PATTERN = /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/;
 const TAG_PATTERN = /^[a-zA-Z0-9._-]{1,64}$/;
@@ -34,6 +38,8 @@ export interface SyncReleaseOptions {
   readonly repo?: string;
   readonly tag?: string;
   readonly githubToken?: string;
+  readonly releasePubkey?: string;
+  readonly allowUnsigned?: boolean;
   readonly fetchImpl?: typeof fetch;
 }
 
@@ -91,6 +97,59 @@ export function verifyBinarySha256(
     throw new Error(`SHA-256 mismatch for ${filename}: expected ${expected}, got ${actual}`);
   }
   return actual;
+}
+
+function parseReleasePublicKey(rawKey: string): KeyObject {
+  const trimmed = rawKey.trim().replace(/\\n/g, "\n");
+  if (trimmed.startsWith("-----BEGIN PUBLIC KEY-----")) {
+    const key = createPublicKey(trimmed);
+    if (key.asymmetricKeyType !== "ed25519") {
+      throw new Error("HONJO_RELEASE_PUBKEY PEM must be an Ed25519 public key");
+    }
+    return key;
+  }
+  const rawBytes = Buffer.from(trimmed, "base64");
+  if (rawBytes.length !== 32) {
+    throw new Error("HONJO_RELEASE_PUBKEY must be a base64-encoded 32-byte Ed25519 public key or PEM SPKI key");
+  }
+  const der = Buffer.concat([ED25519_SPKI_PREFIX, rawBytes]);
+  return createPublicKey({ key: der, format: "der", type: "spki" });
+}
+
+export function verifyManifestEd25519Signature(
+  manifestBytes: Buffer,
+  sigBytes: Buffer,
+  releasePubkey: string,
+): void {
+  const key = parseReleasePublicKey(releasePubkey);
+  const sigText = sigBytes.toString("utf8").trim();
+  const signature = Buffer.from(sigText, "base64");
+  if (signature.length !== 64) {
+    throw new Error("manifest.sig must decode to a 64-byte Ed25519 signature");
+  }
+  const valid = verify(null, manifestBytes, key, signature);
+  if (!valid) {
+    throw new Error("Ed25519 signature verification failed for manifest.json");
+  }
+}
+
+async function withDirLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const prev = syncLocks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((res) => {
+    release = res;
+  });
+  const chained = prev.then(() => gate);
+  syncLocks.set(key, chained);
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (syncLocks.get(key) === chained) {
+      syncLocks.delete(key);
+    }
+  }
 }
 
 export function getReleaseMirrorStatus(
@@ -165,6 +224,14 @@ async function downloadAsset(
 export async function syncReleaseFromGitHub(
   options: SyncReleaseOptions,
 ): Promise<SyncReleaseResult> {
+  const releasesDir = resolve(options.releasesDir);
+  return withDirLock(releasesDir, () => syncReleaseFromGitHubUnlocked(options, releasesDir));
+}
+
+async function syncReleaseFromGitHubUnlocked(
+  options: SyncReleaseOptions,
+  releasesDir: string,
+): Promise<SyncReleaseResult> {
   const repo = (options.repo ?? process.env["HONJO_GITHUB_REPO"] ?? DEFAULT_GITHUB_REPO).trim();
   if (!REPO_PATTERN.test(repo)) {
     throw new Error(`Invalid GitHub repository format: ${repo}`);
@@ -174,6 +241,14 @@ export async function syncReleaseFromGitHub(
     throw new Error(`Invalid release tag format: ${tag}`);
   }
   const githubToken = options.githubToken ?? process.env["HONJO_GITHUB_TOKEN"];
+  const releasePubkey = (options.releasePubkey ?? process.env["HONJO_RELEASE_PUBKEY"])?.trim();
+  const allowUnsigned =
+    options.allowUnsigned ?? process.env["HONJO_ALLOW_UNSIGNED_RELEASES"] === "true";
+  if (!releasePubkey && !allowUnsigned) {
+    throw new Error(
+      "HONJO_RELEASE_PUBKEY is required to verify manifest.sig (set HONJO_ALLOW_UNSIGNED_RELEASES=true only for local testing)",
+    );
+  }
   const fetchFn = options.fetchImpl ?? globalThis.fetch;
   if (!fetchFn) {
     throw new Error("fetch is not available in this runtime");
@@ -199,7 +274,6 @@ export async function syncReleaseFromGitHub(
     throw new Error(`Release missing required assets (${AGENT_BINARY_NAME} and/or ${SHA256SUMS_NAME})`);
   }
 
-  const releasesDir = resolve(options.releasesDir);
   mkdirSync(releasesDir, { recursive: true, mode: 0o755 });
   const stagingDir = mkdtempSync(join(releasesDir, ".sync-staging-"));
 
@@ -214,7 +288,10 @@ export async function syncReleaseFromGitHub(
       { name: SHA256SUMS_NAME, bytes: sumsBytes, mode: 0o644 },
     ];
 
-    for (const optionalName of [MANIFEST_JSON_NAME, MANIFEST_SIG_NAME]) {
+    let manifestBytes: Buffer | undefined;
+    let manifestSigBytes: Buffer | undefined;
+
+    for (const optionalName of [MANIFEST_JSON_NAME, MANIFEST_SIG_NAME, AGENT_SERVICE_NAME]) {
       const optAsset = byName.get(optionalName);
       if (!optAsset) {
         continue;
@@ -227,7 +304,33 @@ export async function syncReleaseFromGitHub(
           throw new Error(`SHA-256 mismatch for ${optionalName}: expected ${expectedOpt}, got ${actualOpt}`);
         }
       }
+      if (optionalName === MANIFEST_JSON_NAME) manifestBytes = optBytes;
+      if (optionalName === MANIFEST_SIG_NAME) manifestSigBytes = optBytes;
       stagedFiles.push({ name: optionalName, bytes: optBytes, mode: 0o644 });
+    }
+
+    if (releasePubkey) {
+      if (!manifestBytes || !manifestSigBytes) {
+        throw new Error(
+          `Release missing ${MANIFEST_JSON_NAME} and/or ${MANIFEST_SIG_NAME} required for Ed25519 verification`,
+        );
+      }
+      verifyManifestEd25519Signature(manifestBytes, manifestSigBytes, releasePubkey);
+      let manifestParsed: Record<string, unknown>;
+      try {
+        manifestParsed = JSON.parse(manifestBytes.toString("utf8")) as Record<string, unknown>;
+      } catch {
+        throw new Error("manifest.json is not valid JSON");
+      }
+      const manifestSha =
+        typeof manifestParsed["sha256"] === "string"
+          ? manifestParsed["sha256"].toLowerCase()
+          : "";
+      if (manifestSha !== verifiedSha) {
+        throw new Error(
+          `manifest.json sha256 mismatch: expected ${manifestSha || "(missing)"}, binary is ${verifiedSha}`,
+        );
+      }
     }
 
     for (const file of stagedFiles) {

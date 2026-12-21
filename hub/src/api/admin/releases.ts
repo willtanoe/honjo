@@ -10,6 +10,8 @@ export interface ReleasesApiOptions {
   readonly releasesDir: string;
   readonly repo?: string;
   readonly githubToken?: string;
+  readonly releasePubkey?: string;
+  readonly allowUnsigned?: boolean;
   readonly syncFn?: typeof syncReleaseFromGitHub;
 }
 
@@ -44,6 +46,8 @@ export async function handleSyncReleaseMirror(
       ...(options.repo ? { repo: options.repo } : {}),
       ...(tag ? { tag } : {}),
       ...(options.githubToken ? { githubToken: options.githubToken } : {}),
+      ...(options.releasePubkey ? { releasePubkey: options.releasePubkey } : {}),
+      ...(options.allowUnsigned !== undefined ? { allowUnsigned: options.allowUnsigned } : {}),
     });
 
     await repository.appendAuditLog({
