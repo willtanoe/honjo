@@ -1644,11 +1644,28 @@ export class PrismaAgentRepository implements HubRepository {
         ...(identity.certExpiresAt ? { certExpiresAt: identity.certExpiresAt } : {}),
         updatedAt: now,
       };
-      return tx.nodeHealthState.upsert({
+      const upserted = await tx.nodeHealthState.upsert({
         where: { nodeId },
         create: { nodeId, ...data },
         update: data,
       });
+      const currentServiceNames = new Set(serviceStates.map((svc) => svc.name));
+      const openServiceAlerts = await tx.healthAlert.findMany({
+        where: { nodeId, kind: "service_down", status: "open" },
+      });
+      for (const rawAlert of openServiceAlerts) {
+        const alert = rawAlert as { id: string; alertKey: string };
+        const svcName = alert.alertKey.startsWith("service_down:")
+          ? alert.alertKey.slice("service_down:".length)
+          : "";
+        if (svcName && !currentServiceNames.has(svcName)) {
+          await tx.healthAlert.update({
+            where: { id: alert.id },
+            data: { status: "resolved", resolvedAt: now, lastSeenAt: now },
+          });
+        }
+      }
+      return upserted;
     });
     return mapNodeHealthStateRow(row);
   }
@@ -3136,6 +3153,25 @@ export class InMemoryAgentRepository implements HubRepository {
       updatedAt: now,
     };
     this.nodeHealthStates.set(nodeId, state);
+    const currentServiceNames = new Set(state.serviceStatesJson.map((svc) => svc.name));
+    for (const [id, alert] of this.healthAlerts.entries()) {
+      if (
+        alert.nodeId === nodeId &&
+        alert.kind === "service_down" &&
+        alert.status === "open" &&
+        alert.alertKey.startsWith("service_down:")
+      ) {
+        const svcName = alert.alertKey.slice("service_down:".length);
+        if (svcName && !currentServiceNames.has(svcName)) {
+          this.healthAlerts.set(id, {
+            ...alert,
+            status: "resolved",
+            resolvedAt: now,
+            lastSeenAt: now,
+          });
+        }
+      }
+    }
     return state;
   }
 

@@ -465,4 +465,51 @@ describe("Phase 8: hub heartbeat persistence, evaluator, and endpoints", () => {
       server.close();
     }
   });
+
+  it("auto-resolves open service_down alerts when service is no longer reported", async () => {
+    const repo = new InMemoryAgentRepository();
+    const now = new Date("2026-12-20T00:00:00Z");
+    await repo.upsertHealthAlert(
+      {
+        nodeId: "webhost-01",
+        alertKey: "service_down:postfix",
+        kind: "service_down",
+        severity: "critical",
+        summary: "postfix is down",
+        detail: "inactive",
+      },
+      now,
+    );
+    await repo.upsertHealthAlert(
+      {
+        nodeId: "webhost-01",
+        alertKey: "service_down:nginx",
+        kind: "service_down",
+        severity: "critical",
+        summary: "nginx is down",
+        detail: "inactive",
+      },
+      now,
+    );
+
+    await repo.recordHealthHeartbeat(
+      { nodeId: "webhost-01", certFingerprintSha256: "AA:BB" },
+      buildHealthPayload({
+        node_id: "webhost-01",
+        service_states: [{ name: "nginx", state: "inactive" }],
+      }),
+      new Date(now.getTime() + 30_000),
+    );
+
+    const open = await repo.listHealthAlerts({ status: "open" });
+    const resolved = await repo.listHealthAlerts({ status: "resolved" });
+    assert.deepEqual(
+      open.map((a) => a.alertKey),
+      ["service_down:nginx"],
+    );
+    assert.deepEqual(
+      resolved.map((a) => a.alertKey),
+      ["service_down:postfix"],
+    );
+  });
 });
