@@ -238,7 +238,9 @@ export async function routeAdminApiRequest(
   }
 
   if (pathname === "/api/admin/websites" && method === "GET") {
-    return handleListWebsites(deps.repository, admin);
+    return handleListWebsites(deps.repository, admin, {
+      refresh: url.searchParams.get("refresh") === "1",
+    });
   }
 
   const itopAssetMatch = ITOP_ASSET_NODE_REGEX.exec(pathname);
