@@ -74,6 +74,10 @@ export async function handleAgentHeartbeat(
       }
     }
 
+    const hasPendingJobs = repository.hasPendingDiagnosticJobs
+      ? await repository.hasPendingDiagnosticJobs(identity.nodeId)
+      : false;
+
     // Response is strictly minimal: no commands, no instructions, no mutation directives.
     return {
       statusCode: 200,
@@ -81,6 +85,7 @@ export async function handleAgentHeartbeat(
         ok: true,
         status,
         server_time: now.toISOString(),
+        has_pending_jobs: hasPendingJobs,
         ...(selfUpdate ? { self_update: selfUpdate } : {}),
       },
     };
@@ -117,12 +122,17 @@ export async function handleAgentHeartbeat(
     }
   }
 
+  const hasPendingJobs = repository.hasPendingDiagnosticJobs
+    ? await repository.hasPendingDiagnosticJobs(identity.nodeId)
+    : false;
+
   return {
     statusCode: 200,
     body: {
       status: "ok",
       node_id: identity.nodeId,
       server_time: result.recordedAt,
+      has_pending_jobs: hasPendingJobs,
       self_update: selfUpdate,
     },
   };

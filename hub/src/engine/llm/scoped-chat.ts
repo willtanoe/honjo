@@ -188,6 +188,10 @@ export async function executeScopedChatTurn(
   userMessage: string,
   adminActor: string,
   now: Date = new Date(),
+  options?: {
+    readonly diagnosticWaitMs?: number;
+    readonly pollIntervalMs?: number;
+  },
 ): Promise<ScopedChatTurnResult> {
   const session = await repository.getChatSession(sessionId);
   if (!session) {
@@ -561,11 +565,76 @@ export async function executeScopedChatTurn(
     }
   }
 
+  const diagnosticWaitMs = options?.diagnosticWaitMs ?? Number(process.env["HONJO_DIAGNOSTIC_WAIT_MS"] ?? 15_000);
+  const pollIntervalMs = options?.pollIntervalMs ?? 400;
+  let finalReply = llmOut.reply;
+  // Wait briefly for newly queued read-only diagnostic jobs so the LLM can synthesize real server output.
+  if (queuedDiagnostics.length > 0 && diagnosticWaitMs > 0) {
+    const deadlineMs = Date.now() + diagnosticWaitMs;
+    const pendingIds = new Set(queuedDiagnostics.map((t) => t.job_id));
+    const collectedResults: { role: "tool_result"; content: string }[] = [];
+
+    while (pendingIds.size > 0 && Date.now() < deadlineMs) {
+      for (const jobId of [...pendingIds]) {
+        const job = await repository.getDiagnosticJob(jobId);
+        if (job && (job.status === "completed" || job.status === "failed")) {
+          pendingIds.delete(jobId);
+          const summary = job.result
+            ? JSON.stringify({
+                tool: job.task.tool,
+                status: job.status,
+                output: job.result.output,
+              })
+            : JSON.stringify({
+                tool: job.task.tool,
+                status: job.status,
+                output: "no output",
+              });
+          collectedResults.push({ role: "tool_result", content: summary });
+        }
+      }
+      if (pendingIds.size > 0) {
+        await new Promise((resolvePromise) => setTimeout(resolvePromise, pollIntervalMs));
+      }
+    }
+
+    if (collectedResults.length > 0) {
+      const synthesisHistory = [
+        ...session.messages.map((m) => ({ role: m.role, content: m.content })),
+        { role: "user" as const, content: trimmedMsg },
+        { role: "assistant" as const, content: llmOut.reply },
+        ...collectedResults,
+      ];
+      try {
+        const synthesis = await llmClient.runScopedChatTurn({
+          domain: hasFocusDomain ? session.domain : null,
+          nodeId: hasNodeScope ? session.nodeId : null,
+          scopedDocroot: hasFocusDomain ? session.scopedDocroot : null,
+          vhostConfigPath: hasFocusDomain ? session.vhostConfigPath : null,
+          mode: chatMode,
+          focusDomain: hasFocusDomain ? session.domain : null,
+          siteCount,
+          phpRuntimes: globalPhpRuntimes,
+          webhostHostname: asset?.node.hostname ?? null,
+          hostedDomains,
+          history: synthesisHistory,
+          userMessage:
+            "Synthesize the tool_result output above into a concise, direct final answer without queuing more tools unless essential.",
+        });
+        if (synthesis.reply.trim().length > 0) {
+          finalReply = synthesis.reply;
+        }
+      } catch {
+        // Keep initial reply if synthesis call fails; tool outputs are already persisted.
+      }
+    }
+  }
+
   await repository.appendChatMessage(
     {
       sessionId: session.id,
       role: "assistant",
-      content: llmOut.reply,
+      content: finalReply,
       toolCalls: queuedDiagnostics.length > 0 ? queuedDiagnostics : null,
       reportArtifactId: reportArtifacts[0]?.id ?? null,
     },
@@ -579,7 +648,7 @@ export async function executeScopedChatTurn(
 
   return {
     session: updatedSession,
-    reply: llmOut.reply,
+    reply: finalReply,
     queuedDiagnostics,
     rejectedDiagnostics,
     draftAccJob,

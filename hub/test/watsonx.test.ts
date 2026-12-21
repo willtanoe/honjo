@@ -337,6 +337,8 @@ describe("IBM watsonx.ai LLM provider", () => {
         session.id,
         "coba cek site-a pake php berapa dan cek error log",
         "admin",
+        new Date(),
+        { diagnosticWaitMs: 0 },
       );
 
       // 1) System prompt contains exact tool catalog and hosted domain inventory.

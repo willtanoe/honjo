@@ -346,6 +346,7 @@ export interface AgentRepository {
     identity: VerifiedAgentIdentity,
     now?: Date,
   ): Promise<DiagnosticTask | null>;
+  hasPendingDiagnosticJobs?(nodeId: string): Promise<boolean>;
 
   completeDiagnosticJob?(
     identity: VerifiedAgentIdentity,
@@ -534,6 +535,7 @@ export interface HubRepository extends AgentRepository {
     now?: Date,
   ): Promise<DiagnosticJobRecord>;
   getDiagnosticJob(jobId: string): Promise<DiagnosticJobRecord | null>;
+  hasPendingDiagnosticJobs?(nodeId: string): Promise<boolean>;
   createChatSession(
     input: {
       readonly domain: string | null;
@@ -2039,6 +2041,15 @@ export class PrismaAgentRepository implements HubRepository {
     return this.prisma.$transaction(async (tx) => {
       const row = await tx.diagnosticJob.findUnique({ where: { id: jobId } });
       return row ? mapDiagnosticJobRow(row) : null;
+    });
+  }
+
+  public async hasPendingDiagnosticJobs(nodeId: string): Promise<boolean> {
+    return this.prisma.$transaction(async (tx) => {
+      const count = await tx.diagnosticJob.count({
+        where: { nodeId, status: "queued" },
+      });
+      return count > 0;
     });
   }
 
@@ -3637,6 +3648,15 @@ export class InMemoryAgentRepository implements HubRepository {
     jobId: string,
   ): Promise<DiagnosticJobRecord | null> {
     return this.diagnosticJobs.get(jobId) ?? null;
+  }
+
+  public async hasPendingDiagnosticJobs(nodeId: string): Promise<boolean> {
+    for (const job of this.diagnosticJobs.values()) {
+      if (job.nodeId === nodeId && job.status === "queued") {
+        return true;
+      }
+    }
+    return false;
   }
 
   public async claimNextDiagnosticJob(
