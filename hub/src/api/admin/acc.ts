@@ -1,4 +1,10 @@
 import {
+  canAccessDomain,
+  canAccessNode,
+  forbiddenResponse,
+  getEffectiveScope,
+} from "../../auth/rbac.ts";
+import {
   AccJobExpiredError,
   AccJobStateConflictError,
   type AccJobRecord,
@@ -44,14 +50,33 @@ export function serializeAccJob(job: AccJobRecord): Record<string, unknown> {
   };
 }
 
+function canAccessAccJob(
+  identity: VerifiedAdminIdentity,
+  job: Pick<AccJobRecord, "nodeId" | "domain">,
+): boolean {
+  if (job.domain && job.domain.length > 0) {
+    return canAccessDomain(identity, job.nodeId, job.domain);
+  }
+  return canAccessNode(identity, job.nodeId);
+}
+
 export async function handleListAccJobs(
   repository: HubRepository,
   filter: { readonly status?: string; readonly severity?: string },
+  identity?: VerifiedAdminIdentity,
 ): Promise<AdminHttpResponse> {
-  const [fleet, jobs] = await Promise.all([
+  const [fleet, allJobs] = await Promise.all([
     repository.getFleetSummary(),
     repository.listAccJobs(filter),
   ]);
+
+  const effectiveScope = identity ? getEffectiveScope(identity) : null;
+  const restrictByScope = Boolean(
+    effectiveScope && effectiveScope.role !== "admin" && !effectiveScope.allAccess,
+  );
+  const jobs = restrictByScope && identity
+    ? allJobs.filter((job) => canAccessAccJob(identity, job))
+    : allJobs;
 
   const domains: Record<string, string>[] = [];
   if ("domainsInventory" in repository) {
@@ -64,6 +89,9 @@ export async function handleListAccJobs(
       }
     ).domainsInventory;
     for (const entry of map.values()) {
+      if (restrictByScope && identity && !canAccessDomain(identity, entry.nodeId, entry.domain)) {
+        continue;
+      }
       domains.push({
         domain: entry.domain,
         node_id: entry.nodeId,
@@ -111,6 +139,9 @@ export async function handleApproveAccJob(
   const job = await repository.getAccJob(jobId);
   if (!job) {
     return { statusCode: 404, body: { error: "job_not_found" } };
+  }
+  if (!canAccessAccJob(admin, job)) {
+    return forbiddenResponse("This remediation job is outside your access scope.");
   }
   if (job.status !== "pending_acc" || job.accDecision !== "pending") {
     return {
@@ -206,6 +237,9 @@ export async function handleRejectAccJob(
   const job = await repository.getAccJob(jobId);
   if (!job) {
     return { statusCode: 404, body: { error: "job_not_found" } };
+  }
+  if (!canAccessAccJob(admin, job)) {
+    return forbiddenResponse("This remediation job is outside your access scope.");
   }
   if (job.status !== "pending_acc" || job.accDecision !== "pending") {
     return {

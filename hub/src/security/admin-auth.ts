@@ -74,7 +74,14 @@ export function authenticateAdminRequest(
   if (!timingSafeStringEqual(supplied, expectedToken)) {
     return null;
   }
-  return { adminId, authMethod: "bearer" };
+  return {
+    adminId,
+    role: "admin",
+    allAccess: true,
+    allowedNodeIds: [],
+    allowedDomains: [],
+    authMethod: "bearer",
+  };
 }
 
 export class AdminSessionStore {
@@ -82,6 +89,7 @@ export class AdminSessionStore {
     string,
     AdminSessionMeta & { readonly username: string; readonly expiresAt: number }
   >();
+  private readonly userSessions = new Map<string, Set<string>>();
   private readonly ttlMs: number;
 
   public constructor(ttlMs: number = DEFAULT_ADMIN_SESSION_TTL_MS) {
@@ -109,6 +117,14 @@ export class AdminSessionStore {
       ...(meta?.allowedDomains ? { allowedDomains: [...meta.allowedDomains] } : {}),
     };
     this.sessions.set(token, entry);
+    if (entry.userId) {
+      let set = this.userSessions.get(entry.userId);
+      if (!set) {
+        set = new Set<string>();
+        this.userSessions.set(entry.userId, set);
+      }
+      set.add(token);
+    }
     return { token, ...entry };
   }
 
@@ -124,15 +140,45 @@ export class AdminSessionStore {
       return null;
     }
     if (session.expiresAt <= nowMs) {
-      this.sessions.delete(token);
+      this.deleteToken(token, session.userId);
       return null;
     }
     return { ...session };
   }
 
   public revoke(token: string | null): void {
-    if (token) {
-      this.sessions.delete(token);
+    if (!token) {
+      return;
+    }
+    const session = this.sessions.get(token);
+    this.deleteToken(token, session?.userId);
+  }
+
+  public revokeUserSessions(userId: string): number {
+    const set = this.userSessions.get(userId);
+    if (!set) {
+      return 0;
+    }
+    let count = 0;
+    for (const token of set) {
+      if (this.sessions.delete(token)) {
+        count += 1;
+      }
+    }
+    this.userSessions.delete(userId);
+    return count;
+  }
+
+  private deleteToken(token: string, userId?: string): void {
+    this.sessions.delete(token);
+    if (userId) {
+      const set = this.userSessions.get(userId);
+      if (set) {
+        set.delete(token);
+        if (set.size === 0) {
+          this.userSessions.delete(userId);
+        }
+      }
     }
   }
 }
@@ -282,12 +328,21 @@ export function authenticateAdminSession(
   if (!session) {
     return null;
   }
+  const role =
+    session.role === "admin" || session.role === "operator" || session.role === "viewer"
+      ? session.role
+      : null;
+  if (!role) {
+    // Fail closed: reject sessions missing a valid explicit role.
+    sessions.revoke(getAdminSessionToken(req));
+    return null;
+  }
   return {
     adminId: session.username,
     ...(session.userId ? { userId: session.userId } : {}),
     username: session.username,
-    role: session.role ?? "admin",
-    allAccess: session.allAccess ?? true,
+    role,
+    allAccess: session.allAccess === true,
     allowedNodeIds: session.allowedNodeIds ?? [],
     allowedDomains: session.allowedDomains ?? [],
     authMethod: "session",

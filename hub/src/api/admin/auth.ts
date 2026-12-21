@@ -225,14 +225,25 @@ export function handleAdminMe(
       body: { authenticated: false, error: "unauthorized_admin" },
     };
   }
+  const role =
+    session.role === "admin" || session.role === "operator" || session.role === "viewer"
+      ? session.role
+      : null;
+  if (!role) {
+    config.sessions.revoke(context.sessionToken);
+    return {
+      statusCode: 401,
+      body: { authenticated: false, error: "unauthorized_admin" },
+    };
+  }
   return {
     statusCode: 200,
     body: {
       authenticated: true,
       id: session.userId ?? session.username,
       username: session.username,
-      role: session.role ?? "admin",
-      all_access: session.allAccess ?? true,
+      role,
+      all_access: session.allAccess === true,
       allowed_node_ids: [...(session.allowedNodeIds ?? [])],
       allowed_domains: [...(session.allowedDomains ?? [])],
       expires_at: new Date(session.expiresAt).toISOString(),

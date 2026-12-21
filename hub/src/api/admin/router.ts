@@ -1,7 +1,7 @@
 import type { HubRepository } from "../../db/repository.ts";
 import type { LlmProviderClient } from "../../engine/llm/client.ts";
 import type { Ed25519BundleSigner } from "../../engine/signer/ed25519.ts";
-import type { VerifiedAdminIdentity } from "../../security/admin-auth.ts";
+import type { AdminSessionStore, VerifiedAdminIdentity } from "../../security/admin-auth.ts";
 import {
   type AdminHttpResponse,
   handleApproveAccJob,
@@ -64,11 +64,46 @@ const ITOP_ASSET_NODE_REGEX = /^\/api\/admin\/itop\/assets\/([^/]+)$/;
 const REPORT_DOWNLOAD_REGEX = /^\/api\/admin\/reports\/([^/]+)\/download$/;
 const USER_ID_REGEX = /^\/api\/admin\/users\/([^/]+)$/;
 
+export const CHAT_RATE_LIMIT_MAX_REQUESTS = 30;
+export const CHAT_RATE_LIMIT_WINDOW_MS = 60_000;
+
+export class ChatRateLimiter {
+  private readonly hits = new Map<string, { count: number; windowStart: number }>();
+  private readonly maxRequests: number;
+  private readonly windowMs: number;
+
+  public constructor(
+    maxRequests: number = CHAT_RATE_LIMIT_MAX_REQUESTS,
+    windowMs: number = CHAT_RATE_LIMIT_WINDOW_MS,
+  ) {
+    this.maxRequests = maxRequests;
+    this.windowMs = windowMs;
+  }
+
+  public allow(key: string, nowMs: number = Date.now()): boolean {
+    const entry = this.hits.get(key);
+    if (!entry || nowMs - entry.windowStart >= this.windowMs) {
+      this.hits.set(key, { count: 1, windowStart: nowMs });
+      return true;
+    }
+    if (entry.count >= this.maxRequests) {
+      return false;
+    }
+    entry.count += 1;
+    return true;
+  }
+}
+
+const defaultChatRateLimiter = new ChatRateLimiter();
+
 export interface AdminRouterDeps {
   readonly repository: HubRepository;
   readonly signer: Ed25519BundleSigner;
   readonly releaseSigner?: Ed25519BundleSigner;
   readonly llmClient: LlmProviderClient;
+  readonly sessions?: AdminSessionStore;
+  readonly chatRateLimiter?: ChatRateLimiter;
+  readonly clientIp?: string;
   readonly enrollmentPublicUrl?: string;
   readonly releases?: ReleasesApiOptions;
 }
@@ -106,10 +141,21 @@ export async function routeAdminApiRequest(
   }
   const userMatch = USER_ID_REGEX.exec(pathname);
   if (userMatch?.[1] && method === "PATCH") {
-    return handleUpdateUser(admin, decodeURIComponent(userMatch[1]), parsedBody, deps.repository);
+    return handleUpdateUser(
+      admin,
+      decodeURIComponent(userMatch[1]),
+      parsedBody,
+      deps.repository,
+      deps.sessions,
+    );
   }
   if (userMatch?.[1] && method === "DELETE") {
-    return handleDeleteUser(admin, decodeURIComponent(userMatch[1]), deps.repository);
+    return handleDeleteUser(
+      admin,
+      decodeURIComponent(userMatch[1]),
+      deps.repository,
+      deps.sessions,
+    );
   }
 
   if (pathname === "/api/admin/health" && method === "GET") {
@@ -188,10 +234,14 @@ export async function routeAdminApiRequest(
     if (!isOperatorOrAdmin(admin)) return forbiddenResponse();
     const statusParam = url.searchParams.get("status") ?? undefined;
     const severityParam = url.searchParams.get("severity") ?? undefined;
-    return handleListAccJobs(deps.repository, {
-      ...(statusParam !== undefined ? { status: statusParam } : {}),
-      ...(severityParam !== undefined ? { severity: severityParam } : {}),
-    });
+    return handleListAccJobs(
+      deps.repository,
+      {
+        ...(statusParam !== undefined ? { status: statusParam } : {}),
+        ...(severityParam !== undefined ? { severity: severityParam } : {}),
+      },
+      admin,
+    );
   }
 
   const approveMatch = APPROVE_JOB_REGEX.exec(pathname);
@@ -303,6 +353,21 @@ export async function routeAdminApiRequest(
       decodeURIComponent(reportDownloadMatch[1]),
       deps.repository,
     );
+  }
+
+  if (pathname.startsWith("/api/admin/chat")) {
+    const limiter = deps.chatRateLimiter ?? defaultChatRateLimiter;
+    const rateKey = `${admin.userId ?? admin.adminId}:${deps.clientIp ?? "unknown"}`;
+    if (!limiter.allow(rateKey)) {
+      return {
+        statusCode: 429,
+        body: {
+          error: "rate_limited",
+          message: "Too many chat requests. Please wait before retrying.",
+        },
+        headers: { "retry-after": "60" },
+      };
+    }
   }
 
   if (pathname === "/api/admin/chat" && method === "POST") {

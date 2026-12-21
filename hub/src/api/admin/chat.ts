@@ -143,6 +143,33 @@ export async function handleListChatSessions(
   };
 }
 
+function canAccessChatSessionScope(
+  session: ChatSessionRecord,
+  identity?: VerifiedAdminIdentity,
+): boolean {
+  if (!identity) {
+    return true;
+  }
+  const scope = getEffectiveScope(identity);
+  if (scope.role === null) {
+    return false;
+  }
+  if (scope.role === "admin" || scope.allAccess) {
+    return true;
+  }
+  if (session.nodeId.length === 0) {
+    // Scoped operator/viewer cannot access general unscoped chat sessions.
+    return false;
+  }
+  if (session.domain.length > 0) {
+    return canAccessDomain(identity, session.nodeId, session.domain);
+  }
+  if (scope.role === "viewer") {
+    return false;
+  }
+  return canAccessNode(identity, session.nodeId);
+}
+
 export async function handleDeleteChatSession(
   sessionId: string,
   repository: HubRepository,
@@ -157,6 +184,9 @@ export async function handleDeleteChatSession(
   }
   if (!ownsChatSession(existing, identity)) {
     return forbiddenResponse("You can only delete your own chat sessions.");
+  }
+  if (!canAccessChatSessionScope(existing, identity)) {
+    return forbiddenResponse("This chat session is outside your access scope.");
   }
   const deleted = await repository.deleteChatSession(sessionId);
   if (!deleted) {
@@ -284,14 +314,31 @@ export async function handleCreateChatSession(
   }
 
   if (domain.length === 0) {
-    if (scope.role === "viewer") {
-      return forbiddenResponse("Viewer role must select a specific website.");
+    if (scope.role === null || (scope.role !== "admin" && !scope.allAccess)) {
+      return forbiddenResponse("Scoped users must select a specific webhost or website.");
     }
     const session = await startGeneralChatSession(repository, admin.adminId);
     return {
       statusCode: 201,
       body: { session: await serializeChatSession(repository, session) },
     };
+  }
+
+  // Legacy { domain } path: resolve node scope first and enforce RBAC for both viewer and scoped operator.
+  const domainScope = await repository.findDomainScope(domain);
+  if (!domainScope) {
+    return {
+      statusCode: 404,
+      body: {
+        error: "domain_not_in_inventory",
+        message: `Domain '${domain}' was not found in domains_inventory`,
+      },
+    };
+  }
+  if (!canAccessDomain(admin, domainScope.nodeId, domainScope.domain)) {
+    return forbiddenResponse(
+      `Domain '${domainScope.domain}' on '${domainScope.nodeId}' is outside your access scope.`,
+    );
   }
 
   try {
@@ -327,6 +374,9 @@ export async function handleGetChatSession(
   if (!ownsChatSession(session, identity)) {
     return forbiddenResponse("You can only access your own chat sessions.");
   }
+  if (!canAccessChatSessionScope(session, identity)) {
+    return forbiddenResponse("This chat session is outside your access scope.");
+  }
   return {
     statusCode: 200,
     body: { session: await serializeChatSession(repository, session) },
@@ -348,12 +398,8 @@ export async function handlePostChatMessage(
     return forbiddenResponse("You can only post messages to your own chat sessions.");
   }
   const scope = getEffectiveScope(admin);
-  if (
-    scope.role === "viewer" &&
-    (existingSession.domain.length === 0 ||
-      !canAccessDomain(admin, existingSession.nodeId, existingSession.domain))
-  ) {
-    return forbiddenResponse("This chat session is outside your viewer access scope.");
+  if (scope.role === null || !canAccessChatSessionScope(existingSession, admin)) {
+    return forbiddenResponse("This chat session is outside your access scope.");
   }
 
   const bodyObj =
@@ -375,7 +421,7 @@ export async function handlePostChatMessage(
       message,
       admin.adminId,
       new Date(),
-      { userRole: scope.role },
+      { userRole: scope.role ?? "viewer" },
     );
 
     return {

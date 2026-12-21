@@ -33,7 +33,7 @@
     websiteFilterWebhost: "",
     websiteFilterPhp: "",
     websiteFilterSearch: "",
-    currentUser: null,
+    currentUser: { username: "", role: null, all_access: false },
     users: [],
     editingUserId: null,
   };
@@ -358,11 +358,14 @@
   }
 
   function switchTab(tabName, opts) {
-    const requestedTab = VALID_TABS.has(tabName) ? tabName : isViewerRole() ? "website" : "health";
-    const role = (state.currentUser && state.currentUser.role) || "admin";
+    const role = state.currentUser && state.currentUser.role ? state.currentUser.role : null;
+    const requestedTab = VALID_TABS.has(tabName) ? tabName : role === "viewer" ? "website" : "health";
     let safeTab = requestedTab;
     let redirected = false;
-    if (role === "viewer" && safeTab !== "website" && safeTab !== "chat") {
+    if (!role) {
+      safeTab = "website";
+      redirected = true;
+    } else if (role === "viewer" && safeTab !== "website" && safeTab !== "chat") {
       safeTab = "website";
       redirected = true;
     } else if (role !== "admin" && safeTab === "users") {
@@ -717,9 +720,11 @@
 
   function applyRoleUi() {
     const user = state.currentUser;
-    const role = user && user.role ? user.role : "admin";
+    const role = user && user.role ? user.role : null;
     const isAdmin = role === "admin";
+    const isOperator = role === "operator";
     const isViewer = role === "viewer";
+    const canSeeOps = isAdmin || isOperator;
 
     const showTab = (id, visible) => {
       const t = el(id);
@@ -727,16 +732,16 @@
         t.hidden = !visible;
       }
     };
-    showTab("tab-health", !isViewer);
-    showTab("tab-inbox", !isViewer);
-    showTab("tab-laptri", !isViewer);
-    showTab("tab-assets", !isViewer);
-    showTab("tab-website", true);
-    showTab("tab-chat", true);
+    showTab("tab-health", canSeeOps);
+    showTab("tab-inbox", canSeeOps);
+    showTab("tab-laptri", canSeeOps);
+    showTab("tab-assets", canSeeOps);
+    showTab("tab-website", isAdmin || isOperator || isViewer);
+    showTab("tab-chat", isAdmin || isOperator || isViewer);
     showTab("tab-users", isAdmin);
 
     const accBadge = el("pending-acc-badge");
-    if (accBadge) accBadge.hidden = isViewer;
+    if (accBadge) accBadge.hidden = !canSeeOps;
     const addHostBtn = el("btn-health-add-webhost");
     if (addHostBtn) addHostBtn.hidden = !isAdmin;
     const updateAllBtn = el("btn-health-update-all");
@@ -3852,12 +3857,19 @@
   async function enterApp() {
     try {
       const me = await apiCall("/api/admin/me");
+      if (!me || (me.role !== "admin" && me.role !== "operator" && me.role !== "viewer")) {
+        throw new Error("Invalid user role returned by /api/admin/me");
+      }
       state.currentUser = me;
-    } catch {
-      state.currentUser = { username: state.username, role: "admin", all_access: true };
+    } catch (err) {
+      state.currentUser = { username: state.username, role: null, all_access: false };
+      applyRoleUi();
+      const detail = err instanceof Error && err.message ? `: ${err.message}` : "";
+      setError(`Failed to load account permissions from /api/admin/me${detail}. Access is restricted until permissions can be verified.`);
+      return;
     }
     applyRoleUi();
-    const role = (state.currentUser && state.currentUser.role) || "admin";
+    const role = state.currentUser.role;
     const route = parseHashRoute();
     const defaultTab = role === "viewer" ? "website" : "health";
     const targetTab =

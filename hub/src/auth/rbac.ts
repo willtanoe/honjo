@@ -15,23 +15,21 @@ export const VIEWER_ALLOWED_TOOLS = new Set<string>([
 export interface EffectiveUserScope {
   readonly userId: string;
   readonly username: string;
-  readonly role: UserRole;
+  readonly role: UserRole | null;
   readonly allAccess: boolean;
   readonly allowedNodeIds: readonly string[];
   readonly allowedDomains: readonly string[];
 }
 
 export function getEffectiveScope(identity: VerifiedAdminIdentity): EffectiveUserScope {
-  const role: UserRole =
+  const role: UserRole | null =
     identity.role === "operator" || identity.role === "viewer" || identity.role === "admin"
       ? identity.role
-      : "admin";
+      : null;
   const allAccess =
     role === "admin"
       ? true
-      : typeof identity.allAccess === "boolean"
-        ? identity.allAccess
-        : identity.authMethod === "bearer";
+      : role !== null && identity.allAccess === true;
   return {
     userId: identity.userId ?? identity.adminId,
     username: identity.username ?? identity.adminId,
@@ -53,6 +51,9 @@ export function isOperatorOrAdmin(identity: VerifiedAdminIdentity): boolean {
 
 export function canAccessNode(identity: VerifiedAdminIdentity, nodeId: string): boolean {
   const scope = getEffectiveScope(identity);
+  if (scope.role === null) {
+    return false;
+  }
   if (scope.role === "admin" || scope.allAccess) {
     return true;
   }
@@ -65,6 +66,9 @@ export function canAccessDomain(
   domain: string,
 ): boolean {
   const scope = getEffectiveScope(identity);
+  if (scope.role === null) {
+    return false;
+  }
   if (scope.role === "admin" || scope.allAccess) {
     return true;
   }

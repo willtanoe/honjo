@@ -5,6 +5,13 @@ import type { AddressInfo } from "node:net";
 import { describe, it } from "node:test";
 import { createAdminServer } from "../src/admin-server.ts";
 import { hashPassword } from "../src/auth/password.ts";
+import {
+  canAccessDomain,
+  canAccessNode,
+  getEffectiveScope,
+  isAdminRole,
+  isOperatorOrAdmin,
+} from "../src/auth/rbac.ts";
 import { InMemoryAgentRepository } from "../src/db/repository.ts";
 import type { LlmProviderClient } from "../src/engine/llm/client.ts";
 import { Ed25519BundleSigner } from "../src/engine/signer/ed25519.ts";
@@ -243,6 +250,95 @@ describe("Multi-User RBAC & viewer Chat sandbox", () => {
       // Cannot read another user's passwordHash
       const directHash = hashPassword("CheckHash123!");
       assert.ok(directHash.startsWith("scrypt:"));
+
+      // 5) RBAC fail-closed on unknown/missing role
+      const unknownIdentity = {
+        adminId: "ghost",
+        role: "super-unknown" as unknown as "admin",
+      };
+      assert.equal(getEffectiveScope(unknownIdentity).role, null);
+      assert.equal(getEffectiveScope(unknownIdentity).allAccess, false);
+      assert.equal(isAdminRole(unknownIdentity), false);
+      assert.equal(isOperatorOrAdmin(unknownIdentity), false);
+      assert.equal(canAccessNode(unknownIdentity, "webhost-01"), false);
+      assert.equal(canAccessDomain(unknownIdentity, "webhost-01", "site-a.example.test"), false);
+
+      // 6) Scoped operator: ACC job scope + legacy chat { domain } scope
+      const createOp = await fetch(`${baseUrl}/api/admin/users`, {
+        method: "POST",
+        headers: adminHeaders,
+        body: JSON.stringify({
+          username: "op-a",
+          password: "OpAPassword123!",
+          role: "operator",
+          all_access: false,
+          allowed_domains: ["site-a.example.test"],
+        }),
+      });
+      assert.equal(createOp.status, 201);
+      const opCreated = (await createOp.json()) as { user: { id: string } };
+
+      const opLogin = await login(baseUrl, "op-a", "OpAPassword123!");
+      assert.equal(opLogin.status, 200);
+      const opHeaders = {
+        cookie: opLogin.cookie,
+        origin: baseUrl,
+        "content-type": "application/json",
+      };
+
+      const { job: jobB } = await repo.createPendingAccJob({
+        nodeId: "webhost-01",
+        domain: "site-b.example.test",
+        source: "llm_triage",
+        summary: "Job on site-b",
+        severity: "high",
+        confidence: 0.9,
+        compatibilityVerdict: "PASSED",
+        compatibilityNotes: "ok",
+        evidence: [],
+        actionType: "quarantine_file",
+        actionParams: {
+          target_path: "/home/site-b.example.test/public_html/bad.php",
+        },
+        preconditionDigest: "b".repeat(64),
+      });
+
+      const opListJobs = await fetch(`${baseUrl}/api/admin/acc/jobs`, { headers: opHeaders });
+      assert.equal(opListJobs.status, 200);
+      const opJobsBody = (await opListJobs.json()) as { jobs: { id: string }[] };
+      assert.equal(opJobsBody.jobs.some((j) => j.id === jobB.id), false);
+
+      const opApproveB = await fetch(`${baseUrl}/api/admin/acc/jobs/${jobB.id}/approve`, {
+        method: "POST",
+        headers: opHeaders,
+        body: JSON.stringify({ confirm: true }),
+      });
+      assert.equal(opApproveB.status, 403);
+
+      const opRejectB = await fetch(`${baseUrl}/api/admin/acc/jobs/${jobB.id}/reject`, {
+        method: "POST",
+        headers: opHeaders,
+        body: JSON.stringify({ reason: "nope" }),
+      });
+      assert.equal(opRejectB.status, 403);
+
+      const opLegacyChatB = await fetch(`${baseUrl}/api/admin/chat/sessions`, {
+        method: "POST",
+        headers: opHeaders,
+        body: JSON.stringify({ domain: "site-b.example.test" }),
+      });
+      assert.equal(opLegacyChatB.status, 403);
+
+      // 7) Session revocation when role/password is updated
+      const patchOp = await fetch(`${baseUrl}/api/admin/users/${opCreated.user.id}`, {
+        method: "PATCH",
+        headers: adminHeaders,
+        body: JSON.stringify({ role: "viewer" }),
+      });
+      assert.equal(patchOp.status, 200);
+
+      const opAfterRevoke = await fetch(`${baseUrl}/api/admin/me`, { headers: opHeaders });
+      assert.equal(opAfterRevoke.status, 401);
     } finally {
       await close(server);
     }

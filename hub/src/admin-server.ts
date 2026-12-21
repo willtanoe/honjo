@@ -11,7 +11,7 @@ import {
   handleAdminMe,
 } from "./api/admin/auth.ts";
 import type { ReleasesApiOptions } from "./api/admin/releases.ts";
-import { routeAdminApiRequest } from "./api/admin/router.ts";
+import { ChatRateLimiter, routeAdminApiRequest } from "./api/admin/router.ts";
 import { createDefaultHubRepository, type HubRepository } from "./db/repository.ts";
 import {
   DEFAULT_MONITORED_SERVICES,
@@ -124,6 +124,7 @@ export function createAdminServer(config: AdminServerConfig): HttpServer {
   const sessions = new AdminSessionStore();
   const loginLimiter = new AdminLoginRateLimiter();
   const enrollLimiter = new EnrollmentRateLimiter(30, 60_000);
+  const chatRateLimiter = new ChatRateLimiter();
   const enrollmentReleaseRegex = /^\/enroll\/releases\/([^/]+)$/;
   const enrollmentScriptRegex = /^\/enroll\/([^/]+)\/install\.sh$/;
   const enrollmentExchangeRegex = /^\/enroll\/([^/]+)\/exchange$/;
@@ -409,6 +410,21 @@ export function createAdminServer(config: AdminServerConfig): HttpServer {
       let admin: VerifiedAdminIdentity | null = bearerAdmin;
       if (!admin) {
         admin = authenticateAdminSession(req, sessions);
+        if (admin?.userId && repository.getUserById) {
+          const dbUser = await repository.getUserById(admin.userId);
+          if (!dbUser || !dbUser.isActive) {
+            sessions.revokeUserSessions(admin.userId);
+            admin = null;
+          } else {
+            admin = {
+              ...admin,
+              role: dbUser.role,
+              allAccess: dbUser.allAccess,
+              allowedNodeIds: dbUser.allowedNodeIds,
+              allowedDomains: dbUser.allowedDomains,
+            };
+          }
+        }
         if (admin && (req.method === "POST" || req.method === "PATCH" || req.method === "DELETE")) {
           if (!csrfValid) {
             writeJson(res, 403, {
@@ -452,6 +468,9 @@ export function createAdminServer(config: AdminServerConfig): HttpServer {
           signer: config.signer,
           ...(config.releaseSigner ? { releaseSigner: config.releaseSigner } : {}),
           llmClient: config.llmClient,
+          sessions,
+          chatRateLimiter,
+          clientIp,
           ...(config.enrollment?.publicUrl ? { enrollmentPublicUrl: config.enrollment.publicUrl } : {}),
           ...(config.releases
             ? { releases: config.releases }

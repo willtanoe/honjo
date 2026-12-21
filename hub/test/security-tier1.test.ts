@@ -283,7 +283,7 @@ describe("Tier-1 security audit regressions", () => {
     );
 
     const resp = await handleApproveAccJob(
-      { adminId: "admin-1", authMethod: "bearer" },
+      { adminId: "admin-1", role: "admin", allAccess: true, authMethod: "bearer" },
       job.id,
       { confirm: true },
       repo,

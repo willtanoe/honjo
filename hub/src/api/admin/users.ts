@@ -1,7 +1,7 @@
 import { hashPassword } from "../../auth/password.ts";
 import { forbiddenResponse, isAdminRole, VALID_USER_ROLES, type UserRole } from "../../auth/rbac.ts";
 import type { HubRepository, UserRecord } from "../../db/repository.ts";
-import type { VerifiedAdminIdentity } from "../../security/admin-auth.ts";
+import type { AdminSessionStore, VerifiedAdminIdentity } from "../../security/admin-auth.ts";
 import type { AdminHttpResponse } from "./acc.ts";
 
 const USERNAME_RE = /^[a-zA-Z0-9._-]{2,64}$/;
@@ -135,6 +135,7 @@ export async function handleUpdateUser(
   userId: string,
   rawBody: unknown,
   repository: HubRepository,
+  sessions?: AdminSessionStore,
 ): Promise<AdminHttpResponse> {
   if (!isAdminRole(admin)) {
     return forbiddenResponse("Only admin users may modify accounts.");
@@ -211,6 +212,10 @@ export async function handleUpdateUser(
     return { statusCode: 404, body: { error: "user_not_found" } };
   }
 
+  if (sessions) {
+    sessions.revokeUserSessions(userId);
+  }
+
   await repository.appendAuditLog({
     actorType: "admin",
     actorId: admin.adminId,
@@ -235,6 +240,7 @@ export async function handleDeleteUser(
   admin: VerifiedAdminIdentity,
   userId: string,
   repository: HubRepository,
+  sessions?: AdminSessionStore,
 ): Promise<AdminHttpResponse> {
   if (!isAdminRole(admin)) {
     return forbiddenResponse("Only admin users may delete accounts.");
@@ -256,6 +262,9 @@ export async function handleDeleteUser(
     };
   }
   await repository.deleteUser(userId);
+  if (sessions) {
+    sessions.revokeUserSessions(userId);
+  }
   await repository.appendAuditLog({
     actorType: "admin",
     actorId: admin.adminId,
