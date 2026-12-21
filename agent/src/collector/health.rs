@@ -131,18 +131,22 @@ impl HealthCollector {
 
     fn collect_service_states(&self, root: &Path) -> Vec<HealthServiceState> {
         let active = detect_active_services(root);
-        let installed = detect_installed_services(root);
-        let php_installed = hardware::collect_php_runtimes(root);
         let active_php = detect_active_php_runtimes(root);
 
+        let auto_mode = self.monitored_services.is_empty()
+            || self.monitored_services.iter().any(|s| s == "auto");
         let mut names: BTreeSet<String> = BTreeSet::new();
-        names.extend(installed.iter().cloned());
-        names.extend(active.iter().cloned());
-        names.extend(self.prev_services.keys().cloned());
-        names.extend(php_installed.iter().cloned());
+        if auto_mode {
+            let installed = detect_installed_services(root);
+            let php_installed = hardware::collect_php_runtimes(root);
+            names.extend(installed);
+            names.extend(active.iter().cloned());
+            names.extend(self.prev_services.keys().cloned());
+            names.extend(php_installed);
+        }
         for extra in &self.monitored_services {
             let trimmed = extra.trim();
-            if !trimmed.is_empty() {
+            if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("auto") {
                 names.insert(trimmed.to_ascii_lowercase());
             }
         }
@@ -455,6 +459,67 @@ fn compute_disk_info(
     }
 }
 
+pub fn is_webhost_stack_service(raw: &str) -> Option<String> {
+    let base = raw.rsplit('/').next().unwrap_or(raw).trim();
+    let lower = base.to_ascii_lowercase();
+    let stem = lower.strip_suffix(".service").unwrap_or(&lower);
+    if stem.is_empty() {
+        return None;
+    }
+    if stem.starts_with("lsphp") && stem.len() > 5 && stem[5..].chars().all(|c| c.is_ascii_digit())
+    {
+        return Some(String::from(stem));
+    }
+    if let Some(ver) = stem
+        .strip_prefix("php")
+        .and_then(|s| s.strip_suffix("-fpm"))
+    {
+        if !ver.is_empty() && ver.chars().all(|c| c.is_ascii_digit() || c == '.') {
+            return Some(String::from(stem));
+        }
+    }
+    if let Some(canonical) = hardware::canonical_service_name(stem) {
+        return Some(String::from(canonical));
+    }
+    const STACK_EXACT: &[&str] = &[
+        "lsws",
+        "nginx",
+        "apache2",
+        "httpd",
+        "caddy",
+        "php-fpm",
+        "mariadb",
+        "mysql",
+        "mysqld",
+        "postgresql",
+        "redis",
+        "redis-server",
+        "memcached",
+        "postfix",
+        "exim4",
+        "dovecot",
+        "pure-ftpd",
+        "proftpd",
+        "vsftpd",
+        "fail2ban",
+        "cron",
+        "crond",
+        "sshd",
+        "ssh",
+    ];
+    if STACK_EXACT.contains(&stem) {
+        return Some(String::from(stem));
+    }
+    None
+}
+
+fn is_masked_unit(path: &Path) -> bool {
+    match fs::read_link(path) {
+        Ok(target) => target.as_os_str() == "/dev/null",
+        Err(_) => false,
+    }
+}
+
 fn detect_active_services(root: &Path) -> BTreeSet<String> {
     let mut active = BTreeSet::new();
     let proc_dir = root.join("proc");
@@ -464,15 +529,15 @@ fn detect_active_services(root: &Path) -> BTreeSet<String> {
     for entry in entries.flatten() {
         let proc_path = entry.path();
         if let Ok(comm) = fs::read_to_string(proc_path.join("comm")) {
-            if let Some(name) = hardware::canonical_service_name(&comm) {
-                active.insert(String::from(name));
+            if let Some(name) = is_webhost_stack_service(&comm) {
+                active.insert(name);
             }
         }
         if let Ok(raw) = fs::read(proc_path.join("cmdline")) {
             let cmdline = String::from_utf8_lossy(&raw).replace('\0', " ");
             for token in cmdline.split_whitespace() {
-                if let Some(name) = hardware::canonical_service_name(token) {
-                    active.insert(String::from(name));
+                if let Some(name) = is_webhost_stack_service(token) {
+                    active.insert(name);
                 }
             }
         }
@@ -493,6 +558,7 @@ fn detect_installed_services(root: &Path) -> BTreeSet<String> {
             continue;
         };
         for entry in entries.take(4096).flatten() {
+            let entry_path = entry.path();
             let name = entry.file_name();
             let Some(name) = name.to_str() else {
                 continue;
@@ -500,8 +566,11 @@ fn detect_installed_services(root: &Path) -> BTreeSet<String> {
             let Some(stem) = name.strip_suffix(".service") else {
                 continue;
             };
-            if let Some(canonical) = hardware::canonical_service_name(stem) {
-                installed.insert(String::from(canonical));
+            if is_masked_unit(&entry_path) {
+                continue;
+            }
+            if let Some(svc) = is_webhost_stack_service(stem) {
+                installed.insert(svc);
             }
         }
     }
@@ -537,11 +606,17 @@ fn detect_active_php_runtimes(root: &Path) -> BTreeSet<String> {
 }
 
 pub fn parse_monitored_services_env(raw: Option<&str>) -> Vec<String> {
-    raw.unwrap_or_default()
+    let parsed: Vec<String> = raw
+        .unwrap_or_default()
         .split(',')
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty())
-        .collect()
+        .collect();
+    if parsed.is_empty() {
+        vec![String::from("auto")]
+    } else {
+        parsed
+    }
 }
 
 #[cfg(test)]
@@ -647,6 +722,68 @@ mod tests {
             Some(&HealthServiceStateKind::Inactive)
         );
         assert_eq!(states.get("lsphp83"), Some(&HealthServiceStateKind::Active));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn auto_discovery_filters_stack_ignores_masked_and_supports_overrides() {
+        assert_eq!(
+            parse_monitored_services_env(None),
+            vec![String::from("auto")]
+        );
+        assert_eq!(
+            parse_monitored_services_env(Some("  ")),
+            vec![String::from("auto")]
+        );
+        assert_eq!(
+            parse_monitored_services_env(Some("auto, Custom-Worker ")),
+            vec![String::from("auto"), String::from("custom-worker")]
+        );
+
+        let root = temp_root("autodiscover");
+        let units = root.join("etc/systemd/system");
+        fs::create_dir_all(&units).expect("units");
+        fs::write(units.join("nginx.service"), "").expect("nginx");
+        fs::write(units.join("php8.3-fpm.service"), "").expect("php83");
+        fs::write(units.join("fail2ban.service"), "").expect("fail2ban");
+        fs::write(units.join("bluetooth.service"), "").expect("bluetooth");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("/dev/null", units.join("postfix.service")).expect("masked");
+
+        // auto + extra custom service
+        let mut auto_collector = HealthCollector::new(
+            parse_monitored_services_env(Some("auto,custom-worker")),
+            300,
+        );
+        let auto_hb = auto_collector.collect(&root, "node-01", "0.2.0", 1_797_591_600);
+        let auto_names: BTreeSet<String> = auto_hb
+            .service_states
+            .iter()
+            .map(|s| s.name.clone())
+            .collect();
+        assert!(auto_names.contains("nginx"));
+        assert!(auto_names.contains("php8.3-fpm"));
+        assert!(auto_names.contains("fail2ban"));
+        assert!(auto_names.contains("custom-worker"));
+        assert!(!auto_names.contains("auto"));
+        assert!(!auto_names.contains("bluetooth"));
+        assert!(!auto_names.contains("postfix"));
+        assert!(!auto_names.contains("lsws"));
+
+        // Explicit list only (no auto-discovery)
+        let mut explicit_collector =
+            HealthCollector::new(parse_monitored_services_env(Some("nginx,mariadb")), 300);
+        let explicit_hb = explicit_collector.collect(&root, "node-01", "0.2.0", 1_797_591_600);
+        let explicit_names: BTreeSet<String> = explicit_hb
+            .service_states
+            .iter()
+            .map(|s| s.name.clone())
+            .collect();
+        assert_eq!(explicit_names.len(), 2);
+        assert!(explicit_names.contains("nginx"));
+        assert!(explicit_names.contains("mariadb"));
+        assert!(!explicit_names.contains("fail2ban"));
+
         let _ = fs::remove_dir_all(&root);
     }
 

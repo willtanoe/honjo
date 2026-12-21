@@ -54,12 +54,10 @@ impl AgentConfig {
         };
         let poll_secs = parse_u64_env("HONJO_POLL_INTERVAL_SECS", 5)?;
         let alert_cooldown_secs = parse_u64_env("HONJO_HEALTH_ALERT_COOLDOWN_SECS", 300)?;
-        let monitored_services = env::var("HONJO_MONITORED_SERVICES")
-            .unwrap_or_default()
-            .split(',')
-            .map(|s| s.trim().to_ascii_lowercase())
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>();
+        let monitored_services_raw = env::var("HONJO_MONITORED_SERVICES").ok();
+        let monitored_services = crate::collector::health::parse_monitored_services_env(
+            monitored_services_raw.as_deref(),
+        );
         let run_once = env::var("HONJO_RUN_ONCE")
             .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
             || env::args().any(|arg| arg == "--once");
