@@ -1823,6 +1823,111 @@
     renderServicesDrawer();
   }
 
+  function openEnrollDrawer() {
+    const drawer = el("enroll-drawer");
+    if (!drawer) return;
+    drawer.hidden = false;
+    const status = el("enroll-copy-status");
+    if (status) status.textContent = "";
+    void loadEnrollmentHistory();
+    const input = el("enroll-node-id");
+    if (input) input.focus();
+  }
+
+  function closeEnrollDrawer() {
+    const drawer = el("enroll-drawer");
+    if (!drawer) return;
+    drawer.hidden = true;
+  }
+
+  async function loadEnrollmentHistory() {
+    const list = el("enroll-history-list");
+    const empty = el("enroll-history-empty");
+    if (!list || !empty) return;
+    try {
+      const data = await apiCall("/api/admin/enrollments");
+      const rows = Array.isArray(data.enrollments) ? data.enrollments : [];
+      list.innerHTML = "";
+      empty.hidden = rows.length > 0;
+      for (const row of rows) {
+        const li = document.createElement("li");
+        li.className = "enroll-history-item";
+        const badgeClass =
+          row.status === "active"
+            ? "badge-safe"
+            : row.status === "used"
+              ? "badge-orphan"
+              : "badge-drift";
+        const left = document.createElement("div");
+        const title = document.createElement("div");
+        title.className = "mono";
+        title.textContent = row.node_id;
+        const meta = document.createElement("div");
+        meta.className = "enroll-history-meta";
+        const expText = row.expires_at ? formatLocalTimestamp(row.expires_at) : "-";
+        meta.textContent = `Expires ${expText}`;
+        left.appendChild(title);
+        left.appendChild(meta);
+        const badge = document.createElement("span");
+        badge.className = `pill ${badgeClass} mono`;
+        badge.textContent = row.status;
+        li.appendChild(left);
+        li.appendChild(badge);
+        list.appendChild(li);
+      }
+    } catch (err) {
+      empty.hidden = false;
+      empty.textContent = "Unable to load enrollment history.";
+    }
+  }
+
+  async function submitEnrollmentForm() {
+    const nodeInput = el("enroll-node-id");
+    const svcInput = el("enroll-services");
+    const ttlSelect = el("enroll-ttl");
+    const btn = el("btn-enroll-generate");
+    const result = el("enroll-result");
+    const cmdBox = el("enroll-command-box");
+    const ttlBadge = el("enroll-result-ttl");
+    const copyStatus = el("enroll-copy-status");
+    if (!nodeInput || !btn) return;
+    const nodeId = nodeInput.value.trim();
+    if (!nodeId) return;
+    btn.disabled = true;
+    if (copyStatus) copyStatus.textContent = "";
+    try {
+      const payload = {
+        node_id: nodeId,
+        monitored_services: svcInput ? svcInput.value.trim() : "lsws,nginx,mariadb",
+        ttl_minutes: ttlSelect ? Number.parseInt(ttlSelect.value, 10) : 15,
+      };
+      const data = await apiCall("/api/admin/enrollments", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      if (cmdBox) cmdBox.textContent = data.command || "";
+      if (ttlBadge) ttlBadge.textContent = `Expires ${formatLocalTimestamp(data.expires_at)}`;
+      if (result) result.hidden = false;
+      void loadEnrollmentHistory();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to generate enrollment command.");
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function copyEnrollCommand() {
+    const cmdBox = el("enroll-command-box");
+    const status = el("enroll-copy-status");
+    if (!cmdBox || !cmdBox.textContent) return;
+    try {
+      await navigator.clipboard.writeText(cmdBox.textContent);
+      if (status) status.textContent = "Copied";
+    } catch {
+      if (status) status.textContent = "Copy manually";
+    }
+  }
+
   function openServicesDrawer(nodeId) {
     state.servicesDrawer = { nodeId, filter: "all", search: "" };
     const input = el("services-filter-input");
@@ -2346,6 +2451,36 @@
         }
       });
     }
+    if (el("btn-health-add-webhost")) {
+      el("btn-health-add-webhost").addEventListener("click", openEnrollDrawer);
+    }
+    if (el("btn-assets-add-webhost")) {
+      el("btn-assets-add-webhost").addEventListener("click", openEnrollDrawer);
+    }
+    if (el("btn-enroll-close")) {
+      el("btn-enroll-close").addEventListener("click", closeEnrollDrawer);
+    }
+    if (el("btn-enroll-footer-close")) {
+      el("btn-enroll-footer-close").addEventListener("click", closeEnrollDrawer);
+    }
+    if (el("enroll-drawer")) {
+      el("enroll-drawer").addEventListener("click", (ev) => {
+        if (ev.target === el("enroll-drawer")) {
+          closeEnrollDrawer();
+        }
+      });
+    }
+    if (el("enroll-form")) {
+      el("enroll-form").addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        void submitEnrollmentForm();
+      });
+    }
+    if (el("btn-enroll-copy")) {
+      el("btn-enroll-copy").addEventListener("click", () => {
+        void copyEnrollCommand();
+      });
+    }
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden && state.authenticated) {
         void loadHealth();
@@ -2446,6 +2581,11 @@
       const servicesDrawer = el("health-services-drawer");
       if (servicesDrawer && !servicesDrawer.hidden) {
         closeServicesDrawer();
+        return;
+      }
+      const enrollDrawer = el("enroll-drawer");
+      if (enrollDrawer && !enrollDrawer.hidden) {
+        closeEnrollDrawer();
         return;
       }
       const drawer = el("asset-drawer");

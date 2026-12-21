@@ -5,6 +5,7 @@
 
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createAdminServer } from "./admin-server.ts";
 import type { TelemetryPayload } from "./contracts/types.ts";
 import {
@@ -943,6 +944,11 @@ async function main(): Promise<void> {
     repository,
     signer,
     llmClient,
+    enrollment: {
+      publicUrl: `http://127.0.0.1:${PORT}`,
+      agentPublicUrl: "https://hub-preview.local:8443",
+      releasesDir: join(reportDir, "releases"),
+    },
   });
   if (ADMIN_TOKEN !== RAW_ADMIN_TOKEN) {
     server.prependListener("request", (req) => {

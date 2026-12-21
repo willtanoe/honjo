@@ -146,6 +146,7 @@ export function renderOperationalConsoleHtml(): string {
             <p class="view-sub">Operational health, 3-tier heartbeats, and live alerting per webhost</p>
           </div>
           <div class="health-head-actions">
+            <button id="btn-health-add-webhost" type="button" class="btn btn-primary btn-sm">+ Add Webhost</button>
             <span id="health-live-pill" class="pill mono"><span class="status-dot status-dot-online" aria-hidden="true"></span>Live · 30s</span>
             <button id="btn-health-refresh" type="button" class="icon-btn" aria-label="Refresh health" title="Refresh health">
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>
@@ -431,6 +432,7 @@ export function renderOperationalConsoleHtml(): string {
             <p class="view-sub">CMDB inventory, baseline reconciliation, and CSV handoff</p>
           </div>
           <div class="assets-toolbar">
+            <button id="btn-assets-add-webhost" type="button" class="btn btn-ghost btn-sm">+ Add Webhost</button>
             <button id="btn-baseline-autofill" type="button" class="btn btn-ghost btn-sm">Auto-Fill Metadata</button>
             <div class="export-menu">
               <button id="btn-export-menu" type="button" class="btn btn-ghost btn-sm" aria-haspopup="menu" aria-expanded="false">
@@ -604,6 +606,64 @@ export function renderOperationalConsoleHtml(): string {
       </div>
     </section>
   </main>
+
+  <div id="enroll-drawer" class="drawer-backdrop" hidden>
+    <aside class="drawer-panel" role="dialog" aria-modal="true" aria-labelledby="enroll-drawer-title">
+      <div class="drawer-head">
+        <div>
+          <div class="section-label">Zero-Trust Enrollment</div>
+          <h3 id="enroll-drawer-title" class="drawer-title">Add Webhost</h3>
+        </div>
+        <button id="btn-enroll-close" type="button" class="icon-btn" aria-label="Close enrollment drawer">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></svg>
+        </button>
+      </div>
+      <div class="drawer-body enroll-drawer-body">
+        <p class="drawer-note">
+          Generate a single-use install command. The target server creates its own private key locally and exchanges only a CSR for a signed mTLS certificate bound to this Node ID.
+        </p>
+        <form id="enroll-form" class="enroll-form">
+          <div class="enroll-field">
+            <label class="field-label" for="enroll-node-id">Node ID</label>
+            <input id="enroll-node-id" type="text" class="text-input mono" placeholder="webhost-04" required pattern="[a-zA-Z0-9._-]{1,64}" autocomplete="off">
+          </div>
+          <div class="enroll-field">
+            <label class="field-label" for="enroll-services">Monitored Services</label>
+            <input id="enroll-services" type="text" class="text-input mono" value="lsws,nginx,mariadb" placeholder="lsws,nginx,mariadb" autocomplete="off">
+          </div>
+          <div class="enroll-field">
+            <label class="field-label" for="enroll-ttl">Token TTL</label>
+            <select id="enroll-ttl" class="select-control">
+              <option value="15" selected>15 minutes</option>
+              <option value="60">1 hour</option>
+            </select>
+          </div>
+          <button id="btn-enroll-generate" type="submit" class="btn btn-primary">Generate Install Command</button>
+        </form>
+
+        <div id="enroll-result" class="enroll-result" hidden>
+          <div class="enroll-result-head">
+            <span class="section-label">One-Line Install Command</span>
+            <span id="enroll-result-ttl" class="pill badge-safe mono"></span>
+          </div>
+          <pre id="enroll-command-box" class="enroll-command-box mono"></pre>
+          <div class="enroll-result-actions">
+            <button id="btn-enroll-copy" type="button" class="btn btn-ghost btn-sm">Copy Command</button>
+            <span id="enroll-copy-status" class="enroll-copy-status" role="status"></span>
+          </div>
+        </div>
+
+        <div class="enroll-history">
+          <div class="section-label">Recent Enrollment Tokens</div>
+          <ul id="enroll-history-list" class="enroll-history-list"></ul>
+          <p id="enroll-history-empty" class="enroll-history-empty">No enrollment tokens generated yet.</p>
+        </div>
+      </div>
+      <div class="drawer-footer">
+        <button id="btn-enroll-footer-close" type="button" class="btn btn-ghost">Close</button>
+      </div>
+    </aside>
+  </div>
 
   </div>
 
