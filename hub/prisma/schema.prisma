@@ -37,6 +37,9 @@ enum ReadOnlyTool {
   inspect_site_config
   tail_site_logs
   check_node_services
+  list_site_files
+  read_site_file
+  search_site_files
 }
 
 enum Severity {
@@ -197,6 +200,7 @@ model DiagnosticJob {
 
 model ChatSession {
   id              String          @id @default(uuid()) @map("id")
+  userId          String?         @map("user_id")
   domain          String?         @map("domain")
   nodeId          String?         @map("node_id")
   node            Node?           @relation(fields: [nodeId], references: [id], onDelete: Cascade)
@@ -209,7 +213,24 @@ model ChatSession {
   reportArtifacts ReportArtifact[]
 
   @@index([domain])
+  @@index([userId])
   @@map("chat_sessions")
+}
+
+model User {
+  id                 String    @id @default(uuid()) @map("id")
+  username           String    @unique @map("username")
+  passwordHash       String    @map("password_hash")
+  role               String    @default("viewer") @map("role") // admin | operator | viewer
+  isActive           Boolean   @default(true) @map("is_active")
+  allAccess          Boolean   @default(false) @map("all_access")
+  allowedNodeIdsJson Json      @default("[]") @map("allowed_node_ids_json")
+  allowedDomainsJson Json      @default("[]") @map("allowed_domains_json")
+  lastLoginAt        DateTime? @map("last_login_at")
+  createdAt          DateTime  @default(now()) @map("created_at")
+  updatedAt          DateTime  @updatedAt @map("updated_at")
+
+  @@map("users")
 }
 
 model ChatMessage {

@@ -3,7 +3,12 @@ import type { IncomingMessage } from "node:http";
 
 export interface VerifiedAdminIdentity {
   readonly adminId: string;
+  readonly userId?: string;
   readonly username?: string;
+  readonly role?: "admin" | "operator" | "viewer";
+  readonly allAccess?: boolean;
+  readonly allowedNodeIds?: readonly string[];
+  readonly allowedDomains?: readonly string[];
   readonly authMethod?: "bearer" | "session";
 }
 
@@ -12,7 +17,15 @@ export const DEFAULT_ADMIN_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 export const ADMIN_LOGIN_MAX_FAILURES = 10;
 export const ADMIN_LOGIN_WINDOW_MS = 60_000;
 
-export interface AdminSession {
+export interface AdminSessionMeta {
+  readonly userId?: string;
+  readonly role?: "admin" | "operator" | "viewer";
+  readonly allAccess?: boolean;
+  readonly allowedNodeIds?: readonly string[];
+  readonly allowedDomains?: readonly string[];
+}
+
+export interface AdminSession extends AdminSessionMeta {
   readonly token: string;
   readonly username: string;
   readonly expiresAt: number;
@@ -67,7 +80,7 @@ export function authenticateAdminRequest(
 export class AdminSessionStore {
   private readonly sessions = new Map<
     string,
-    { readonly username: string; readonly expiresAt: number }
+    AdminSessionMeta & { readonly username: string; readonly expiresAt: number }
   >();
   private readonly ttlMs: number;
 
@@ -79,17 +92,30 @@ export class AdminSessionStore {
     return Math.floor(this.ttlMs / 1000);
   }
 
-  public create(username: string, nowMs: number = Date.now()): AdminSession {
+  public create(
+    username: string,
+    nowMs: number = Date.now(),
+    meta?: AdminSessionMeta,
+  ): AdminSession {
     const token = randomBytes(32).toString("base64url");
     const expiresAt = nowMs + this.ttlMs;
-    this.sessions.set(token, { username, expiresAt });
-    return { token, username, expiresAt };
+    const entry = {
+      username,
+      expiresAt,
+      ...(meta?.userId ? { userId: meta.userId } : {}),
+      ...(meta?.role ? { role: meta.role } : {}),
+      ...(meta?.allAccess !== undefined ? { allAccess: meta.allAccess } : {}),
+      ...(meta?.allowedNodeIds ? { allowedNodeIds: [...meta.allowedNodeIds] } : {}),
+      ...(meta?.allowedDomains ? { allowedDomains: [...meta.allowedDomains] } : {}),
+    };
+    this.sessions.set(token, entry);
+    return { token, ...entry };
   }
 
-  public validate(token: string | null, nowMs: number = Date.now()): {
-    readonly username: string;
-    readonly expiresAt: number;
-  } | null {
+  public validate(
+    token: string | null,
+    nowMs: number = Date.now(),
+  ): (AdminSessionMeta & { readonly username: string; readonly expiresAt: number }) | null {
     if (!token) {
       return null;
     }
@@ -101,7 +127,7 @@ export class AdminSessionStore {
       this.sessions.delete(token);
       return null;
     }
-    return { username: session.username, expiresAt: session.expiresAt };
+    return { ...session };
   }
 
   public revoke(token: string | null): void {
@@ -258,7 +284,12 @@ export function authenticateAdminSession(
   }
   return {
     adminId: session.username,
+    ...(session.userId ? { userId: session.userId } : {}),
     username: session.username,
+    role: session.role ?? "admin",
+    allAccess: session.allAccess ?? true,
+    allowedNodeIds: session.allowedNodeIds ?? [],
+    allowedDomains: session.allowedDomains ?? [],
     authMethod: "session",
   };
 }

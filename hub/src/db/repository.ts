@@ -222,8 +222,23 @@ export interface ChatMessageRecord {
   readonly createdAt: Date;
 }
 
+export interface UserRecord {
+  readonly id: string;
+  readonly username: string;
+  readonly passwordHash: string;
+  readonly role: "admin" | "operator" | "viewer";
+  readonly isActive: boolean;
+  readonly allAccess: boolean;
+  readonly allowedNodeIds: readonly string[];
+  readonly allowedDomains: readonly string[];
+  readonly lastLoginAt: Date | null;
+  readonly createdAt: Date;
+  readonly updatedAt: Date;
+}
+
 export interface ChatSessionRecord {
   readonly id: string;
+  readonly userId?: string | null;
   readonly domain: string;
   readonly nodeId: string;
   readonly scopedDocroot: string;
@@ -538,6 +553,7 @@ export interface HubRepository extends AgentRepository {
   hasPendingDiagnosticJobs?(nodeId: string): Promise<boolean>;
   createChatSession(
     input: {
+      readonly userId?: string | null;
       readonly domain: string | null;
       readonly nodeId: string | null;
       readonly scopedDocroot: string | null;
@@ -549,6 +565,31 @@ export interface HubRepository extends AgentRepository {
   getChatSession(sessionId: string): Promise<ChatSessionRecord | null>;
   listChatSessions?(limit?: number): Promise<readonly ChatSessionRecord[]>;
   deleteChatSession?(sessionId: string): Promise<boolean>;
+  listUsers?(): Promise<readonly UserRecord[]>;
+  getUserById?(id: string): Promise<UserRecord | null>;
+  getUserByUsername?(username: string): Promise<UserRecord | null>;
+  createUser?(input: {
+    readonly username: string;
+    readonly passwordHash: string;
+    readonly role: "admin" | "operator" | "viewer";
+    readonly isActive: boolean;
+    readonly allAccess: boolean;
+    readonly allowedNodeIds: readonly string[];
+    readonly allowedDomains: readonly string[];
+  }): Promise<UserRecord>;
+  updateUser?(
+    id: string,
+    patch: {
+      readonly role?: "admin" | "operator" | "viewer";
+      readonly isActive?: boolean;
+      readonly allAccess?: boolean;
+      readonly allowedNodeIds?: readonly string[];
+      readonly allowedDomains?: readonly string[];
+      readonly passwordHash?: string;
+      readonly lastLoginAt?: Date | null;
+    },
+  ): Promise<UserRecord | null>;
+  deleteUser?(id: string): Promise<boolean>;
   appendChatMessage(
     input: {
       readonly sessionId: string;
@@ -691,6 +732,7 @@ export interface PrismaTxLike {
   nodeHealthState: PrismaDelegate;
   healthAlert: PrismaDelegate;
   enrollmentToken?: PrismaDelegate;
+  user?: PrismaDelegate;
   auditLog: PrismaDelegate;
 }
 
@@ -1129,10 +1171,48 @@ function mapChatMessageRow(raw: unknown): ChatMessageRecord {
   };
 }
 
-function mapChatSessionRow(raw: unknown): ChatSessionRecord {
-  const row = raw as PrismaChatSessionRow;
+function mapUserRow(raw: unknown): UserRecord {
+  const row = raw as {
+    id: string;
+    username: string;
+    passwordHash: string;
+    role: string;
+    isActive: boolean;
+    allAccess: boolean;
+    allowedNodeIdsJson: unknown;
+    allowedDomainsJson: unknown;
+    lastLoginAt: Date | null;
+    createdAt: Date;
+    updatedAt: Date;
+  };
+  const role =
+    row.role === "admin" || row.role === "operator" || row.role === "viewer"
+      ? row.role
+      : "viewer";
   return {
     id: row.id,
+    username: row.username,
+    passwordHash: row.passwordHash,
+    role,
+    isActive: row.isActive,
+    allAccess: row.allAccess,
+    allowedNodeIds: Array.isArray(row.allowedNodeIdsJson)
+      ? row.allowedNodeIdsJson.filter((v): v is string => typeof v === "string")
+      : [],
+    allowedDomains: Array.isArray(row.allowedDomainsJson)
+      ? row.allowedDomainsJson.filter((v): v is string => typeof v === "string")
+      : [],
+    lastLoginAt: row.lastLoginAt ?? null,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function mapChatSessionRow(raw: unknown): ChatSessionRecord {
+  const row = raw as PrismaChatSessionRow & { readonly userId?: string | null };
+  return {
+    id: row.id,
+    userId: row.userId ?? null,
     domain: row.domain ?? "",
     nodeId: row.nodeId ?? "",
     scopedDocroot: row.scopedDocroot ?? "",
@@ -2381,6 +2461,7 @@ export class PrismaAgentRepository implements HubRepository {
 
   public async createChatSession(
     input: {
+      readonly userId?: string | null;
       readonly domain: string | null;
       readonly nodeId: string | null;
       readonly scopedDocroot: string | null;
@@ -2393,6 +2474,7 @@ export class PrismaAgentRepository implements HubRepository {
       const created = await tx.chatSession.create({
         data: {
           id: randomUUID(),
+          ...(input.userId ? { userId: input.userId } : {}),
           domain: input.domain,
           nodeId: input.nodeId,
           scopedDocroot: input.scopedDocroot,
@@ -2469,6 +2551,124 @@ export class PrismaAgentRepository implements HubRepository {
         throw new Error("Prisma chatSession.delete delegate is not available");
       }
       await tx.chatSession.delete({ where: { id: sessionId } });
+      return true;
+    });
+  }
+
+  public async listUsers(): Promise<readonly UserRecord[]> {
+    return this.prisma.$transaction(async (tx) => {
+      if (!tx.user) {
+        return [];
+      }
+      const rows = await tx.user.findMany({ orderBy: { createdAt: "asc" } });
+      return rows.map(mapUserRow);
+    });
+  }
+
+  public async getUserById(id: string): Promise<UserRecord | null> {
+    return this.prisma.$transaction(async (tx) => {
+      if (!tx.user) {
+        return null;
+      }
+      const row = await tx.user.findUnique({ where: { id } });
+      return row ? mapUserRow(row) : null;
+    });
+  }
+
+  public async getUserByUsername(username: string): Promise<UserRecord | null> {
+    return this.prisma.$transaction(async (tx) => {
+      if (!tx.user) {
+        return null;
+      }
+      const row = await tx.user.findUnique({ where: { username } });
+      return row ? mapUserRow(row) : null;
+    });
+  }
+
+  public async createUser(input: {
+    readonly username: string;
+    readonly passwordHash: string;
+    readonly role: "admin" | "operator" | "viewer";
+    readonly isActive: boolean;
+    readonly allAccess: boolean;
+    readonly allowedNodeIds: readonly string[];
+    readonly allowedDomains: readonly string[];
+  }): Promise<UserRecord> {
+    const now = new Date();
+    const row = await this.prisma.$transaction(async (tx) => {
+      if (!tx.user) {
+        throw new Error("Prisma user delegate is not available");
+      }
+      return tx.user.create({
+        data: {
+          id: randomUUID(),
+          username: input.username,
+          passwordHash: input.passwordHash,
+          role: input.role,
+          isActive: input.isActive,
+          allAccess: input.allAccess,
+          allowedNodeIdsJson: [...input.allowedNodeIds],
+          allowedDomainsJson: [...input.allowedDomains],
+          createdAt: now,
+          updatedAt: now,
+        },
+      });
+    });
+    return mapUserRow(row);
+  }
+
+  public async updateUser(
+    id: string,
+    patch: {
+      readonly role?: "admin" | "operator" | "viewer";
+      readonly isActive?: boolean;
+      readonly allAccess?: boolean;
+      readonly allowedNodeIds?: readonly string[];
+      readonly allowedDomains?: readonly string[];
+      readonly passwordHash?: string;
+      readonly lastLoginAt?: Date | null;
+    },
+  ): Promise<UserRecord | null> {
+    const now = new Date();
+    const row = await this.prisma.$transaction(async (tx) => {
+      if (!tx.user) {
+        return null;
+      }
+      const existing = await tx.user.findUnique({ where: { id } });
+      if (!existing) {
+        return null;
+      }
+      return tx.user.update({
+        where: { id },
+        data: {
+          ...(patch.role !== undefined ? { role: patch.role } : {}),
+          ...(patch.isActive !== undefined ? { isActive: patch.isActive } : {}),
+          ...(patch.allAccess !== undefined ? { allAccess: patch.allAccess } : {}),
+          ...(patch.allowedNodeIds !== undefined
+            ? { allowedNodeIdsJson: [...patch.allowedNodeIds] }
+            : {}),
+          ...(patch.allowedDomains !== undefined
+            ? { allowedDomainsJson: [...patch.allowedDomains] }
+            : {}),
+          ...(patch.passwordHash !== undefined ? { passwordHash: patch.passwordHash } : {}),
+          ...(patch.lastLoginAt !== undefined ? { lastLoginAt: patch.lastLoginAt } : {}),
+          updatedAt: now,
+        },
+      });
+    });
+    return row ? mapUserRow(row) : null;
+  }
+
+  public async deleteUser(id: string): Promise<boolean> {
+    return this.prisma.$transaction(async (tx) => {
+      if (!tx.user || !tx.user.delete) {
+        return false;
+      }
+      const existing = await tx.user.findUnique({ where: { id } });
+      if (!existing) {
+        return false;
+      }
+      await tx.user.delete({ where: { id } });
       return true;
     });
   }
@@ -3129,6 +3329,7 @@ export class InMemoryAgentRepository implements HubRepository {
   public readonly jobs = new Map<string, AccJobRecord>();
   public readonly diagnosticJobs = new Map<string, DiagnosticJobRecord>();
   public readonly chatSessions = new Map<string, ChatSessionRecord>();
+  public readonly users = new Map<string, UserRecord>();
   public readonly auditLogs: AuditLogRecord[] = [];
   public readonly updateReleases = new Map<string, UpdateReleaseRecord>();
   public readonly assetProfiles = new Map<string, AssetProfileRecord>();
@@ -3931,6 +4132,7 @@ export class InMemoryAgentRepository implements HubRepository {
 
   public async createChatSession(
     input: {
+      readonly userId?: string | null;
       readonly domain: string | null;
       readonly nodeId: string | null;
       readonly scopedDocroot: string | null;
@@ -3941,6 +4143,7 @@ export class InMemoryAgentRepository implements HubRepository {
   ): Promise<ChatSessionRecord> {
     const session: ChatSessionRecord = {
       id: randomUUID(),
+      userId: input.userId ?? null,
       domain: input.domain ?? "",
       nodeId: input.nodeId ?? "",
       scopedDocroot: input.scopedDocroot ?? "",
@@ -3974,6 +4177,91 @@ export class InMemoryAgentRepository implements HubRepository {
 
   public async deleteChatSession(sessionId: string): Promise<boolean> {
     return this.chatSessions.delete(sessionId);
+  }
+
+  public async listUsers(): Promise<readonly UserRecord[]> {
+    return [...this.users.values()].sort(
+      (a, b) => a.createdAt.getTime() - b.createdAt.getTime(),
+    );
+  }
+
+  public async getUserById(id: string): Promise<UserRecord | null> {
+    return this.users.get(id) ?? null;
+  }
+
+  public async getUserByUsername(username: string): Promise<UserRecord | null> {
+    for (const user of this.users.values()) {
+      if (user.username === username) {
+        return user;
+      }
+    }
+    return null;
+  }
+
+  public async createUser(input: {
+    readonly username: string;
+    readonly passwordHash: string;
+    readonly role: "admin" | "operator" | "viewer";
+    readonly isActive: boolean;
+    readonly allAccess: boolean;
+    readonly allowedNodeIds: readonly string[];
+    readonly allowedDomains: readonly string[];
+  }): Promise<UserRecord> {
+    const now = new Date();
+    const rec: UserRecord = {
+      id: randomUUID(),
+      username: input.username,
+      passwordHash: input.passwordHash,
+      role: input.role,
+      isActive: input.isActive,
+      allAccess: input.allAccess,
+      allowedNodeIds: [...input.allowedNodeIds],
+      allowedDomains: [...input.allowedDomains],
+      lastLoginAt: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.users.set(rec.id, rec);
+    return rec;
+  }
+
+  public async updateUser(
+    id: string,
+    patch: {
+      readonly role?: "admin" | "operator" | "viewer";
+      readonly isActive?: boolean;
+      readonly allAccess?: boolean;
+      readonly allowedNodeIds?: readonly string[];
+      readonly allowedDomains?: readonly string[];
+      readonly passwordHash?: string;
+      readonly lastLoginAt?: Date | null;
+    },
+  ): Promise<UserRecord | null> {
+    const existing = this.users.get(id);
+    if (!existing) {
+      return null;
+    }
+    const updated: UserRecord = {
+      ...existing,
+      ...(patch.role !== undefined ? { role: patch.role } : {}),
+      ...(patch.isActive !== undefined ? { isActive: patch.isActive } : {}),
+      ...(patch.allAccess !== undefined ? { allAccess: patch.allAccess } : {}),
+      ...(patch.allowedNodeIds !== undefined
+        ? { allowedNodeIds: [...patch.allowedNodeIds] }
+        : {}),
+      ...(patch.allowedDomains !== undefined
+        ? { allowedDomains: [...patch.allowedDomains] }
+        : {}),
+      ...(patch.passwordHash !== undefined ? { passwordHash: patch.passwordHash } : {}),
+      ...(patch.lastLoginAt !== undefined ? { lastLoginAt: patch.lastLoginAt } : {}),
+      updatedAt: new Date(),
+    };
+    this.users.set(id, updated);
+    return updated;
+  }
+
+  public async deleteUser(id: string): Promise<boolean> {
+    return this.users.delete(id);
   }
 
   public async appendChatMessage(

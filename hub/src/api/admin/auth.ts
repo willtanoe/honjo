@@ -1,3 +1,4 @@
+import { hashPassword, verifyPassword } from "../../auth/password.ts";
 import type { HubRepository } from "../../db/repository.ts";
 import {
   AdminLoginRateLimiter,
@@ -73,14 +74,52 @@ export async function handleAdminLogin(
     };
   }
 
+  let matchedUserId: string | undefined;
+  let matchedRole: "admin" | "operator" | "viewer" = "admin";
+  let matchedAllAccess = true;
+  let matchedNodeIds: readonly string[] = [];
+  let matchedDomains: readonly string[] = [];
+  let authenticated = false;
+
   if (
-    !verifyAdminCredentials(
+    config.repository.listUsers &&
+    config.repository.createUser &&
+    config.repository.getUserByUsername
+  ) {
+    const existingUsers = await config.repository.listUsers();
+    if (existingUsers.length === 0) {
+      await config.repository.createUser({
+        username: config.adminUser,
+        passwordHash: hashPassword(config.adminPassword),
+        role: "admin",
+        isActive: true,
+        allAccess: true,
+        allowedNodeIds: [],
+        allowedDomains: [],
+      });
+    }
+    const dbUser = await config.repository.getUserByUsername(username);
+    if (dbUser && dbUser.isActive && verifyPassword(password, dbUser.passwordHash)) {
+      authenticated = true;
+      matchedUserId = dbUser.id;
+      matchedRole = dbUser.role;
+      matchedAllAccess = dbUser.allAccess;
+      matchedNodeIds = dbUser.allowedNodeIds;
+      matchedDomains = dbUser.allowedDomains;
+      if (config.repository.updateUser) {
+        await config.repository.updateUser(dbUser.id, { lastLoginAt: now });
+      }
+    }
+  } else {
+    authenticated = verifyAdminCredentials(
       username,
       password,
       config.adminUser,
       config.adminPassword,
-    )
-  ) {
+    );
+  }
+
+  if (!authenticated) {
     config.loginLimiter.recordFailure(context.ip, nowMs);
     await config.repository.appendAuditLog(
       {
@@ -101,13 +140,19 @@ export async function handleAdminLogin(
   }
 
   config.loginLimiter.reset(context.ip);
-  const session = config.sessions.create(username, nowMs);
+  const session = config.sessions.create(username, nowMs, {
+    ...(matchedUserId ? { userId: matchedUserId } : {}),
+    role: matchedRole,
+    allAccess: matchedAllAccess,
+    allowedNodeIds: matchedNodeIds,
+    allowedDomains: matchedDomains,
+  });
   await config.repository.appendAuditLog(
     {
       actorType: "admin",
       actorId: username,
       action: "admin.auth.login",
-      metadataJson: { username, ip: context.ip },
+      metadataJson: { username, role: matchedRole, ip: context.ip },
     },
     now,
   );
@@ -115,7 +160,12 @@ export async function handleAdminLogin(
     statusCode: 200,
     body: {
       authenticated: true,
+      id: matchedUserId ?? username,
       username,
+      role: matchedRole,
+      all_access: matchedAllAccess,
+      allowed_node_ids: [...matchedNodeIds],
+      allowed_domains: [...matchedDomains],
       expires_at: new Date(session.expiresAt).toISOString(),
     },
     headers: {
@@ -179,7 +229,12 @@ export function handleAdminMe(
     statusCode: 200,
     body: {
       authenticated: true,
+      id: session.userId ?? session.username,
       username: session.username,
+      role: session.role ?? "admin",
+      all_access: session.allAccess ?? true,
+      allowed_node_ids: [...(session.allowedNodeIds ?? [])],
+      allowed_domains: [...(session.allowedDomains ?? [])],
       expires_at: new Date(session.expiresAt).toISOString(),
     },
   };
