@@ -319,6 +319,9 @@ mod tests {
             web_server: WebServerKind::Nginx,
             runtime_version: None,
             vhost_config_path: String::from("/etc/nginx/sites-enabled/tenant.conf"),
+            is_live: None,
+            live_reason: None,
+            php_runtime: None,
         }
     }
 

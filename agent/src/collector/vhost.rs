@@ -1,7 +1,7 @@
 //! Read-only Nginx, Apache, and LiteSpeed vhost discovery bounded to 256 KiB per file.
 //! Unreadable or malformed configs are recorded in collector_warnings so remaining vhosts still scan.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -47,6 +47,20 @@ pub fn discover_domains(
     let mut seen_domains = BTreeSet::new();
     let canon_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
 
+    // 1. Parse LiteSpeed / OpenLiteSpeed / CyberPanel httpd_config.conf first so $VH_ROOT
+    //    and listener domain mappings are resolved accurately.
+    for mut item in discover_lsws_from_httpd_config(root, &canon_root, warnings) {
+        let dedupe_key = item.domain.to_ascii_lowercase();
+        if seen_domains.insert(dedupe_key) {
+            let (live, reason) = evaluate_site_live_status(root, &item.docroot, &item.domain, None);
+            if item.is_live.is_none() {
+                item.is_live = Some(live);
+                item.live_reason = Some(reason);
+            }
+            discovered.push(item);
+        }
+    }
+
     for target in VHOST_SCAN_TARGETS {
         let dir_path = root.join(target.rel_dir);
         if !dir_path.exists() {
@@ -57,9 +71,16 @@ pub fn discover_domains(
         for file_path in files {
             match parse_vhost_file(&canon_root, &file_path, target.server_kind) {
                 Ok(items) => {
-                    for item in items {
+                    for mut item in items {
                         let dedupe_key = item.domain.to_ascii_lowercase();
                         if seen_domains.insert(dedupe_key) {
+                            let (live, reason) =
+                                evaluate_site_live_status(root, &item.docroot, &item.domain, None);
+                            item.is_live = Some(live);
+                            item.live_reason = Some(reason);
+                            if item.php_runtime.is_none() {
+                                item.php_runtime = item.runtime_version.clone();
+                            }
                             discovered.push(item);
                         }
                     }
@@ -76,6 +97,259 @@ pub fn discover_domains(
     }
 
     discovered
+}
+
+#[derive(Default)]
+struct LswsHttpdVhost {
+    vh_root: Option<String>,
+    config_file: Option<String>,
+}
+
+fn read_bounded_utf8_in_root(canon_root: &Path, file_path: &Path) -> Result<String, String> {
+    let canon_file = fs::canonicalize(file_path)
+        .map_err(|e| format!("failed to canonicalize config file: {e}"))?;
+    if !canon_file.starts_with(canon_root) {
+        return Err(String::from("config symlink escapes filesystem root"));
+    }
+    let file = File::open(&canon_file).map_err(|e| format!("failed to open config file: {e}"))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("failed to stat config file: {e}"))?;
+    if !meta.is_file() {
+        return Err(String::from("config path is not a regular file"));
+    }
+    if meta.len() > MAX_VHOST_FILE_BYTES {
+        return Err(format!(
+            "config file size {} exceeds {} bytes limit",
+            meta.len(),
+            MAX_VHOST_FILE_BYTES
+        ));
+    }
+    let mut raw = Vec::new();
+    file.take(MAX_VHOST_FILE_BYTES.saturating_add(1))
+        .read_to_end(&mut raw)
+        .map_err(|e| format!("failed to read config file: {e}"))?;
+    if raw.len() as u64 > MAX_VHOST_FILE_BYTES {
+        return Err(format!(
+            "config file exceeds {} bytes limit during read",
+            MAX_VHOST_FILE_BYTES
+        ));
+    }
+    String::from_utf8(raw).map_err(|e| format!("config file is not valid UTF-8: {e}"))
+}
+
+fn discover_lsws_from_httpd_config(
+    root: &Path,
+    canon_root: &Path,
+    warnings: &mut Vec<CollectorWarning>,
+) -> Vec<DomainInventoryItem> {
+    let httpd_conf = root.join("usr/local/lsws/conf/httpd_config.conf");
+    if !httpd_conf.exists() {
+        return Vec::new();
+    }
+    let content = match read_bounded_utf8_in_root(canon_root, &httpd_conf) {
+        Ok(c) => c,
+        Err(reason) => {
+            warnings.push(CollectorWarning {
+                collector: CollectorSource::VhostDiscovery,
+                path: httpd_conf.display().to_string(),
+                reason,
+            });
+            return Vec::new();
+        }
+    };
+
+    let mut vhosts: BTreeMap<String, LswsHttpdVhost> = BTreeMap::new();
+    let mut listener_maps: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut active_vh: Option<String> = None;
+    let mut in_listener = false;
+    let mut depth: usize = 0;
+
+    for raw_line in content.lines() {
+        let line = strip_hash_comment(raw_line).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.ends_with('{') {
+            depth += 1;
+            let header = line.trim_end_matches('{').trim();
+            let mut parts = header.split_whitespace();
+            let kind = parts.next().unwrap_or("").to_ascii_lowercase();
+            if depth == 1 && kind == "virtualhost" {
+                if let Some(name) = parts.next() {
+                    let key = name.to_string();
+                    vhosts.entry(key.clone()).or_default();
+                    active_vh = Some(key);
+                }
+            } else if depth == 1 && kind == "listener" {
+                in_listener = true;
+            }
+            continue;
+        }
+        if line == "}" {
+            if depth == 1 {
+                active_vh = None;
+                in_listener = false;
+            }
+            depth = depth.saturating_sub(1);
+            continue;
+        }
+
+        let mut parts = line.split_whitespace();
+        let Some(directive) = parts.next() else {
+            continue;
+        };
+        if let Some(vh_name) = active_vh.as_ref() {
+            if depth == 1 {
+                if directive.eq_ignore_ascii_case("vhRoot") {
+                    if let Some(val) = parts.next() {
+                        let expanded = unquote(val).replace("$SERVER_ROOT", "/usr/local/lsws");
+                        vhosts.entry(vh_name.clone()).or_default().vh_root = Some(expanded);
+                    }
+                } else if directive.eq_ignore_ascii_case("configFile") {
+                    if let Some(val) = parts.next() {
+                        let expanded = unquote(val).replace("$SERVER_ROOT", "/usr/local/lsws");
+                        vhosts.entry(vh_name.clone()).or_default().config_file = Some(expanded);
+                    }
+                }
+            }
+        } else if in_listener && depth == 1 && directive.eq_ignore_ascii_case("map") {
+            if let Some(vh_name) = parts.next() {
+                let entry = listener_maps.entry(vh_name.to_string()).or_default();
+                for raw_tok in parts {
+                    for sub in raw_tok.split(',') {
+                        let clean = unquote(sub.trim());
+                        if is_valid_domain_token(&clean) && !entry.contains(&clean) {
+                            entry.push(clean);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    for (vh_name, vh) in vhosts {
+        let mut domains = listener_maps.remove(&vh_name).unwrap_or_default();
+        if domains.is_empty() && is_valid_domain_token(&vh_name) {
+            domains.push(vh_name.clone());
+        }
+        if domains.is_empty() {
+            continue;
+        }
+        let vh_root = vh
+            .vh_root
+            .unwrap_or_else(|| format!("/home/{}", domains[0]));
+        let config_rel = vh
+            .config_file
+            .unwrap_or_else(|| format!("/usr/local/lsws/conf/vhosts/{vh_name}/vhconf.conf"));
+        let config_disk = root.join(config_rel.trim_start_matches('/'));
+        let vhconf_text = read_bounded_utf8_in_root(canon_root, &config_disk).unwrap_or_default();
+
+        let mut docroot: Option<String> = None;
+        let mut cert_file: Option<String> = None;
+        let mut php_runtime: Option<String> = None;
+        let mut in_context = false;
+        let mut inner_depth: usize = 0;
+
+        for raw_line in vhconf_text.lines() {
+            let line = strip_hash_comment(raw_line).trim();
+            if line.is_empty() {
+                continue;
+            }
+            if line.ends_with('{') {
+                inner_depth += 1;
+                if line.to_ascii_lowercase().starts_with("context ") {
+                    in_context = true;
+                }
+                continue;
+            }
+            if line == "}" {
+                if inner_depth == 1 {
+                    in_context = false;
+                }
+                inner_depth = inner_depth.saturating_sub(1);
+                continue;
+            }
+            let mut parts = line.split_whitespace();
+            let Some(directive) = parts.next() else {
+                continue;
+            };
+            if !in_context && directive.eq_ignore_ascii_case("docRoot") {
+                if let Some(val) = parts.next() {
+                    let expanded = unquote(val)
+                        .replace("$VH_ROOT", &vh_root)
+                        .replace("$SERVER_ROOT", "/usr/local/lsws");
+                    docroot = Some(expanded);
+                }
+            } else if directive.eq_ignore_ascii_case("certFile") {
+                if let Some(val) = parts.next() {
+                    cert_file = Some(
+                        unquote(val)
+                            .replace("$VH_ROOT", &vh_root)
+                            .replace("$SERVER_ROOT", "/usr/local/lsws"),
+                    );
+                }
+            } else if php_runtime.is_none()
+                && (line.to_ascii_lowercase().contains("lsphp")
+                    || directive.eq_ignore_ascii_case("add"))
+            {
+                if let Some(ver) = detect_php_version(line) {
+                    php_runtime = Some(ver);
+                }
+            }
+        }
+
+        let resolved_docroot = docroot.unwrap_or_else(|| format!("{vh_root}/public_html"));
+        for domain in domains {
+            let (is_live, live_reason) =
+                evaluate_site_live_status(root, &resolved_docroot, &domain, cert_file.as_deref());
+            out.push(DomainInventoryItem {
+                domain,
+                docroot: resolved_docroot.clone(),
+                web_server: WebServerKind::Lsws,
+                runtime_version: php_runtime.clone(),
+                vhost_config_path: config_rel.clone(),
+                is_live: Some(is_live),
+                live_reason: Some(live_reason),
+                php_runtime: php_runtime.clone(),
+            });
+        }
+    }
+    out
+}
+
+fn evaluate_site_live_status(
+    root: &Path,
+    docroot: &str,
+    domain: &str,
+    cert_file: Option<&str>,
+) -> (bool, String) {
+    let docroot_disk = root.join(docroot.trim_start_matches('/'));
+    if !docroot_disk.is_dir() {
+        return (false, String::from("missing docroot"));
+    }
+    let has_content = fs::read_dir(&docroot_disk).ok().is_some_and(|entries| {
+        entries.flatten().any(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|n| !n.is_empty() && !n.starts_with('.'))
+        })
+    });
+    if !has_content {
+        return (false, String::from("empty docroot"));
+    }
+    let has_ssl = cert_file
+        .map(|p| root.join(p.trim_start_matches('/')).is_file())
+        .unwrap_or(false)
+        || root
+            .join(format!("etc/letsencrypt/live/{domain}/fullchain.pem"))
+            .is_file();
+    if has_ssl {
+        (true, String::from("docroot + ssl"))
+    } else {
+        (true, String::from("docroot active"))
+    }
 }
 
 fn collect_candidate_files(dir_path: &Path, warnings: &mut Vec<CollectorWarning>) -> Vec<PathBuf> {
@@ -529,6 +803,9 @@ fn build_items(
             web_server,
             runtime_version: runtime_version.clone(),
             vhost_config_path: String::from(config_path),
+            is_live: None,
+            live_reason: None,
+            php_runtime: runtime_version.clone(),
         });
     }
     Ok(out)
@@ -716,5 +993,73 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].domain, "site1.example.com");
         assert_eq!(items[0].docroot, "/home/site1/public_html");
+    }
+
+    #[test]
+    fn discovers_cyberpanel_lsws_httpd_config_with_vh_root_and_live_status() {
+        let root = make_temp_root("cyberpanel");
+        let lsws_conf = root.join("usr/local/lsws/conf");
+        let live_vh = lsws_conf.join("vhosts/live.example.com");
+        let empty_vh = lsws_conf.join("vhosts/empty.example.com");
+        fs::create_dir_all(&live_vh).expect("live vh");
+        fs::create_dir_all(&empty_vh).expect("empty vh");
+        fs::write(
+            lsws_conf.join("httpd_config.conf"),
+            r#"
+virtualhost live.example.com {
+    vhRoot /home/live.example.com
+    configFile $SERVER_ROOT/conf/vhosts/live.example.com/vhconf.conf
+}
+virtualhost empty.example.com {
+    vhRoot /home/empty.example.com
+    configFile $SERVER_ROOT/conf/vhosts/empty.example.com/vhconf.conf
+}
+listener SSL {
+    map live.example.com live.example.com, www.live.example.com
+    map empty.example.com empty.example.com
+}
+"#,
+        )
+        .expect("httpd_config");
+        fs::write(
+            live_vh.join("vhconf.conf"),
+            "docRoot $VH_ROOT/public_html\nscripthandler {\n  add lsapi:lsphp83 php\n}\n",
+        )
+        .expect("live vhconf");
+        fs::write(
+            empty_vh.join("vhconf.conf"),
+            "docRoot $VH_ROOT/public_html\n",
+        )
+        .expect("empty vhconf");
+
+        let live_docroot = root.join("home/live.example.com/public_html");
+        fs::create_dir_all(&live_docroot).expect("live docroot");
+        fs::write(live_docroot.join("index.php"), "<?php echo 1;").expect("index.php");
+        let empty_docroot = root.join("home/empty.example.com/public_html");
+        fs::create_dir_all(&empty_docroot).expect("empty docroot");
+        let ssl_dir = root.join("etc/letsencrypt/live/live.example.com");
+        fs::create_dir_all(&ssl_dir).expect("ssl dir");
+        fs::write(ssl_dir.join("fullchain.pem"), "cert").expect("cert");
+
+        let mut warnings = Vec::new();
+        let domains = discover_domains(&root, &mut warnings);
+        let _ = fs::remove_dir_all(&root);
+
+        assert_eq!(domains.len(), 3);
+        let live = domains
+            .iter()
+            .find(|d| d.domain == "live.example.com")
+            .expect("live");
+        assert_eq!(live.docroot, "/home/live.example.com/public_html");
+        assert_eq!(live.is_live, Some(true));
+        assert_eq!(live.live_reason.as_deref(), Some("docroot + ssl"));
+        assert_eq!(live.php_runtime.as_deref(), Some("php-8.3"));
+
+        let empty = domains
+            .iter()
+            .find(|d| d.domain == "empty.example.com")
+            .expect("empty");
+        assert_eq!(empty.is_live, Some(false));
+        assert_eq!(empty.live_reason.as_deref(), Some("empty docroot"));
     }
 }

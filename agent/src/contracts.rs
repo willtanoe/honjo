@@ -92,6 +92,12 @@ pub struct DomainInventoryItem {
     pub web_server: WebServerKind,
     pub runtime_version: Option<String>,
     pub vhost_config_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_live: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub php_runtime: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
