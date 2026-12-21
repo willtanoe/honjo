@@ -327,7 +327,17 @@ describe("Phase 8: standalone admin session auth", () => {
     assert.match(css.text, /\[data-theme="light"\]/);
 
     // Clean path SPA routes return HTML + CSP header; unknown paths remain 404.
-    for (const route of ["/overview", "/health", "/users", "/chat/session-123"]) {
+    for (const route of [
+      "/overview",
+      "/health",
+      "/website",
+      "/laptri",
+      "/acc",
+      "/users",
+      "/releases",
+      "/enrollment",
+      "/chat/session-123",
+    ]) {
       const routeRes = await callAdmin(server, "GET", route);
       assert.equal(routeRes.statusCode, 200, `${route} should return 200`);
       assert.match(String(routeRes.headers["content-type"] ?? ""), /^text\/html/);
@@ -336,6 +346,9 @@ describe("Phase 8: standalone admin session auth", () => {
     }
     const notFoundRes = await callAdmin(server, "GET", "/tidak-ada");
     assert.equal(notFoundRes.statusCode, 404);
+    const apiUnknownRes = await callAdmin(server, "GET", "/api/unknown");
+    assert.equal(apiUnknownRes.statusCode, 404);
+    assert.equal(apiUnknownRes.json["error"], "not_found");
 
     // Malformed URI encoding returns 400 invalid_path_encoding (not 500).
     const malformedRes = await callAdmin(server, "DELETE", "/api/admin/users/%E0%A4%A", {

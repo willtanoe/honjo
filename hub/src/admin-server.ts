@@ -60,11 +60,14 @@ const UI_ROUTES = new Set<string>([
   "/overview",
   "/health",
   "/inbox",
+  "/acc",
   "/chat",
   "/laptri",
   "/assets",
   "/website",
   "/users",
+  "/releases",
+  "/enrollment",
 ]);
 const CHAT_SESSION_UI_ROUTE_REGEX = /^\/chat\/[a-zA-Z0-9_-]{1,128}$/;
 
