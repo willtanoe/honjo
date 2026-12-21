@@ -1,23 +1,22 @@
-# Honjo — Zero-Trust Hub-and-Spoke Hosting Control Plane
+# Honjo: Zero-Trust Control Plane untuk Shared Hosting
 
-Honjo adalah platform monitoring, investigasi, dan remediasi berpagar (*human-gated*) untuk **fleet shared hosting**. Satu node adalah satu **webhost** (`1 node = 1 webhost`) yang menaungi banyak website/domain dengan runtime PHP global (misalnya `lsphp83`, `lsphp74`, `php-fpm`).
+Honjo memantau, menginvestigasi, dan menjalankan remediasi dengan persetujuan manusia pada server shared hosting. Setiap node mewakili satu webhost yang bisa menaungi puluhan domain sekaligus, dengan runtime PHP global seperti `lsphp83`, `lsphp74`, atau `php-fpm`.
 
-- **Outbound-only mTLS:** Agent Rust membuka koneksi TLS 1.3 ke Hub dan tidak membuka listening port. Identitas `node_id` diambil eksklusif dari `CN`/`SAN` sertifikat klien.
-- **3-Tier Health Cadence:** `30s` heartbeat ringan (`NodeHealthState`), `15s` event watcher lokal (`HealthAlert` terpisah dari `ACC & Sign`), dan `30m` inventory snapshot (`TelemetrySnapshot` untuk `Assets`/iTop/Laptri).
-- **Human-Gated Remediation:** Collector dan LLM hanya bersifat read-only. Setiap perubahan melewati `PolicyEngine` dan persetujuan **ACC & Sign** manusia yang menandatangani `ExecutionBundle` (Ed25519 + TTL + `precondition_digest` SHA-256).
-- **CMDB & Pelaporan:** Sinkronisasi baseline/diff/export CSV iTop (dengan proteksi formula injection) dan generator laporan triwulan Laptri `.xlsx` 3-sheet.
+Agent ditulis dengan Rust dan hanya membuka koneksi keluar mTLS (TLS 1.3) ke Hub tanpa membuka port masuk sama sekali. Hub mengambil identitas `node_id` langsung dari `CN` dan `SAN` sertifikat klien, jadi body request tidak bisa memalsukan identitas server. Pemantauan berjalan dalam tiga interval: heartbeat ringan tiap 30 detik (`NodeHealthState`), pemantauan event lokal tiap 15 detik (`HealthAlert`, terpisah dari antrean ACC), dan snapshot inventaris tiap 30 menit (`TelemetrySnapshot` untuk Assets, iTop, dan Laptri).
 
-Tautan referensi utama:
-- [docs/ARCHITECTURE_SPEC.md](docs/ARCHITECTURE_SPEC.md) — spesifikasi endpoint, allowlist, state machine, dan model data
-- [docs/SECURITY_INVARIANTS.md](docs/SECURITY_INVARIANTS.md) — invariant keamanan non-negotiable
-- [DESIGN.md](DESIGN.md) — token desain dan arsitektur UI 5-tab (dark + light)
-- [AGENTS.md](AGENTS.md) — aturan rekayasa & keamanan repositori
+Baik collector maupun LLM bersifat read-only. Setiap rencana perubahan harus lolos `PolicyEngine`, lalu disetujui operator melalui ACC & Sign yang menandatangani `ExecutionBundle` memakai Ed25519, batas waktu TTL, dan `precondition_digest` SHA-256. Di sisi pelaporan, Hub menyediakan sinkronisasi baseline/diff/export CSV iTop dengan proteksi formula injection serta generator laporan triwulan Laptri dalam format `.xlsx` tiga sheet.
+
+Dokumentasi teknis lengkap:
+- [docs/ARCHITECTURE_SPEC.md](docs/ARCHITECTURE_SPEC.md): endpoint, allowlist, state machine, dan model data.
+- [docs/SECURITY_INVARIANTS.md](docs/SECURITY_INVARIANTS.md): aturan keamanan yang tidak boleh dilanggar.
+- [DESIGN.md](DESIGN.md): token desain dan tata letak console lima tab (mode gelap dan terang).
+- [AGENTS.md](AGENTS.md): aturan rekayasa dan keamanan di repositori ini.
 
 ---
 
-## 1. Quick Try (Local Preview Tanpa PostgreSQL & Certs)
+## 1. Coba Lokal (Tanpa PostgreSQL dan Sertifikat)
 
-Jalankan seluruh Operational Console dengan data dummy realistis (`webhost-01`..`webhost-03`, status `ONLINE`/`DEGRADED`/`OFFLINE`, antrean ACC, iTop baseline diff, dan laporan Laptri):
+Mode preview menjalankan seluruh Operational Console memakai data contoh (`webhost-01` sampai `webhost-03` dengan status `ONLINE`, `DEGRADED`, dan `OFFLINE`, antrean ACC, diff baseline iTop, serta contoh laporan Laptri):
 
 ```bash
 cd hub
@@ -25,29 +24,21 @@ npm install
 npm run preview
 ```
 
-Buka `http://127.0.0.1:3000`:
-- **Username:** `admin`
-- **Password:** `dev-preview` (atau nilai `HONJO_ADMIN_PASSWORD` / `HONJO_ADMIN_TOKEN`)
-- **Bearer token (API/CLI):** `dev-preview`
+Buka `http://127.0.0.1:3000` dan masuk dengan username `admin` serta password `dev-preview` (atau nilai `HONJO_ADMIN_PASSWORD` / `HONJO_ADMIN_TOKEN` bila Anda menimpanya). Token Bearer `dev-preview` juga dapat dipakai untuk memanggil API secara langsung.
 
-Env opsional preview: `HONJO_PREVIEW_PORT` (default `3000`), `HONJO_ADMIN_USER`, `HONJO_ADMIN_PASSWORD`, `HONJO_ADMIN_TOKEN`, `HONJO_LLM_API_KEY` (jika kosong memakai deterministic fallback).
+Untuk menyesuaikan mode preview, Anda dapat mengatur `HONJO_PREVIEW_PORT` (default `3000`), `HONJO_ADMIN_USER`, `HONJO_ADMIN_PASSWORD`, `HONJO_ADMIN_TOKEN`, dan `HONJO_LLM_API_KEY`. Jika `HONJO_LLM_API_KEY` kosong, mode preview memakai fallback deterministik.
 
 ---
 
-## 2. Deploy Hub (Production — Linux x64)
+## 2. Deploy Hub di Linux x64
 
-Hub terdiri dari dua server terisolasi:
-- **Agent mTLS server** (`createAgentMtlsServer`) — hanya `/api/agent/*` (TLS 1.3 + client cert).
-- **Admin server** (`createAdminServer`) — `/api/admin/*` dan Operational Console UI (`GET /`, `/styles.css`, `/app.js`).
+Hub memisahkan dua server agar jalur Agent dan jalur operator tidak bercampur. Server mTLS (`createAgentMtlsServer`) hanya melayani `/api/agent/*` dengan TLS 1.3 dan sertifikat klien. Server Admin (`createAdminServer`) melayani `/api/admin/*` sekaligus antarmuka web di `/`, `/styles.css`, dan `/app.js`.
 
-> Repositori ini menyediakan factory server (`hub/src/index.ts`), bukan binary/entrypoint tunggal. Deploy produksi mengikat kedua factory tersebut lewat runner script (contoh di bawah).
+Repositori ini menyediakan factory server di `hub/src/index.ts`, bukan satu binary entrypoint. Di lingkungan produksi, Anda mengikat keduanya lewat sebuah runner script.
 
-### Prerequisites
-- Node.js 22+
-- PostgreSQL 14+
-- `openssl`
+Kebutuhan sistem: Node.js 22+, PostgreSQL 14+, dan `openssl`.
 
-### 1. Clone & install dependency
+### Clone dan pasang dependency
 
 ```bash
 git clone https://github.com/willtanoe/honjo.git
@@ -55,7 +46,7 @@ cd honjo/hub
 npm ci
 ```
 
-### 2. Siapkan `.env` dari template
+### Siapkan file environment
 
 ```bash
 sudo install -d -m 0700 /etc/honjo
@@ -63,28 +54,28 @@ sudo cp ../deploy/.env.example /etc/honjo/hub.env
 sudo chmod 0600 /etc/honjo/hub.env
 ```
 
-Ringkasan variabel di [deploy/.env.example](deploy/.env.example):
+Isi variabel sesuai template di [deploy/.env.example](deploy/.env.example):
 
-| Kelompok | Variabel | Default / Catatan |
+| Kelompok | Variabel | Default atau catatan |
 |---|---|---|
-| **Database** | `DATABASE_URL` | Wajib untuk `PrismaAgentRepository` default |
-| **Admin Auth** | `HONJO_ADMIN_TOKEN` | Wajib (min. 16 karakter); juga fallback password login |
+| Database | `DATABASE_URL` | Wajib untuk `PrismaAgentRepository` default |
+| Admin auth | `HONJO_ADMIN_TOKEN` | Wajib, minimal 16 karakter; juga menjadi fallback password login |
 | | `HONJO_ADMIN_USER` | Default `admin` |
 | | `HONJO_ADMIN_PASSWORD` | Opsional; fallback ke `HONJO_ADMIN_TOKEN` |
-| **mTLS Server / CA** | `HONJO_AGENT_MTLS_BIND_ADDRESS` | `0.0.0.0:8443` |
+| mTLS server dan CA | `HONJO_AGENT_MTLS_BIND_ADDRESS` | `0.0.0.0:8443` |
 | | `HONJO_ADMIN_BIND_ADDRESS` | `127.0.0.1:8444` |
 | | `HONJO_HUB_TLS_CERT_PATH` | `/etc/honjo/tls/hub.crt` |
 | | `HONJO_HUB_TLS_KEY_PATH` | `/etc/honjo/tls/hub.key` |
 | | `HONJO_AGENT_CA_CERT_PATH` | `/etc/honjo/tls/ca.crt` |
-| **Ed25519 Signing Keys** | `HONJO_JOB_SIGNING_PRIVATE_KEY_PEM`, `HONJO_JOB_SIGNING_PUBLIC_KEY_PEM` | Simpan persisten di secret manager (jangan generate ulang saat restart) |
-| | `HONJO_RELEASE_SIGNING_PRIVATE_KEY_PEM`, `HONJO_RELEASE_SIGNING_PUBLIC_KEY_PEM` | Opsional jika menggunakan self-update via Hub |
-| **Health & Reports** | `HONJO_OFFLINE_THRESHOLD_SECS` | Default `180` |
+| Ed25519 signing | `HONJO_JOB_SIGNING_PRIVATE_KEY_PEM`, `HONJO_JOB_SIGNING_PUBLIC_KEY_PEM` | Simpan persisten di secret manager; jangan buat ulang tiap restart |
+| | `HONJO_RELEASE_SIGNING_PRIVATE_KEY_PEM`, `HONJO_RELEASE_SIGNING_PUBLIC_KEY_PEM` | Opsional bila memakai self-update lewat Hub |
+| Health dan laporan | `HONJO_OFFLINE_THRESHOLD_SECS` | Default `180` |
 | | `HONJO_REPORT_STORAGE_DIR` | Default `storage/reports` (relatif ke root repo) |
-| **LLM API (opsional)** | `HONJO_LLM_API_KEY` | Diperlukan oleh `DirectHttpLlmClient` |
+| LLM API (opsional) | `HONJO_LLM_API_KEY` | Diperlukan oleh `DirectHttpLlmClient` |
 | | `HONJO_LLM_BASE_URL` | Default `https://api.openai.com/v1` |
 | | `HONJO_LLM_MODEL` | Default `gpt-4.1-mini` |
 
-### 3. Sinkronisasi schema Prisma
+### Sinkronisasi schema Prisma
 
 ```bash
 export DATABASE_URL="postgresql://honjo:STRONG_PASSWORD@localhost:5432/honjo?schema=public"
@@ -93,26 +84,23 @@ npx prisma generate
 npx prisma db push
 ```
 
-> Repo ini belum menyertakan folder `hub/prisma/migrations/`; gunakan `npx prisma db push` untuk inisialisasi awal (atau `npx prisma migrate deploy` jika Anda menambahkan migrasi sendiri).
+Repo ini belum menyertakan folder `hub/prisma/migrations/`, jadi pakai `npx prisma db push` untuk menyiapkan tabel awal. Bila nanti Anda membuat migrasi sendiri, gunakan `npx prisma migrate deploy` di server produksi.
 
-### 4. Siapkan sertifikat mTLS
+### Siapkan sertifikat mTLS
 
-Untuk dev/testing lokal:
+Untuk kebutuhan pengujian lokal, jalankan skrip pembuat sertifikat dev:
 
 ```bash
 cd ..
-./scripts/gen-dev-certs.sh                 # output ke .dev-certs/
+./scripts/gen-dev-certs.sh                 # menyimpan hasil ke .dev-certs/
 ./scripts/gen-dev-certs.sh .dev-certs webhost-02
 ```
 
-Untuk produksi (PKI internal):
-- Sertifikat server Hub harus ditandatangani CA pada `HONJO_AGENT_CA_CERT_PATH` dengan SAN sesuai hostname/IP yang diakses Agent.
-- Setiap sertifikat klien Agent wajib memiliki `CN=<node_id>` dan `SAN=DNS:<node_id>` yang sama persis dengan `HONJO_NODE_ID`.
-- Simpan private key dengan mode `0600` di direktori `0700`.
+Untuk produksi, gunakan PKI internal Anda. Sertifikat server Hub harus ditandatangani CA pada `HONJO_AGENT_CA_CERT_PATH` dengan SAN sesuai hostname atau IP tujuan Agent. Sertifikat klien tiap webhost wajib memiliki `CN=<node_id>` dan `SAN=DNS:<node_id>` yang sama persis dengan `HONJO_NODE_ID`. Simpan seluruh private key dengan izin `0600` di dalam direktori `0700`.
 
-### 5. Jalankan Hub & Reverse Proxy
+### Jalankan Hub dan atur firewall
 
-Contoh runner (`/opt/honjo/hub-runner.mjs`):
+Berikut contoh runner di `/opt/honjo/hub-runner.mjs`:
 
 ```ts
 import { readFileSync } from "node:fs";
@@ -131,7 +119,7 @@ const agentServer = createAgentMtlsServer({
 });
 agentServer.listen(8443, "0.0.0.0");
 
-// Produksi: muat Ed25519 keypair persisten dari secret manager / env.
+// Di produksi, muat Ed25519 keypair persisten dari secret manager atau env.
 const { publicKeyPem, privateKeyPem } = generateEd25519KeyPairPem();
 const adminServer = createAdminServer({
   adminToken: process.env.HONJO_ADMIN_TOKEN!,
@@ -143,32 +131,30 @@ const adminServer = createAdminServer({
 adminServer.listen(8444, "127.0.0.1");
 ```
 
-**Catatan firewall & reverse proxy:**
-- Ekspos port `8443/tcp` (Agent mTLS) hanya dari jaringan/IP webhost Agent.
-- Bind Admin server ke `127.0.0.1:8444` (atau interface privat) dan taruh di belakang reverse proxy HTTPS (Nginx/Caddy) untuk operator.
+Buka port `8443/tcp` (jalur Agent mTLS) hanya dari IP atau jaringan webhost. Biarkan server Admin terikat ke `127.0.0.1:8444` (atau interface privat) di belakang reverse proxy HTTPS seperti Nginx atau Caddy.
 
 ---
 
-## 3. Install Agent di Webhost Linux x64 (dari GitHub Releases)
+## 3. Pasang Agent di Webhost Linux x64
 
-Pastikan arsitektur server adalah `x86_64`:
+Pastikan server memakai arsitektur `x86_64`:
 
 ```bash
-uname -m   # wajib: x86_64
+uname -m   # harus keluar x86_64
 ```
 
-Binary Agent dikompilasi **static `musl`** (`x86_64-unknown-linux-musl`), sehingga berjalan lintas distro Linux x64 (Debian, Ubuntu, AlmaLinux, Rocky, CloudLinux) tanpa konflik versi `glibc`.
+Binary Agent dikompilasi static dengan target `x86_64-unknown-linux-musl`, sehingga bisa berjalan di Debian, Ubuntu, AlmaLinux, Rocky, maupun CloudLinux tanpa masalah versi `glibc`.
 
-Release assets di `https://github.com/willtanoe/honjo/releases/latest`:
-- `honjo-agent-linux-x86_64-musl` — binary static standalone
-- `honjo-agent-linux-x86_64-musl.tar.gz` — binary + `honjo-agent.service` + `agent.env.example`
-- `manifest.json` — metadata `{ version, target, filename, sha256 }`
-- `manifest.sig` — signature Ed25519 atas `manifest.json` (opsional, ada bila secret signing diset)
-- `SHA256SUMS` — checksum SHA-256 seluruh asset rilis
+Setiap rilis di `https://github.com/willtanoe/honjo/releases/latest` memuat lima file:
+- `honjo-agent-linux-x86_64-musl`: binary static standalone.
+- `honjo-agent-linux-x86_64-musl.tar.gz`: paket berisi binary, `honjo-agent.service`, dan `agent.env.example`.
+- `manifest.json`: metadata rilis (`version`, `target`, `filename`, `sha256`).
+- `manifest.sig`: tanda tangan Ed25519 atas `manifest.json` (muncul bila secret private key diset).
+- `SHA256SUMS`: daftar checksum SHA-256 untuk semua asset.
 
-### 1. Download artifacts
+### Unduh file rilis
 
-**Opsi A — Repo Public (`curl` langsung di server):**
+Jika repositori bersifat public, unduh langsung dari server dengan `curl`:
 
 ```bash
 BASE="https://github.com/willtanoe/honjo/releases/latest/download"
@@ -176,18 +162,17 @@ curl -fL -o honjo-agent-linux-x86_64-musl "${BASE}/honjo-agent-linux-x86_64-musl
 curl -fL -o honjo-agent-linux-x86_64-musl.tar.gz "${BASE}/honjo-agent-linux-x86_64-musl.tar.gz"
 curl -fL -o manifest.json "${BASE}/manifest.json"
 curl -fL -o SHA256SUMS "${BASE}/SHA256SUMS"
-curl -fL -o manifest.sig "${BASE}/manifest.sig" || echo "manifest.sig not published (optional)"
+curl -fL -o manifest.sig "${BASE}/manifest.sig" || echo "manifest.sig tidak tersedia (opsional)"
 ```
 
-**Opsi B — Repo Private (`gh` atau `scp` dari laptop operator, tanpa GitHub token di server):**
+Jika repositori bersifat private, unduh dari laptop operator lalu kirim lewat `scp` agar server hosting tidak perlu menyimpan token GitHub:
 
 ```bash
-# Di laptop operator:
 gh release download --repo willtanoe/honjo --dir ./honjo-release
 scp ./honjo-release/* root@webhost-01:/tmp/honjo-release/
 ```
 
-### 2. Verifikasi integritas
+### Cek checksum
 
 ```bash
 sha256sum -c SHA256SUMS
@@ -195,7 +180,7 @@ sha256sum -c SHA256SUMS
 # sha256sum -c SHA256SUMS --ignore-missing
 ```
 
-### 3. Install binary, sertifikat mTLS, dan env Agent
+### Pasang binary, sertifikat, dan konfigurasi
 
 ```bash
 tar -xzf honjo-agent-linux-x86_64-musl.tar.gz
@@ -208,7 +193,7 @@ sudo install -m 0600 webhost-01.key /etc/honjo/webhost-01.key
 sudo chown root:root /etc/honjo/webhost-01.key
 ```
 
-Buat `/etc/honjo/agent.env` (mode `0600`, dapat disalin dari `agent.env.example` hasil ekstrak tarball):
+Buat `/etc/honjo/agent.env` dengan izin `0600` (atau salin dari `agent.env.example` di dalam tarball):
 
 ```bash
 sudo tee /etc/honjo/agent.env >/dev/null <<'EOF'
@@ -229,36 +214,34 @@ EOF
 sudo chmod 0600 /etc/honjo/agent.env
 ```
 
-> Seluruh nilai default di atas cocok dengan `agent/src/config.rs`. `HONJO_HUB_URL` wajib `https://`, dan `CN`/`SAN` sertifikat klien wajib cocok dengan `HONJO_NODE_ID` (jika tidak Hub mengembalikan `403 node_id_mismatch`). Flag CLI Agent: `--health-check` (probe pasca-restart self-update) dan `--once` (atau `HONJO_RUN_ONCE=true` untuk satu siklus).
+Nilai default di atas sesuai dengan `agent/src/config.rs`. `HONJO_HUB_URL` wajib memakai `https://`, dan `CN`/`SAN` sertifikat klien harus cocok dengan `HONJO_NODE_ID` (bila berbeda, Hub menolak request dengan `403 node_id_mismatch`). Agent mendukung flag `--health-check` untuk probe pasca-restart self-update dan `--once` (atau `HONJO_RUN_ONCE=true`) untuk satu siklus jalan.
 
-### 4. Pasang dan jalankan `systemd` service
+### Aktifkan layanan systemd
 
 ```bash
 sudo cp honjo-agent.service /etc/systemd/system/honjo-agent.service
-# (atau dari repo: sudo cp deploy/honjo-agent.service /etc/systemd/system/honjo-agent.service)
+# atau langsung dari repositori:
+# sudo cp deploy/honjo-agent.service /etc/systemd/system/honjo-agent.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now honjo-agent
 ```
 
-Unit [deploy/honjo-agent.service](deploy/honjo-agent.service) menjalankan `/usr/local/bin/honjo-agent` dengan hardening (`NoNewPrivileges`, `PrivateTmp`, `ProtectKernelTunables`, `ProtectControlGroups`, `ProtectKernelModules`, `ProtectClock`, `UMask=0077`) serta `Restart=always` dan `StartLimitIntervalSec=0` untuk mendukung rollback self-update.
+Unit [deploy/honjo-agent.service](deploy/honjo-agent.service) menjalankan `/usr/local/bin/honjo-agent` dengan hardening (`NoNewPrivileges`, `PrivateTmp`, `ProtectKernelTunables`, `ProtectControlGroups`, `ProtectKernelModules`, `ProtectClock`, `UMask=0077`). `Restart=always` dan `StartLimitIntervalSec=0` diaktifkan supaya mekanisme swap dan rollback self-update tidak terhenti oleh rate limiter systemd.
 
-### 5. Verifikasi pasca-install
+### Verifikasi di server dan console
 
 ```bash
 sudo systemctl status honjo-agent --no-pager
 sudo journalctl -u honjo-agent -n 50 --no-pager
 ```
 
-Di Operational Console:
-- Tab **Health**: webhost tampil `ONLINE` beserta load, memory, disk, inode, dan chip service.
-- Drawer **Services**: klik `Details` / `+N · Details` pada baris webhost untuk mencari/memfilter seluruh service dan tag `Global PHP`.
-- Tab **Assets**: webhost muncul beserta jumlah domain, hardware, global PHP, dan daftar service setelah snapshot Tier 3 diterima.
+Setelah Agent tersambung, cek tiga area di Operational Console. Di tab Health, webhost tampil `ONLINE` lengkap dengan load, memory, disk, inode, dan chip service. Klik `Details` (atau `+N · Details`) pada baris webhost untuk membuka drawer Services yang menampilkan seluruh service beserta filter dan label `Global PHP`. Di tab Assets, data domain, hardware, PHP global, dan daftar service muncul begitu snapshot Tier 3 diterima.
 
 ---
 
-## 4. Upgrade & Uninstall Agent
+## 4. Upgrade dan Uninstall Agent
 
-### Upgrade manual
+Untuk upgrade manual dari rilis terbaru, simpan salinan binary lama sebagai cadangan sebelum menggantinya:
 
 ```bash
 BASE="https://github.com/willtanoe/honjo/releases/latest/download"
@@ -273,9 +256,9 @@ sudo systemctl start honjo-agent
 sudo systemctl status honjo-agent --no-pager
 ```
 
-Jika binary baru gagal start/health check, kembalikan `/usr/local/bin/honjo-agent.prev`. Untuk self-update otomatis via Hub canary release (`POST /api/admin/updates/releases`), Agent memverifikasi Ed25519 + SHA-256, menulis `.update-pending.json`, melakukan atomic swap, dan otomatis rollback bila `--health-check` gagal.
+Jika binary baru gagal berjalan, kembalikan `/usr/local/bin/honjo-agent.prev` lalu start ulang service. Saat memakai self-update otomatis lewat canary release Hub (`POST /api/admin/updates/releases`), Agent memverifikasi tanda tangan Ed25519 dan SHA-256, menulis `.update-pending.json`, menukar binary secara atomik, dan otomatis rollback bila `--health-check` gagal.
 
-### Uninstall bersih
+Untuk menghapus Agent dari server:
 
 ```bash
 sudo systemctl disable --now honjo-agent
@@ -285,52 +268,49 @@ sudo rm -f /usr/local/bin/honjo-agent /usr/local/bin/honjo-agent.prev
 sudo rm -rf /etc/honjo
 ```
 
-> Periksa isi `/var/lib/agent-vault/` sebelum menghapus direktori state agar file karantina tenant tidak terhapus tanpa tinjauan.
+Sebelum menghapus direktori state, periksa isi `/var/lib/agent-vault/` agar file karantina tenant tidak ikut terhapus tanpa peninjauan.
 
 ---
 
-## 5. Maintainer & Release Guide
+## 5. Panduan Maintainer dan Rilis
 
-### 1. Generate keypair Ed25519 dengan aman (di luar repo)
+### Buat keypair Ed25519 di luar repositori
 
-Jangan pernah mencetak private key ke terminal atau menyimpannya di dalam repositori:
+Simpan keypair di direktori dengan izin `0700`, dan jangan mencetak isi private key ke layar terminal:
 
 ```bash
 KEY_DIR="$HOME/.honjo-keys"
 mkdir -p "$KEY_DIR" && chmod 700 "$KEY_DIR"
 
-# Job signing keypair (ACC ExecutionBundle)
+# Keypair penandatanganan job (ACC ExecutionBundle)
 openssl genpkey -algorithm ED25519 -out "$KEY_DIR/job-signing.pem"
 chmod 600 "$KEY_DIR/job-signing.pem"
 openssl pkey -in "$KEY_DIR/job-signing.pem" -pubout -outform DER | tail -c 32 | base64 > "$KEY_DIR/job-pubkey.b64"
 
-# Release signing keypair (self-update manifest)
+# Keypair penandatanganan rilis (self-update manifest)
 openssl genpkey -algorithm ED25519 -out "$KEY_DIR/release-signing.pem"
 chmod 600 "$KEY_DIR/release-signing.pem"
 openssl pkey -in "$KEY_DIR/release-signing.pem" -pubout -outform DER | tail -c 32 | base64 > "$KEY_DIR/release-pubkey.b64"
 
-# Di macOS, salin ke clipboard tanpa mencetak isi private key:
-pbcopy < "$KEY_DIR/job-pubkey.b64"             # tempel ke HONJO_JOB_PUBKEY
-pbcopy < "$KEY_DIR/release-pubkey.b64"         # tempel ke HONJO_RELEASE_PUBKEY
-pbcopy < "$KEY_DIR/release-signing.pem"        # tempel ke Secret HONJO_RELEASE_PRIVATE_KEY_PEM
+# Di macOS, salin ke clipboard tanpa menampilkan isi file:
+pbcopy < "$KEY_DIR/job-pubkey.b64"          # isi ke HONJO_JOB_PUBKEY
+pbcopy < "$KEY_DIR/release-pubkey.b64"      # isi ke HONJO_RELEASE_PUBKEY
+pbcopy < "$KEY_DIR/release-signing.pem"     # isi ke Secret HONJO_RELEASE_PRIVATE_KEY_PEM
 ```
 
-### 2. GitHub Actions Secrets & Variables
+### GitHub Actions Secrets dan Variables
 
-Atur di **Settings → Secrets and variables → Actions**:
+Tambahkan di Settings, lalu Secrets and variables, lalu Actions:
 
 | Nama | Tipe | Wajib | Kegunaan |
 |---|---|---|---|
-| `HONJO_JOB_PUBKEY` | Secret atau Variable | Ya | Raw 32-byte Ed25519 job public key (base64); diinjeksi saat compile release Agent |
-| `HONJO_RELEASE_PUBKEY` | Secret atau Variable | Ya | Raw 32-byte Ed25519 release public key (base64); diinjeksi saat compile release Agent |
+| `HONJO_JOB_PUBKEY` | Secret atau Variable | Ya | Raw 32-byte Ed25519 job public key (base64); ditanam saat compile release Agent |
+| `HONJO_RELEASE_PUBKEY` | Secret atau Variable | Ya | Raw 32-byte Ed25519 release public key (base64); ditanam saat compile release Agent |
 | `HONJO_RELEASE_PRIVATE_KEY_PEM` | Secret | Tidak | PKCS8 PEM Ed25519 private key yang cocok dengan `HONJO_RELEASE_PUBKEY` untuk membuat `manifest.sig` |
 
-### 3. Checklist pre-release & trigger tag
+### Checklist dan trigger rilis
 
-- [ ] Samakan `version` di [agent/Cargo.toml](agent/Cargo.toml) (saat ini `0.2.0`) dengan tag tanpa awalan `v`.
-- [ ] Seluruh check lokal hijau (`hub`: `npm run typecheck`, `npm test`, `prisma validate`, `node --check src/web/app.js`; `agent`: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`).
-- [ ] Secrets/Variables di atas sudah dikonfigurasi.
-- [ ] [deploy/honjo-agent.service](deploy/honjo-agent.service) dan [deploy/.env.example](deploy/.env.example) mutakhir.
+Sebelum membuat tag, pastikan `version` di [agent/Cargo.toml](agent/Cargo.toml) (saat ini `0.2.0`) sama dengan nomor tag tanpa awalan `v`. Jalankan seluruh pengecekan lokal (Hub dan Agent), pastikan Secrets/Variables di atas sudah terisi, dan cek bahwa [deploy/honjo-agent.service](deploy/honjo-agent.service) serta [deploy/.env.example](deploy/.env.example) masih sesuai.
 
 ```bash
 git checkout main
@@ -339,9 +319,9 @@ git tag -a v0.2.0 -m "Release v0.2.0"
 git push origin v0.2.0
 ```
 
-Workflow [.github/workflows/release.yml](.github/workflows/release.yml) akan memvalidasi versi, menjalankan check Hub, membangun binary static `musl` (menerima `statically linked` / `static-pie linked` dan memastikan tidak ada `PT_INTERP` / `DT_NEEDED`), mengemas asset, lalu mempublikasikan GitHub Release.
+Push tag tersebut menjalankan [.github/workflows/release.yml](.github/workflows/release.yml), yang memvalidasi versi, menguji Hub, membangun binary static `musl` (menerima `statically linked` maupun `static-pie linked` dan menolak `PT_INTERP` / `DT_NEEDED`), mengemas asset, lalu menerbitkan GitHub Release.
 
-Alternatif build & tanda tangan lokal (untuk manifest self-update per-node ber-TTL 15 menit):
+Jika perlu membangun dan menandatangani manifest self-update per-node secara lokal (dengan TTL 15 menit):
 
 ```bash
 rustup target add x86_64-unknown-linux-musl
@@ -352,24 +332,25 @@ HONJO_JOB_PUBKEY="<base64>" HONJO_RELEASE_PUBKEY="<base64>" \
 
 ---
 
-## 6. Struktur Repositori & Console (5 Tab)
+## 6. Struktur Repo dan Navigasi Console
 
 ```text
-agent/                Pure Rust outbound-only Agent (static musl)
-contracts/            JSON Schemas (single source of truth)
-deploy/               .env.example & honjo-agent.service (systemd)
-docs/                 ARCHITECTURE_SPEC.md & SECURITY_INVARIANTS.md
-hub/                  TypeScript Hub (server.ts, admin-server.ts, preview.ts, web/)
-scripts/              gen-dev-certs.sh & build-agent-musl.sh
-.github/workflows/    release.yml (CI + GitHub Releases)
+agent/                Agent Rust outbound-only (static musl)
+contracts/            JSON Schema sebagai sumber kebenaran tunggal
+deploy/               .env.example dan honjo-agent.service (systemd)
+docs/                 ARCHITECTURE_SPEC.md dan SECURITY_INVARIANTS.md
+hub/                  Hub TypeScript (server.ts, admin-server.ts, preview.ts, web/)
+scripts/              gen-dev-certs.sh dan build-agent-musl.sh
+.github/workflows/    release.yml (CI dan GitHub Releases)
 ```
 
-Operational Console (`hub/src/web/`, dark default + light theme):
-1. **Health** (default landing) — ringkasan `Online`/`Degraded`/`Offline`/`Open Alerts`, polling `Live · 30s`, Open Alerts strip, tabel webhost, dan slide-over drawer **Services** (`Details`, search, filter `All`/`Down`/`Active`/`Unknown`, tag `Global PHP`, `Inspect in Chat`).
-2. **Inbox** — antrean temuan/ACC (`pending_acc`), bukti untrusted, precondition SHA-256, TTL, `Reject` / `ACC & Sign`.
-3. **Chat** — terkunci ke `node_id` (webhost-first) dengan fokus domain opsional; maksimal 8 diagnostic read-only per turn.
-4. **Laptri** — generator laporan triwulan `.xlsx` 3-sheet (Hub-side read-only) + daftar **Generated Reports**.
-5. **Assets** — tabel 1-baris-per-webhost, baseline/diff/auto-fill/export CSV iTop (`Servers`, `Services`, `Domains`, `Delta`, `Full Merged`), dan slide-over drawer 3 bagian (`System & Global PHP`, `Hosted Sites`, `Asset Metadata`).
+Operational Console di `hub/src/web/` menyediakan lima tab dengan tema gelap (default) dan terang:
+
+1. Health (halaman utama): ringkasan status armada (`Online`, `Degraded`, `Offline`, `Open Alerts`), polling `Live · 30s`, daftar alert aktif, tabel webhost, dan slide-over drawer Services (`Details`, kolom pencarian, filter `All`/`Down`/`Active`/`Unknown`, tag `Global PHP`, dan tombol `Inspect in Chat`).
+2. Inbox: antrean temuan berstatus `pending_acc`, bukti untrusted, precondition SHA-256, TTL, serta tombol `Reject` dan `ACC & Sign`.
+3. Chat: terkunci ke satu `node_id` (webhost-first) dengan fokus domain opsional; maksimal 8 pemanggilan diagnostic read-only per giliran.
+4. Laptri: pembuatan laporan triwulan `.xlsx` tiga sheet di sisi Hub (read-only) beserta daftar Generated Reports.
+5. Assets: tabel satu baris per webhost, upload baseline/diff/auto-fill/export CSV iTop (`Servers`, `Services`, `Domains`, `Delta`, `Full Merged`), dan slide-over drawer tiga bagian (`System & Global PHP`, `Hosted Sites`, `Asset Metadata`).
 
 ---
 
