@@ -3061,11 +3061,53 @@
         ? String(releaseStatus.latest_version).replace(/^v/, "")
         : "";
       const nodeVer = host.agent_version ? String(host.agent_version).replace(/^v/, "") : "";
+      const activeUpd = host.active_update || null;
       const pendingTarget = host.pending_update && host.pending_update.target_version
         ? String(host.pending_update.target_version).replace(/^v/, "")
         : "";
       const hasActivePending = pendingTarget && (!nodeVer || compareSemver(pendingTarget, nodeVer) > 0);
-      if (hasActivePending) {
+      if (activeUpd && (activeUpd.stage === "completed" || activeUpd.stage === "failed" || !nodeVer || compareSemver(activeUpd.target_version, nodeVer) > 0)) {
+        const wrap = document.createElement("div");
+        wrap.className = "update-progress-wrap";
+        const head = document.createElement("div");
+        head.className = "update-progress-head mono";
+        const stageLabelMap = {
+          queued: "Queued",
+          downloading: "Downloading",
+          verifying: "Verifying",
+          restarting: "Restarting",
+          completed: "Updated",
+          failed: "Failed",
+        };
+        const titleSpan = document.createElement("span");
+        titleSpan.textContent = `${stageLabelMap[activeUpd.stage] || activeUpd.stage} v${activeUpd.target_version}`;
+        const pctSpan = document.createElement("span");
+        pctSpan.textContent = `${Math.max(0, Math.min(100, Number(activeUpd.progress_pct || 0)))}%`;
+        head.append(titleSpan, pctSpan);
+
+        const track = document.createElement("div");
+        track.className = "update-progress-track";
+        const fill = document.createElement("div");
+        const isDone = activeUpd.stage === "completed";
+        const isFail = activeUpd.stage === "failed";
+        fill.className = `update-progress-fill${isDone ? " is-completed" : isFail ? " is-failed" : " is-active"}`;
+        fill.style.width = `${Math.max(5, Math.min(100, Number(activeUpd.progress_pct || 0)))}%`;
+        track.appendChild(fill);
+
+        const sub = document.createElement("div");
+        sub.className = "update-progress-sub";
+        sub.textContent = activeUpd.error_message || activeUpd.stage_label || "";
+        wrap.append(head, track, sub);
+        actionsWrap.appendChild(wrap);
+        if (isFail) {
+          const retryBtn = document.createElement("button");
+          retryBtn.type = "button";
+          retryBtn.className = "btn btn-ghost btn-sm";
+          retryBtn.textContent = "Retry";
+          retryBtn.addEventListener("click", () => void triggerOneClickUpdate([host.node_id], retryBtn));
+          actionsWrap.appendChild(retryBtn);
+        }
+      } else if (hasActivePending) {
         const queuedBadge = document.createElement("span");
         queuedBadge.className = "pill badge-new mono";
         queuedBadge.textContent = `Queued v${pendingTarget}`;
@@ -3190,6 +3232,16 @@
         state.releaseStatus = releaseStatus;
       }
       renderHealth();
+      const hosts = Array.isArray(data.webhosts) ? data.webhosts : [];
+      const hasInFlightUpdate = hosts.some(
+        (h) =>
+          h.active_update &&
+          (h.active_update.stage === "queued" ||
+            h.active_update.stage === "downloading" ||
+            h.active_update.stage === "verifying" ||
+            h.active_update.stage === "restarting"),
+      );
+      startHealthPolling(hasInFlightUpdate ? 2000 : 30000);
     } catch (err) {
       if (err instanceof Error && err.message === "unauthorized_admin") {
         throw err;
@@ -3205,17 +3257,26 @@
     }
   }
 
-  function startHealthPolling() {
+  function startHealthPolling(intervalMs) {
+    const targetMs = typeof intervalMs === "number" && intervalMs > 0 ? intervalMs : 30000;
+    if (state.healthPollTimer !== null && state.healthPollIntervalMs === targetMs) {
+      return;
+    }
     stopHealthPolling();
     if (!state.authenticated) {
       return;
+    }
+    state.healthPollIntervalMs = targetMs;
+    const liveBadge = el("health-live-text") || el("health-live-badge");
+    if (liveBadge) {
+      liveBadge.textContent = targetMs <= 2000 ? "Updating \u00b7 2s" : "Live \u00b7 30s";
     }
     state.healthPollTimer = setInterval(() => {
       if (!state.authenticated || document.hidden) {
         return;
       }
       void loadHealth();
-    }, 30000);
+    }, targetMs);
   }
 
   // ---------- Auth / session ----------
