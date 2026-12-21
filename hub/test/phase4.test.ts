@@ -349,7 +349,10 @@ describe("Phase 4: PrismaAgentRepository persistence", () => {
 
     const { publicKeyPem, privateKeyPem } = generateEd25519KeyPairPem();
     const signer = new Ed25519BundleSigner(privateKeyPem, publicKeyPem);
-    const signed = signer.signApprovedAccJob(created.job, "ops-admin", { ttlSeconds: 600 });
+    const signed = signer.signApprovedAccJob(created.job, "ops-admin", {
+      now: new Date("2026-12-18T11:03:00Z"),
+      ttlSeconds: 600,
+    });
     const approved = await repo.approveAccJob(created.job.id, {
       approvedBy: "ops-admin",
       issuedAt: new Date(signed.issued_at),
@@ -360,13 +363,19 @@ describe("Phase 4: PrismaAgentRepository persistence", () => {
     assert.equal(approved.status, "approved");
     assert.equal(approved.accDecision, "approved");
 
-    const bundle = await repo.claimNextApprovedExecutionJob(IDENTITY);
+    const bundle = await repo.claimNextApprovedExecutionJob(
+      IDENTITY,
+      new Date("2026-12-18T11:04:00Z"),
+    );
     assert.ok(bundle);
     assert.equal(bundle.job_id, created.job.id);
     assert.equal(bundle.action_type, "quarantine_file");
     assert.equal(verifySignedExecutionBundle(bundle, publicKeyPem), true);
     assert.equal((await repo.getAccJob(created.job.id))?.status, "running");
-    assert.equal(await repo.claimNextApprovedExecutionJob(IDENTITY), null);
+    assert.equal(
+      await repo.claimNextApprovedExecutionJob(IDENTITY, new Date("2026-12-18T11:04:00Z")),
+      null,
+    );
 
     const result: ExecutionResult = {
       schema_version: "1.0.0",
@@ -434,6 +443,7 @@ describe("Phase 4: PrismaAgentRepository persistence", () => {
       new Date("2026-12-18T11:05:00Z"),
     );
     const expiredSigned = signer.signApprovedAccJob(expiredJob.job, "ops-admin", {
+      now: new Date("2026-12-18T11:06:00Z"),
       ttlSeconds: 60,
     });
     await repo.approveAccJob(expiredJob.job.id, {
@@ -443,7 +453,10 @@ describe("Phase 4: PrismaAgentRepository persistence", () => {
       preconditionDigest: expiredSigned.precondition_digest,
       signature: expiredSigned.signature,
     });
-    assert.equal(await repo.claimNextApprovedExecutionJob(IDENTITY), null);
+    assert.equal(
+      await repo.claimNextApprovedExecutionJob(IDENTITY, new Date("2026-12-18T11:06:00Z")),
+      null,
+    );
     assert.equal((await repo.getAccJob(expiredJob.job.id))?.status, "aborted_drift");
 
     const audit = await repo.appendAuditLog(
