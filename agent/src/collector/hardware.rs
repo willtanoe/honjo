@@ -413,43 +413,92 @@ fn scan_directory_names(path: &Path, limit: usize) -> Vec<String> {
         .collect()
 }
 
-/// Detect host-global PHP runtimes from well-known directories and live procfs entries.
-/// Read-only and fail-soft: missing directories, permission errors, or malformed names are ignored.
+fn is_versioned_lsphp_dir(name: &str) -> bool {
+    let Some(suffix) = name.strip_prefix("lsphp") else {
+        return false;
+    };
+    suffix.len() == 2 && suffix.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn parse_exact_major_minor(raw: &str) -> Option<(u8, u8)> {
+    let bytes = raw.as_bytes();
+    if bytes.len() == 3 && bytes[1] == b'.' {
+        let major = (bytes[0] as char).to_digit(10)? as u8;
+        let minor = (bytes[2] as char).to_digit(10)? as u8;
+        if matches!(major, 5 | 7 | 8) {
+            return Some((major, minor));
+        }
+    } else if bytes.len() == 2 {
+        let major = (bytes[0] as char).to_digit(10)? as u8;
+        let minor = (bytes[1] as char).to_digit(10)? as u8;
+        if matches!(major, 5 | 7 | 8) {
+            return Some((major, minor));
+        }
+    }
+    None
+}
+
+fn parse_php_cli_version_output(output: &str) -> Option<String> {
+    let first_line = output.lines().next()?.trim();
+    let rest = first_line.strip_prefix("PHP ")?;
+    let ver_tok = rest.split_whitespace().next()?;
+    let mut parts = ver_tok.split('.');
+    let major = parts.next()?.parse::<u8>().ok()?;
+    let minor = parts.next()?.parse::<u8>().ok()?;
+    if matches!(major, 5 | 7 | 8) && minor <= 9 {
+        return Some(format!("php{major}.{minor}"));
+    }
+    None
+}
+
+fn probe_php_binary_version(path: &Path) -> Option<String> {
+    if !path.is_file() {
+        return None;
+    }
+    let output = std::process::Command::new(path).arg("-v").output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    parse_php_cli_version_output(&stdout)
+}
+
+/// Detect host-global PHP runtimes strictly from executable PHP binaries on disk.
+/// Never parses OS package versions (dpkg/rpm) or arbitrary directory names.
 pub fn collect_php_runtimes(root: &Path) -> Vec<String> {
     let mut runtimes: BTreeSet<String> = BTreeSet::new();
 
+    // 1. LiteSpeed PHP: /usr/local/lsws/lsphp[0-9][0-9]/bin/{php,lsphp}
     let lsws_dir = root.join("usr/local/lsws");
     let mut versioned_lsphp: Vec<String> = Vec::new();
     let mut has_generic_lsphp = false;
     for name in scan_directory_names(&lsws_dir, 1024) {
         let lower = name.to_ascii_lowercase();
-        if !lower.starts_with("lsphp") {
-            continue;
-        }
         let dir = lsws_dir.join(&name);
         let has_bin = dir.join("bin/lsphp").is_file() || dir.join("bin/php").is_file();
         if !has_bin {
             continue;
         }
-        if lower == "lsphp" {
+        if is_versioned_lsphp_dir(&lower) {
+            versioned_lsphp.push(lower);
+        } else if lower == "lsphp" {
             has_generic_lsphp = true;
-        } else if let Some(runtime) = normalize_php_runtime_name(&lower) {
-            versioned_lsphp.push(runtime);
         }
     }
-    if versioned_lsphp.is_empty() && has_generic_lsphp {
-        runtimes.insert(String::from("lsphp"));
-    } else {
-        for r in versioned_lsphp {
-            runtimes.insert(r);
-        }
+    for r in versioned_lsphp {
+        runtimes.insert(r);
     }
 
+    // 2. System / Ondrej / Remi / CloudLinux PHP executable binaries
     for name in scan_directory_names(&root.join("usr/bin"), 4096) {
         let lower = name.to_ascii_lowercase();
         if let Some(rest) = lower.strip_prefix("php") {
-            if let Some(ver) = normalize_php_version(rest) {
-                runtimes.insert(format!("php {ver}"));
+            if rest.len() == 3 && rest.contains('.') {
+                if let Some((major, minor)) = parse_exact_major_minor(rest) {
+                    if root.join("usr/bin").join(&name).is_file() {
+                        runtimes.insert(format!("php{major}.{minor}"));
+                    }
+                }
             }
         }
     }
@@ -457,8 +506,12 @@ pub fn collect_php_runtimes(root: &Path) -> Vec<String> {
     for name in scan_directory_names(&root.join("usr/sbin"), 4096) {
         let lower = name.to_ascii_lowercase();
         if let Some(rest) = lower.strip_prefix("php-fpm") {
-            if let Some(ver) = normalize_php_version(rest) {
-                runtimes.insert(format!("php-fpm {ver}"));
+            if rest.len() == 3 && rest.contains('.') {
+                if let Some((major, minor)) = parse_exact_major_minor(rest) {
+                    if root.join("usr/sbin").join(&name).is_file() {
+                        runtimes.insert(format!("php{major}.{minor}"));
+                    }
+                }
             }
         }
     }
@@ -467,85 +520,27 @@ pub fn collect_php_runtimes(root: &Path) -> Vec<String> {
     for name in scan_directory_names(&opt_alt, 256) {
         let lower = name.to_ascii_lowercase();
         if let Some(rest) = lower.strip_prefix("php") {
-            if opt_alt.join(&name).join("usr/bin/php").is_file() {
-                if let Some(ver) = normalize_php_version(rest) {
-                    runtimes.insert(format!("php {ver}"));
+            if rest.len() == 2 && opt_alt.join(&name).join("usr/bin/php").is_file() {
+                if let Some((major, minor)) = parse_exact_major_minor(rest) {
+                    runtimes.insert(format!("php{major}.{minor}"));
                 }
             }
         }
     }
 
-    let etc_php = root.join("etc/php");
-    for name in scan_directory_names(&etc_php, 256) {
-        if let Some(version) = normalize_php_version(&name) {
-            let has_fpm = etc_php.join(&name).join("fpm").is_dir();
-            runtimes.insert(if has_fpm {
-                format!("php-fpm {version}")
-            } else {
-                format!("php {version}")
-            });
-        }
-    }
-
-    for name in scan_directory_names(&root.join("opt/remi"), 256) {
-        let lower = name.to_ascii_lowercase();
-        if let Some(rest) = lower.strip_prefix("php") {
-            if let Some(version) = normalize_php_version(rest) {
-                runtimes.insert(format!("php {version}"));
+    // 3. Fallback: if no versioned binary was found on the live host, probe unversioned PHP binary.
+    if runtimes.is_empty() && root == Path::new("/") {
+        for candidate in [
+            root.join("usr/bin/php"),
+            root.join("usr/local/lsws/lsphp/bin/php"),
+        ] {
+            if let Some(ver) = probe_php_binary_version(&candidate) {
+                runtimes.insert(ver);
+                break;
             }
         }
-    }
-
-    for name in scan_directory_names(&root.join("run/php"), 256) {
-        if let Some(runtime) = php_runtime_from_process_token(&name) {
-            runtimes.insert(runtime);
-        }
-    }
-
-    let proc_dir = root.join("proc");
-    if let Ok(entries) = fs::read_dir(&proc_dir) {
-        for entry in entries.take(4096).flatten() {
-            if let Ok(comm) = fs::read_to_string(entry.path().join("comm")) {
-                if let Some(runtime) = php_runtime_from_process_token(comm.trim()) {
-                    runtimes.insert(runtime);
-                }
-            }
-            if let Ok(raw_cmdline) = fs::read(entry.path().join("cmdline")) {
-                let cmdline = String::from_utf8_lossy(&raw_cmdline).replace('\0', " ");
-                let lower_cmdline = cmdline.to_ascii_lowercase();
-                if !lower_cmdline.contains("lsphp")
-                    && !lower_cmdline.contains("php-fpm")
-                    && !lower_cmdline.contains("phpfpm")
-                {
-                    continue;
-                }
-                let mut found_versioned = false;
-                for token in cmdline.split_whitespace() {
-                    let lower = token.to_ascii_lowercase();
-                    if !lower.contains("lsphp")
-                        && !lower.contains("php-fpm")
-                        && !lower.contains("phpfpm")
-                    {
-                        continue;
-                    }
-                    if let Some(runtime) = php_runtime_from_process_token(token) {
-                        if runtime == "php-fpm" || runtime == "php" {
-                            continue;
-                        }
-                        runtimes.insert(runtime);
-                        found_versioned = true;
-                    }
-                }
-                if !found_versioned
-                    && (lower_cmdline.contains("php-fpm") || lower_cmdline.contains("phpfpm"))
-                {
-                    runtimes.insert(match first_version_in(&lower_cmdline) {
-                        Some(version) => format!("php-fpm {version}"),
-                        None => String::from("php-fpm"),
-                    });
-                }
-            }
-        }
+    } else if runtimes.is_empty() && has_generic_lsphp {
+        runtimes.insert(String::from("lsphp"));
     }
 
     runtimes.into_iter().collect()
@@ -721,6 +716,9 @@ mod tests {
             fs::create_dir_all(&dir).expect("pid dir");
             fs::write(dir.join("comm"), format!("{comm}\n")).expect("comm");
         }
+        let sbin_dir = root.join("usr/sbin");
+        fs::create_dir_all(&sbin_dir).expect("sbin dir");
+        fs::write(sbin_dir.join("php-fpm8.2"), "").expect("php-fpm8.2 bin");
         let systemd_dir = root.join("run/systemd/system");
         fs::create_dir_all(&systemd_dir).expect("systemd dir");
         fs::write(systemd_dir.join("mariadb.service"), "").expect("unit");
@@ -736,7 +734,7 @@ mod tests {
             hw.ip_addresses,
             vec![String::from("10.0.2.15"), String::from("2001:db8::1")]
         );
-        assert_eq!(hw.php_runtimes, Some(vec![String::from("php-fpm 8.2")]));
+        assert_eq!(hw.php_runtimes, Some(vec![String::from("php8.2")]));
         assert!(warnings.is_empty(), "warnings={warnings:?}");
 
         let services = collect_active_services(&root, &mut warnings);
@@ -755,43 +753,43 @@ mod tests {
     #[test]
     fn detects_host_global_php_runtimes_from_dirs_and_procfs() {
         let root = temp_root("php-runtimes");
-        fs::create_dir_all(root.join("usr/local/lsws/lsphp83")).expect("lsphp83");
-        fs::create_dir_all(root.join("usr/local/lsws/lsphp74")).expect("lsphp74");
         fs::create_dir_all(root.join("usr/local/lsws/admin")).expect("unrelated lsws dir");
         let lsphp74 = root.join("usr/local/lsws/lsphp74/bin");
         let lsphp83 = root.join("usr/local/lsws/lsphp83/bin");
+        let lsphp_generic = root.join("usr/local/lsws/lsphp/bin");
         let lsphp_empty = root.join("usr/local/lsws/lsphp99");
         fs::create_dir_all(&lsphp74).expect("lsphp74 bin");
         fs::create_dir_all(&lsphp83).expect("lsphp83 bin");
+        fs::create_dir_all(&lsphp_generic).expect("lsphp generic bin");
         fs::create_dir_all(&lsphp_empty).expect("lsphp99 empty");
         fs::write(lsphp74.join("lsphp"), "").expect("lsphp74 exe");
         fs::write(lsphp83.join("lsphp"), "").expect("lsphp83 exe");
-        fs::create_dir_all(root.join("etc/php/8.2/fpm")).expect("php fpm dir");
-        fs::create_dir_all(root.join("etc/php/8.1/cli")).expect("php cli dir");
-        fs::create_dir_all(root.join("opt/remi/php82")).expect("remi php82");
-        let run_php = root.join("run/php");
-        fs::create_dir_all(&run_php).expect("run php");
-        fs::write(run_php.join("php-fpm8.4.sock"), "").expect("run sock");
+        fs::write(lsphp_generic.join("php"), "").expect("lsphp generic exe");
+
+        let usr_bin = root.join("usr/bin");
+        fs::create_dir_all(&usr_bin).expect("usr/bin");
+        fs::write(usr_bin.join("php8.2"), "").expect("php8.2");
+        fs::write(usr_bin.join("php-redis-5.3.7"), "").expect("php-redis junk");
+        fs::write(usr_bin.join("php-swoole-5.1.2"), "").expect("php-swoole junk");
+
+        let usr_sbin = root.join("usr/sbin");
+        fs::create_dir_all(&usr_sbin).expect("usr/sbin");
+        fs::write(usr_sbin.join("php-fpm8.2"), "").expect("php-fpm8.2");
+
+        let opt_alt = root.join("opt/alt/php81/usr/bin");
+        fs::create_dir_all(&opt_alt).expect("opt/alt/php81");
+        fs::write(opt_alt.join("php"), "").expect("alt php81");
+
         // Bogus package/version files must never appear.
         assert_eq!(normalize_php_version("0"), None);
         assert_eq!(normalize_php_version("1.6"), None);
         assert_eq!(normalize_php_version("2.53"), None);
         assert_eq!(normalize_php_version("9"), None);
         assert_eq!(normalize_php_version("1.10"), None);
-
-        let proc_dir = root.join("proc");
-        fs::create_dir_all(proc_dir.join("101")).expect("proc 101");
-        fs::write(proc_dir.join("101/comm"), "lsphp83\n").expect("comm lsphp");
-        fs::create_dir_all(proc_dir.join("202")).expect("proc 202");
-        fs::write(proc_dir.join("202/comm"), "php-fpm8.3\n").expect("comm fpm");
-        fs::create_dir_all(proc_dir.join("303")).expect("proc 303");
-        fs::write(
-            proc_dir.join("303/cmdline"),
-            "/usr/bin/php-fpm: master process (/etc/php/8.4/fpm/php-fpm.conf)\0",
-        )
-        .expect("cmdline");
-        fs::create_dir_all(proc_dir.join("404")).expect("proc 404");
-        fs::write(proc_dir.join("404/comm"), "sshd\n").expect("comm sshd");
+        assert_eq!(
+            parse_php_cli_version_output("PHP 8.3.12 (cli) (built: Oct 2026)\nCopyright"),
+            Some(String::from("php8.3"))
+        );
 
         let runtimes = collect_php_runtimes(&root);
         assert_eq!(
@@ -799,11 +797,8 @@ mod tests {
             vec![
                 String::from("lsphp74"),
                 String::from("lsphp83"),
-                String::from("php 8.1"),
-                String::from("php 8.2"),
-                String::from("php-fpm 8.2"),
-                String::from("php-fpm 8.3"),
-                String::from("php-fpm 8.4"),
+                String::from("php8.1"),
+                String::from("php8.2"),
             ]
         );
         let _ = fs::remove_dir_all(&root);
