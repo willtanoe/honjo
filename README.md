@@ -9,7 +9,7 @@ Baik collector maupun LLM bersifat read-only. Setiap rencana perubahan harus lol
 Dokumentasi teknis lengkap:
 - [docs/ARCHITECTURE_SPEC.md](docs/ARCHITECTURE_SPEC.md): endpoint, allowlist, state machine, dan model data.
 - [docs/SECURITY_INVARIANTS.md](docs/SECURITY_INVARIANTS.md): aturan keamanan yang tidak boleh dilanggar.
-- [DESIGN.md](DESIGN.md): token desain dan tata letak console lima tab (mode gelap dan terang).
+- [DESIGN.md](DESIGN.md): token desain dan tata letak console enam tab (mode gelap dan terang).
 - [AGENTS.md](AGENTS.md): aturan rekayasa dan keamanan di repositori ini.
 
 ---
@@ -78,9 +78,13 @@ Isi variabel sesuai template di [deploy/.env.example](deploy/.env.example):
 | | `HONJO_RELEASE_SIGNING_PRIVATE_KEY_PEM`, `HONJO_RELEASE_SIGNING_PUBLIC_KEY_PEM` | Opsional bila memakai self-update lewat Hub |
 | Health dan laporan | `HONJO_OFFLINE_THRESHOLD_SECS` | Default `180` |
 | | `HONJO_REPORT_STORAGE_DIR` | Default `storage/reports` (relatif ke root repo) |
-| LLM API (opsional) | `HONJO_LLM_API_KEY` | Diperlukan oleh `DirectHttpLlmClient` |
+| LLM API (opsional) | `HONJO_LLM_API_KEY` | Opsi A (`DirectHttpLlmClient`, OpenAI-compatible) |
 | | `HONJO_LLM_BASE_URL` | Default `https://api.openai.com/v1` |
 | | `HONJO_LLM_MODEL` | Default `gpt-4.1-mini` |
+| | `IBM_API_KEY`, `IBM_PROJECT_ID` | Opsi B (`WatsonxLlmClient`, IBM watsonx.ai; aktif bila `HONJO_LLM_API_KEY` kosong) |
+| | `IBM_BASE_URL`, `IBM_MODEL_ID` | Default `https://us-south.ml.cloud.ibm.com` dan `ibm/granite-3-8b-instruct` |
+| | `IBM_REASONING_EFFORT` | Opsional untuk model `gpt-oss` (mis. `openai/gpt-oss-120b`; default `low`) |
+| Diagnostik Chat | `HONJO_DIAGNOSTIC_WAIT_MS` | Waktu tunggu hasil tool diagnostik sebelum kembali ke UI (default `15000` ms) |
 
 ### Sinkronisasi schema Prisma
 
@@ -280,7 +284,7 @@ sudo systemctl start honjo-agent
 sudo systemctl status honjo-agent --no-pager
 ```
 
-Jika binary baru gagal berjalan, kembalikan `/usr/local/bin/honjo-agent.prev` lalu start ulang service. Saat memakai self-update otomatis lewat canary release Hub (`POST /api/admin/updates/releases`), Agent memverifikasi tanda tangan Ed25519 dan SHA-256, menulis `.update-pending.json`, menukar binary secara atomik, dan otomatis rollback bila `--health-check` gagal.
+Jika binary baru gagal berjalan, kembalikan `/usr/local/bin/honjo-agent.prev` lalu start ulang service. Dari tab **Health**, tombol **`Update`** (per node) dan **`Update All`** memeriksa GitHub Releases secara **on-demand** saat diklik (tanpa polling pasif GitHub API ketika halaman dimuat). Jika ada rilis lebih baru, Hub mengunduh & memverifikasi artefak lalu menampilkan `Queued vX.Y.Z`; jika node sudah memakai versi terbaru, tombol menampilkan `This is latest`. Saat self-update berjalan, Agent memverifikasi tanda tangan Ed25519 dan SHA-256, menulis `.update-pending.json`, menukar binary secara atomik, dan otomatis rollback bila `--health-check` gagal.
 
 Untuk menghapus Agent dari server:
 
@@ -334,13 +338,13 @@ Tambahkan di Settings, lalu Secrets and variables, lalu Actions:
 
 ### Checklist dan trigger rilis
 
-Sebelum membuat tag, pastikan `version` di [agent/Cargo.toml](agent/Cargo.toml) (saat ini `0.2.1`) sama dengan nomor tag tanpa awalan `v`. Jalankan seluruh pengecekan lokal (Hub dan Agent), pastikan Secrets/Variables di atas sudah terisi, dan cek bahwa [deploy/honjo-agent.service](deploy/honjo-agent.service) serta [deploy/.env.example](deploy/.env.example) masih sesuai.
+Sebelum membuat tag, pastikan `version` di [agent/Cargo.toml](agent/Cargo.toml) (saat ini `0.2.7`) sama dengan nomor tag tanpa awalan `v`. Jalankan seluruh pengecekan lokal (Hub dan Agent), pastikan Secrets/Variables di atas sudah terisi, dan cek bahwa [deploy/honjo-agent.service](deploy/honjo-agent.service) serta [deploy/.env.example](deploy/.env.example) masih sesuai.
 
 ```bash
 git checkout main
 git pull --ff-only
-git tag -a v0.2.0 -m "Release v0.2.0"
-git push origin v0.2.0
+git tag -a v0.2.7 -m "Release v0.2.7"
+git push origin v0.2.7
 ```
 
 Push tag tersebut menjalankan [.github/workflows/release.yml](.github/workflows/release.yml), yang memvalidasi versi, menguji Hub, membangun binary static `musl` (menerima `statically linked` maupun `static-pie linked` dan menolak `PT_INTERP` / `DT_NEEDED`), mengemas asset, lalu menerbitkan GitHub Release.
@@ -351,7 +355,7 @@ Jika perlu membangun dan menandatangani manifest self-update per-node secara lok
 rustup target add x86_64-unknown-linux-musl
 HONJO_JOB_PUBKEY="<base64>" HONJO_RELEASE_PUBKEY="<base64>" \
   HONJO_RELEASE_PRIVATE_KEY_FILE="$HOME/.honjo-keys/release-signing.pem" \
-  HONJO_VERSION=0.2.0 HONJO_NODE_ID=node-01 ./scripts/build-agent-musl.sh
+  HONJO_VERSION=0.2.7 HONJO_NODE_ID=node-01 ./scripts/build-agent-musl.sh
 ```
 
 ---
@@ -368,13 +372,14 @@ scripts/              gen-dev-certs.sh dan build-agent-musl.sh
 .github/workflows/    release.yml (CI dan GitHub Releases)
 ```
 
-Operational Console di `hub/src/web/` menyediakan lima tab dengan tema gelap (default) dan terang:
+Operational Console di `hub/src/web/` menyediakan enam tab dengan tema gelap (default) dan terang, serta sinkronisasi hash URL (`#/health`, `#/inbox`, `#/chat`, `#/chat/<id>`, `#/laptri`, `#/assets`, `#/website`):
 
-1. Health (halaman utama): ringkasan status armada (`Online`, `Degraded`, `Offline`, `Open Alerts`), polling `Live · 30s`, daftar alert aktif, tabel webhost, dan slide-over drawer Services (`Details`, kolom pencarian, filter `All`/`Down`/`Active`/`Unknown`, tag `Global PHP`, dan tombol `Inspect in Chat`).
-2. Inbox: antrean temuan berstatus `pending_acc`, bukti untrusted, precondition SHA-256, TTL, serta tombol `Reject` dan `ACC & Sign`.
-3. Chat: terkunci ke satu `node_id` (webhost-first) dengan fokus domain opsional; maksimal 8 pemanggilan diagnostic read-only per giliran.
-4. Laptri: pembuatan laporan triwulan `.xlsx` tiga sheet di sisi Hub (read-only) beserta daftar Generated Reports.
-5. Assets: tabel satu baris per webhost, upload baseline/diff/auto-fill/export CSV iTop (`Servers`, `Services`, `Domains`, `Delta`, `Full Merged`), dan slide-over drawer tiga bagian (`System & Global PHP`, `Hosted Sites`, `Asset Metadata`).
+1. **Health** (halaman utama): ringkasan status armada (`Online`, `Degraded`, `Offline`, `Open Alerts`), polling `Live · 30s`, daftar alert aktif, tabel webhost, tombol **`Update`** / **`Update All`** on-demand (menampilkan `Queued vX.Y.Z` atau `This is latest`), dan slide-over drawer Services (`Details`, filter `All`/`Down`/`Active`/`Unknown`, tag `Global PHP`, dan tombol `Inspect in Chat`).
+2. **Inbox**: layout full-bleed split-pane berisi antrean temuan `pending_acc`, bukti untrusted, precondition SHA-256, TTL, serta tombol `Reject` dan `ACC & Sign`.
+3. **Chat**: layout full-bleed split-pane yang seragam dengan `Inbox` (sidebar kiri riwayat percakapan + `+ New Chat`, toolbar scope webhost-first/domain di kanan, persistent bottom composer, animasi `Thinking…` di dalam thread, dan loop tool diagnostik read-only seperti `inspect_site_config`, `tail_site_logs`, dan `check_node_services`).
+4. **Laptri**: pembuatan laporan triwulan `.xlsx` tiga sheet di sisi Hub (read-only) beserta daftar Generated Reports.
+5. **Assets**: tabel satu baris per webhost, rasio site `live`, upload baseline/diff/auto-fill/export CSV iTop (`Servers`, `Services`, `Domains`, `Delta`, `Full Merged`), dan slide-over drawer tiga bagian (`System & Global PHP`, `Hosted Sites`, `Asset Metadata`).
+6. **Website**: inventaris seluruh domain lintas webhost (`GET /api/admin/websites`) dengan filter status (`All`/`Live`/`Inactive`), dropdown webhost, filter versi PHP per site (urutan prioritas `.htaccess` > `vhconf.conf` > global `httpd_config.conf` dengan ekspansi `$VH_NAME` & `$VH_ROOT`), pencarian instan, status SSL, dan tombol **`Diagnose`** yang membuka `#/chat` dengan scope terkunci.
 
 ---
 
@@ -386,7 +391,7 @@ cd hub
 npx prisma generate
 DATABASE_URL="postgresql://honjo:honjo@localhost:5432/honjo" npx prisma validate
 npm run typecheck
-npm test
+HONJO_DIAGNOSTIC_WAIT_MS=0 npm test
 node --check src/web/app.js
 
 # Agent
