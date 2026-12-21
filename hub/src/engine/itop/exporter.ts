@@ -233,17 +233,22 @@ export function buildSmartMergedCsv(
 
 export function serializeAssetForApi(
   asset: AssetNodeRecord,
-  health?: { readonly diskTotalGb: number | null; readonly diskUsedGb: number | null } | null,
+  health?: {
+    readonly diskTotalGb: number | null;
+    readonly diskUsedGb: number | null;
+    readonly ramTotalMb?: number | null;
+    readonly serviceStates?: readonly { readonly name: string; readonly state: string }[];
+  } | null,
 ): Record<string, unknown> {
   const rawHw = asset.latestTelemetry?.hardwareInfoJson ?? null;
   const mergedHw =
-    rawHw || health?.diskTotalGb != null || health?.diskUsedGb != null
+    rawHw || health?.diskTotalGb != null || health?.diskUsedGb != null || health?.ramTotalMb != null
       ? {
           brand: rawHw?.brand ?? null,
           model: rawHw?.model ?? null,
           serial_number: rawHw?.serial_number ?? null,
           cpu_cores: rawHw?.cpu_cores ?? null,
-          ram_total_mb: rawHw?.ram_total_mb ?? null,
+          ram_total_mb: rawHw?.ram_total_mb ?? health?.ramTotalMb ?? null,
           ip_addresses: rawHw?.ip_addresses ?? [],
           ...(rawHw?.php_runtimes ? { php_runtimes: rawHw.php_runtimes } : {}),
           disk_total_gb: rawHw?.disk_total_gb ?? health?.diskTotalGb ?? null,
@@ -279,6 +284,13 @@ export function serializeAssetForApi(
     if (!rt) continue;
     phpSiteCounts[rt] = (phpSiteCounts[rt] ?? 0) + 1;
   }
+  const telemetryServices = asset.latestTelemetry?.activeServicesJson ?? [];
+  const mergedServices =
+    telemetryServices.length > 0
+      ? telemetryServices
+      : (health?.serviceStates ?? [])
+          .filter((s) => s.state === "active")
+          .map((s) => s.name);
   return {
     node_id: asset.node.id,
     hostname: asset.node.hostname,
@@ -290,7 +302,7 @@ export function serializeAssetForApi(
     domain_count: sitesTotal,
     sites_total: sitesTotal,
     sites_live: sitesLive,
-    active_services: asset.latestTelemetry?.activeServicesJson ?? [],
+    active_services: mergedServices,
     domains: serializedDomains,
     profile: asset.profile
       ? {

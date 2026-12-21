@@ -81,13 +81,23 @@ export async function handleListItopAssets(
   repository: HubRepository,
 ): Promise<AdminHttpResponse> {
   const assets = await repository.listAssetNodes();
-  const healthByNode = new Map<string, { diskTotalGb: number | null; diskUsedGb: number | null }>();
+  const healthByNode = new Map<
+    string,
+    {
+      diskTotalGb: number | null;
+      diskUsedGb: number | null;
+      ramTotalMb: number | null;
+      serviceStates: readonly { readonly name: string; readonly state: string }[];
+    }
+  >();
   if (repository.listNodeHealthStates) {
     const states = await repository.listNodeHealthStates();
     for (const s of states) {
       healthByNode.set(s.nodeId, {
         diskTotalGb: s.diskTotalGb,
         diskUsedGb: s.diskUsedGb,
+        ramTotalMb: s.ramTotalMb ?? null,
+        serviceStates: Array.isArray(s.serviceStatesJson) ? s.serviceStatesJson : [],
       });
     }
   }

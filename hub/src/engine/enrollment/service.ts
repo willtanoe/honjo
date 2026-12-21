@@ -489,6 +489,9 @@ EOF
 chmod 0600 /etc/honjo/agent.env
 
 install -m 0644 "$WORKDIR/honjo-agent.service" /etc/systemd/system/honjo-agent.service
+if id -u honjo-agent >/dev/null 2>&1 && getent group lsadm >/dev/null 2>&1; then
+  usermod -aG lsadm honjo-agent || true
+fi
 systemctl daemon-reload
 systemctl enable --now honjo-agent
 echo "Honjo Agent enrolled and started for node '\${NODE_ID}'."

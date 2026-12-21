@@ -2467,6 +2467,7 @@
 
       const CORE_LABELS = {
         lsws: "LSWS",
+        lshttpd: "LSWS",
         nginx: "Nginx",
         apache2: "Apache",
         httpd: "Apache",
@@ -2490,16 +2491,30 @@
         const label = CORE_LABELS[key] || svc;
         if (!seenCore.has(label)) {
           seenCore.add(label);
-          coreServices.push(label);
+          const title = key === "lsws" || key === "lshttpd" ? `OpenLiteSpeed (${key})` : undefined;
+          coreServices.push({ label, title });
+        }
+      }
+      if (!seenCore.has("LSWS") && Array.isArray(asset.domains)) {
+        const hasLswsDomain = asset.domains.some((d) => {
+          const ws = String((d && d.web_server) || "").toLowerCase();
+          return ws === "lsws" || ws === "lshttpd";
+        });
+        if (hasLswsDomain) {
+          seenCore.add("LSWS");
+          coreServices.unshift({ label: "LSWS", title: "OpenLiteSpeed (lsws)" });
         }
       }
       const coreRow = document.createElement("div");
       coreRow.className = "stack-core-row";
       if (coreServices.length > 0) {
-        for (const label of coreServices) {
+        for (const entry of coreServices) {
           const tag = document.createElement("span");
           tag.className = "stack-core-tag";
-          tag.textContent = label;
+          tag.textContent = entry.label;
+          if (entry.title) {
+            tag.title = entry.title;
+          }
           coreRow.appendChild(tag);
         }
       } else {
@@ -2897,7 +2912,14 @@
 
   function isWebServerService(name) {
     const lower = String(name || "").toLowerCase();
-    return lower === "lsws" || lower === "nginx" || lower === "apache2" || isGlobalPhpService(name);
+    return (
+      lower === "lsws" ||
+      lower === "lshttpd" ||
+      lower === "nginx" ||
+      lower === "apache2" ||
+      lower === "httpd" ||
+      isGlobalPhpService(name)
+    );
   }
 
   function updateServicesFilterUI() {
