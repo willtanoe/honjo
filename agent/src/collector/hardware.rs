@@ -461,20 +461,8 @@ fn parse_php_cli_version_output(output: &str) -> Option<String> {
     None
 }
 
-fn probe_php_binary_version(path: &Path) -> Option<String> {
-    if !path.is_file() {
-        return None;
-    }
-    let output = std::process::Command::new(path).arg("-v").output().ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    parse_php_cli_version_output(&stdout)
-}
-
-/// Detect host-global PHP runtimes strictly from executable PHP binaries on disk.
-/// Never parses OS package versions (dpkg/rpm) or arbitrary directory names.
+/// Detect host-global PHP runtimes strictly from directory structure and binary filenames on disk.
+/// Never invokes any subprocess (no `php -v`) and never parses OS package versions.
 pub fn collect_php_runtimes(root: &Path) -> Vec<String> {
     let mut runtimes: BTreeSet<String> = BTreeSet::new();
 
@@ -538,19 +526,11 @@ pub fn collect_php_runtimes(root: &Path) -> Vec<String> {
         }
     }
 
-    // 3. Fallback: if no versioned binary was found on the live host, probe unversioned PHP binary.
-    if runtimes.is_empty() && root == Path::new("/") {
-        for candidate in [
-            root.join("usr/bin/php"),
-            root.join("usr/local/lsws/lsphp/bin/php"),
-        ] {
-            if let Some(ver) = probe_php_binary_version(&candidate) {
-                runtimes.insert(ver);
-                break;
-            }
-        }
-    } else if runtimes.is_empty() && has_generic_lsphp {
+    // 3. Fail-soft fallback: if no versioned binary was found, record generic runtime without subprocess.
+    if runtimes.is_empty() && has_generic_lsphp {
         runtimes.insert(String::from("lsphp"));
+    } else if runtimes.is_empty() && root.join("usr/bin/php").is_file() {
+        runtimes.insert(String::from("php"));
     }
 
     runtimes.into_iter().collect()
