@@ -54,6 +54,19 @@ import {
 const MAX_ADMIN_BODY_BYTES = 16 * 1024 * 1024;
 const MAX_ITOP_UPLOAD_BYTES = 5 * 1024 * 1024;
 
+const UI_ROUTES = new Set<string>([
+  "/",
+  "/overview",
+  "/health",
+  "/inbox",
+  "/chat",
+  "/laptri",
+  "/assets",
+  "/website",
+  "/users",
+]);
+const CHAT_SESSION_UI_ROUTE_REGEX = /^\/chat\/[a-zA-Z0-9_-]{1,128}$/;
+
 export interface AdminServerConfig {
   readonly adminToken: string;
   /** Username for console login; defaults to HONJO_ADMIN_USER or "admin". */
@@ -177,7 +190,10 @@ export function createAdminServer(config: AdminServerConfig): HttpServer {
 
       const isGetOrHead = req.method === "GET" || req.method === "HEAD";
       const headOnly = req.method === "HEAD";
-      if (isGetOrHead && pathname === "/") {
+      if (
+        isGetOrHead &&
+        (UI_ROUTES.has(pathname) || CHAT_SESSION_UI_ROUTE_REGEX.test(pathname))
+      ) {
         const cspNonce = randomBytes(16).toString("base64");
         writeStaticAsset(
           res,

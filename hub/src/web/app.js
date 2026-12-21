@@ -344,25 +344,47 @@
 
   const VALID_TABS = new Set(["overview", "health", "inbox", "chat", "laptri", "assets", "website", "users"]);
 
+  function buildRoutePath(tabName, sessionId) {
+    return tabName === "chat" && sessionId
+      ? `/chat/${encodeURIComponent(sessionId)}`
+      : `/${tabName}`;
+  }
+
   function parseHashRoute() {
-    const raw = String(window.location.hash || "").replace(/^#\/?/, "");
-    if (!raw) {
-      return { tab: "overview", sessionId: null };
+    const rawHash = String(window.location.hash || "").replace(/^#\/?/, "");
+    if (rawHash) {
+      const parts = rawHash.split("/").filter(Boolean);
+      const tab = parts[0] && VALID_TABS.has(parts[0]) ? parts[0] : "overview";
+      const sessionId =
+        tab === "chat" && parts[1] ? decodeURIComponent(parts[1]) : null;
+      return { tab, sessionId, fromLegacyHash: true };
     }
-    const parts = raw.split("/").filter(Boolean);
+    const rawPath = String(window.location.pathname || "/").replace(/^\/+|\/+$/g, "");
+    if (!rawPath) {
+      return { tab: "overview", sessionId: null, fromLegacyHash: false };
+    }
+    const parts = rawPath.split("/").filter(Boolean);
     const tab = parts[0] && VALID_TABS.has(parts[0]) ? parts[0] : "overview";
     const sessionId =
       tab === "chat" && parts[1] ? decodeURIComponent(parts[1]) : null;
-    return { tab, sessionId };
+    return { tab, sessionId, fromLegacyHash: false };
   }
 
-  function updateHash(tabName, sessionId) {
-    const target =
-      tabName === "chat" && sessionId
-        ? `#/chat/${encodeURIComponent(sessionId)}`
-        : `#/${tabName}`;
-    if (window.location.hash !== target) {
-      window.history.replaceState(null, "", target);
+  function updateHash(tabName, sessionId, opts) {
+    const target = buildRoutePath(tabName, sessionId);
+    const current = window.location.pathname;
+    if (
+      current === target &&
+      !window.location.search &&
+      !window.location.hash
+    ) {
+      return;
+    }
+    const stateObj = { tab: tabName, sessionId: sessionId || null };
+    if (opts && opts.replace) {
+      window.history.replaceState(stateObj, "", target);
+    } else {
+      window.history.pushState(stateObj, "", target);
     }
   }
 
@@ -385,7 +407,7 @@
     state.activeTab = safeTab;
     if (updateHashFlag) {
       const sid = safeTab === "chat" && state.chatSession ? state.chatSession.id : null;
-      updateHash(safeTab, sid);
+      updateHash(safeTab, sid, redirected ? { replace: true } : undefined);
     }
     if (state.authenticated) {
       updateDocumentTitle(safeTab);
@@ -4463,6 +4485,7 @@
       await loadWebsites();
     }
     switchTab(targetTab, { updateHash: false });
+    updateHash(targetTab, targetTab === "chat" ? route.sessionId : null, { replace: true });
     if (targetTab === "chat") {
       await loadChatSessions();
       const resumeId = route.sessionId || state.pendingRouteSessionId;
@@ -4474,11 +4497,22 @@
   }
 
   function sanitizeLoginQueryString() {
-    if (!window.location.search) {
+    const route = parseHashRoute();
+    if (!window.location.search && !route.fromLegacyHash && window.location.pathname !== "/") {
       return;
     }
-    const cleanUrl = `${window.location.pathname}${window.location.hash || "#/overview"}`;
-    window.history.replaceState(null, "", cleanUrl);
+    const cleanPath = buildRoutePath(route.tab, route.sessionId);
+    if (
+      window.location.search ||
+      window.location.hash ||
+      window.location.pathname !== cleanPath
+    ) {
+      window.history.replaceState(
+        { tab: route.tab, sessionId: route.sessionId || null },
+        "",
+        cleanPath,
+      );
+    }
   }
 
   async function submitLogin(ev) {
@@ -5006,18 +5040,23 @@
         }
       });
     }
-    window.addEventListener("hashchange", () => {
+    const onLocationChange = () => {
       if (!state.authenticated) {
         return;
       }
       const route = parseHashRoute();
+      if (route.fromLegacyHash) {
+        updateHash(route.tab, route.sessionId, { replace: true });
+      }
       if (route.tab !== state.activeTab) {
         switchTab(route.tab, { updateHash: false });
       }
       if (route.tab === "chat" && route.sessionId && (!state.chatSession || state.chatSession.id !== route.sessionId)) {
         void resumeChatSession(route.sessionId, { updateHash: false, silentNotFound: true });
       }
-    });
+    };
+    window.addEventListener("popstate", onLocationChange);
+    window.addEventListener("hashchange", onLocationChange);
 
     sanitizeLoginQueryString();
     initTheme();

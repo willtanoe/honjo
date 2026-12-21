@@ -180,7 +180,7 @@ export function renderOperationalConsoleHtml(cspNonce?: string): string {
 
   <header class="topbar">
     <div class="topbar-left">
-      <a id="brand-home-link" href="#/overview" class="topbar-brand-link" aria-label="Honjo Overview">
+      <a id="brand-home-link" href="/overview" class="topbar-brand-link" aria-label="Honjo Overview">
         <span class="logo-mark" aria-hidden="true">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 4v5c0 4.2-2.8 7.5-7 9-4.2-1.5-7-4.8-7-9V7l7-4z"/><path d="M9.5 12.5l1.8 1.8 3.4-3.6"/></svg>
         </span>

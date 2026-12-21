@@ -326,6 +326,17 @@ describe("Phase 8: standalone admin session auth", () => {
     assert.match(css.text, /max-width: 380px/);
     assert.match(css.text, /\[data-theme="light"\]/);
 
+    // Clean path SPA routes return HTML + CSP header; unknown paths remain 404.
+    for (const route of ["/overview", "/health", "/users", "/chat/session-123"]) {
+      const routeRes = await callAdmin(server, "GET", route);
+      assert.equal(routeRes.statusCode, 200, `${route} should return 200`);
+      assert.match(String(routeRes.headers["content-type"] ?? ""), /^text\/html/);
+      assert.match(String(routeRes.headers["content-security-policy"] ?? ""), /default-src 'self'/);
+      assert.match(routeRes.text, /id="view-overview"/);
+    }
+    const notFoundRes = await callAdmin(server, "GET", "/tidak-ada");
+    assert.equal(notFoundRes.statusCode, 404);
+
     server.close();
   });
 });
