@@ -122,7 +122,7 @@ export async function handleCreateEnrollment(
 
   const normalizedPublic = publicUrl.replace(/\/+$/, "");
   const scriptUrl = `${normalizedPublic}/enroll/${rawToken}/install.sh`;
-  const command = `curl -fsSL ${scriptUrl} | sudo bash`;
+  const command = `curl -fsSL '${scriptUrl}' | sudo bash`;
 
   return {
     statusCode: 201,

@@ -63,6 +63,57 @@ export function generateEnrollmentToken(): {
   return { rawToken, tokenHash: hashEnrollmentToken(rawToken) };
 }
 
+const UNSAFE_URL_CHARS = /[\u0000-\u0020\u007f'"`$\\;|&<>(){}]/;
+
+export function validatePublicUrl(
+  raw: string,
+  label: string,
+  options?: { readonly allowInsecureHttp?: boolean },
+): string {
+  const trimmed = raw.trim().replace(/\/+$/, "");
+  if (!trimmed || UNSAFE_URL_CHARS.test(trimmed)) {
+    throw new Error(`${label} contains invalid or unsafe characters`);
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(`${label} must be a valid URL`);
+  }
+  const allowInsecure =
+    options?.allowInsecureHttp ??
+    (process.env["NODE_ENV"] !== "production" ||
+      process.env["HONJO_ALLOW_INSECURE_HTTP"] === "true");
+  if (parsed.protocol !== "https:" && !(allowInsecure && parsed.protocol === "http:")) {
+    throw new Error(
+      `${label} must use https:// (set HONJO_ALLOW_INSECURE_HTTP=true only for local testing)`,
+    );
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error(`${label} must not embed credentials`);
+  }
+  return trimmed;
+}
+
+export function verifyCsrSignature(csrPem: string): boolean {
+  if (!isValidCsrPem(csrPem)) {
+    return false;
+  }
+  const dir = mkdtempSync(join(tmpdir(), "honjo-csr-verify-"));
+  try {
+    const csrPath = join(dir, "node.csr");
+    writeFileSync(csrPath, csrPem.trim() + "\n", { mode: 0o600 });
+    execFileSync("openssl", ["req", "-in", csrPath, "-noout", "-verify"], {
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    return true;
+  } catch {
+    return false;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 export function isValidCsrPem(pem: string): boolean {
   if (pem.length === 0 || Buffer.byteLength(pem, "utf8") > MAX_CSR_PEM_BYTES) {
     return false;
@@ -194,7 +245,9 @@ export function resolveReleaseArtifact(
   ) {
     return { error: "invalid_filename" };
   }
-  const contentType = ALLOWED_RELEASE_ARTIFACTS[filename];
+  const contentType = Object.hasOwn(ALLOWED_RELEASE_ARTIFACTS, filename)
+    ? ALLOWED_RELEASE_ARTIFACTS[filename]
+    : undefined;
   if (!contentType) {
     return { error: "invalid_filename" };
   }
@@ -227,6 +280,7 @@ export function renderEnrollmentInstallScript(input: {
   readonly token: string;
   readonly nodeId: string;
   readonly monitoredServices: string;
+  readonly expectedServiceSha256?: string;
 }): string {
   if (!isValidNodeId(input.nodeId)) {
     throw new Error("Invalid node_id for install script");
@@ -234,7 +288,14 @@ export function renderEnrollmentInstallScript(input: {
   const safeServices = normalizeMonitoredServices(input.monitoredServices);
   const baseUrl = input.publicUrl.replace(/\/+$/, "");
   const agentUrl = input.agentPublicUrl.replace(/\/+$/, "");
+  if (UNSAFE_URL_CHARS.test(baseUrl) || UNSAFE_URL_CHARS.test(agentUrl)) {
+    throw new Error("Invalid URL characters for install script");
+  }
 
+const EXPECTED_SERVICE_SHA256_BLOCK = input.expectedServiceSha256
+    ? `EXPECTED_SERVICE_SHA256=${shellSingleQuote(input.expectedServiceSha256.toLowerCase())}
+printf '%s  %s\\n' "$EXPECTED_SERVICE_SHA256" "$WORKDIR/honjo-agent.service" | sha256sum -c -`
+    : "";
   return `#!/usr/bin/env bash
 set -euo pipefail
 
@@ -284,6 +345,7 @@ if ! grep -Eq "(^|[[:space:]])${shellSingleQuote("$BINARY_NAME").slice(1, -1)}$"
   exit 1
 fi
 (cd "$WORKDIR" && sha256sum -c SHA256SUMS --ignore-missing)
+${EXPECTED_SERVICE_SHA256_BLOCK}
 
 echo "[3/5] Generating node keypair and CSR locally (private key never leaves this host)..."
 install -d -m 0700 /etc/honjo
@@ -335,7 +397,7 @@ if systemctl is-active --quiet honjo-agent; then
 fi
 mv -f /usr/local/bin/honjo-agent.new /usr/local/bin/honjo-agent
 cat > /etc/honjo/agent.env <<EOF
-HONJO_HUB_URL=\${HUB_AGENT_URL}
+HONJO_HUB_URL="\${HUB_AGENT_URL}"
 HONJO_CA_CERT=\${CA_PATH}
 HONJO_CLIENT_CERT=\${CERT_PATH}
 HONJO_CLIENT_KEY=\${KEY_PATH}

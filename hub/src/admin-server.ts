@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import {
   createServer as createHttpServer,
@@ -21,6 +22,7 @@ import {
   renderEnrollmentInstallScript,
   resolveReleaseArtifact,
   signEnrollmentCsr,
+  verifyCsrSignature,
 } from "./engine/enrollment/service.ts";
 import type { LlmProviderClient } from "./engine/llm/client.ts";
 import type { Ed25519BundleSigner } from "./engine/signer/ed25519.ts";
@@ -212,7 +214,7 @@ export function createAdminServer(config: AdminServerConfig): HttpServer {
               writeJson(res, 404, {
                 error: "release_artifact_not_found",
                 filename: decoded,
-                message: `Place ${decoded} inside HONJO_RELEASES_DIR (${enrollConfig.releasesDir}).`,
+                message: "Requested release artifact is not available on this Hub.",
               });
             }
             return;
@@ -243,12 +245,22 @@ export function createAdminServer(config: AdminServerConfig): HttpServer {
             });
             return;
           }
+          const resolvedService = resolveReleaseArtifact(
+            "honjo-agent.service",
+            enrollConfig.releasesDir,
+            enrollConfig.fallbackServicePath,
+          );
+          const expectedServiceSha256 =
+            !("error" in resolvedService)
+              ? createHash("sha256").update(readFileSync(resolvedService.path)).digest("hex")
+              : undefined;
           const script = renderEnrollmentInstallScript({
             publicUrl: enrollConfig.publicUrl,
             agentPublicUrl: enrollConfig.agentPublicUrl,
             token: rawToken,
             nodeId: tokenRecord.nodeId,
             monitoredServices: tokenRecord.monitoredServices ?? DEFAULT_MONITORED_SERVICES,
+            ...(expectedServiceSha256 ? { expectedServiceSha256 } : {}),
           });
           res.writeHead(200, {
             "content-type": "text/x-shellscript; charset=utf-8",
@@ -270,6 +282,16 @@ export function createAdminServer(config: AdminServerConfig): HttpServer {
             writeJson(res, 503, { error: "ca_signing_key_not_configured" });
             return;
           }
+          const body = await readBoundedJsonBody(req, 64 * 1024);
+          const csrPem =
+            body && typeof body === "object" && typeof (body as Record<string, unknown>)["csr_pem"] === "string"
+              ? String((body as Record<string, unknown>)["csr_pem"])
+              : "";
+          if (!isValidCsrPem(csrPem) || !verifyCsrSignature(csrPem)) {
+            writeJson(res, 400, { error: "invalid_csr_pem" });
+            return;
+          }
+
           const rawToken = exchangeMatch[1];
           const tokenHash = hashEnrollmentToken(rawToken);
           const now = new Date();
@@ -281,16 +303,6 @@ export function createAdminServer(config: AdminServerConfig): HttpServer {
             } else {
               writeJson(res, 401, { error: "enrollment_token_invalid_or_expired" });
             }
-            return;
-          }
-
-          const body = await readBoundedJsonBody(req, 64 * 1024);
-          const csrPem =
-            body && typeof body === "object" && typeof (body as Record<string, unknown>)["csr_pem"] === "string"
-              ? String((body as Record<string, unknown>)["csr_pem"])
-              : "";
-          if (!isValidCsrPem(csrPem)) {
-            writeJson(res, 400, { error: "invalid_csr_pem" });
             return;
           }
 

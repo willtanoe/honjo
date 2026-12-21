@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { PrismaClient } from "@prisma/client";
 import { createAdminServer } from "./admin-server.ts";
 import { PrismaAgentRepository, type PrismaClientLike } from "./db/repository.ts";
+import { validatePublicUrl } from "./engine/enrollment/service.ts";
 import { DirectHttpLlmClient, type LlmProviderClient } from "./engine/llm/client.ts";
 import { Ed25519BundleSigner } from "./engine/signer/ed25519.ts";
 import { createAgentMtlsServer } from "./server.ts";
@@ -96,6 +97,24 @@ function loadJobSigner(): Ed25519BundleSigner {
   return new Ed25519BundleSigner(privateKeyPem, publicKeyPem);
 }
 
+function loadOptionalReleaseSigner(): Ed25519BundleSigner | undefined {
+  const rawPem = process.env["HONJO_RELEASE_SIGNING_PRIVATE_KEY_PEM"]?.trim();
+  const filePath = process.env["HONJO_RELEASE_SIGNING_PRIVATE_KEY_FILE"]?.trim();
+  if (!rawPem && !filePath) {
+    return undefined;
+  }
+  const privateKeyPem = rawPem
+    ? normalizePemEnv(rawPem)
+    : readFileSync(filePath!, "utf8").trim();
+  const rawPublic = process.env["HONJO_RELEASE_SIGNING_PUBLIC_KEY_PEM"]?.trim();
+  const publicKeyPem = rawPublic
+    ? normalizePemEnv(rawPublic)
+    : createPublicKey(privateKeyPem)
+        .export({ type: "spki", format: "pem" })
+        .toString();
+  return new Ed25519BundleSigner(privateKeyPem, publicKeyPem);
+}
+
 function createOptionalLlmClient(): LlmProviderClient {
   const apiKey = process.env["HONJO_LLM_API_KEY"]?.trim();
   if (apiKey) {
@@ -165,20 +184,23 @@ async function main(): Promise<void> {
     8080,
   );
 
-  const publicUrl = (
+  const publicUrl = validatePublicUrl(
     process.env["HONJO_PUBLIC_URL"]?.trim() ||
-    `http://${adminBind.host}:${adminBind.port}`
-  ).replace(/\/+$/, "");
-  const agentPublicUrl = (
+      `http://${adminBind.host}:${adminBind.port}`,
+    "HONJO_PUBLIC_URL",
+  );
+  const agentPublicUrl = validatePublicUrl(
     process.env["HONJO_AGENT_PUBLIC_URL"]?.trim() ||
-    `https://localhost:${agentBind.port}`
-  ).replace(/\/+$/, "");
+      `https://localhost:${agentBind.port}`,
+    "HONJO_AGENT_PUBLIC_URL",
+  );
   const releasesDir = resolve(
     process.env["HONJO_RELEASES_DIR"]?.trim() || "./storage/releases",
   );
   const fallbackServiceFile = resolve(REPO_ROOT, "deploy/honjo-agent.service");
 
-  const signer = loadJobSigner();
+  const jobSigner = loadJobSigner();
+  const releaseSigner = loadOptionalReleaseSigner();
   const llmClient = createOptionalLlmClient();
 
   const prisma = new PrismaClient();
@@ -190,19 +212,21 @@ async function main(): Promise<void> {
     serverCertPem,
     serverKeyPem,
     repository,
-    signer,
+    ...(releaseSigner ? { signer: releaseSigner } : {}),
   });
 
   const adminUser = process.env["HONJO_ADMIN_USER"]?.trim();
   const adminPassword = process.env["HONJO_ADMIN_PASSWORD"];
   const githubRepo = process.env["HONJO_GITHUB_REPO"]?.trim();
   const githubToken = process.env["HONJO_GITHUB_TOKEN"]?.trim();
+  const releasePubkey = process.env["HONJO_RELEASE_PUBKEY"]?.trim();
+  const allowUnsignedReleases = process.env["HONJO_ALLOW_UNSIGNED_RELEASES"] === "true";
   const adminServer = createAdminServer({
     adminToken,
     ...(adminUser ? { adminUser } : {}),
     ...(adminPassword !== undefined && adminPassword.length > 0 ? { adminPassword } : {}),
     repository,
-    signer,
+    signer: jobSigner,
     llmClient,
     enrollment: {
       publicUrl,
@@ -216,6 +240,8 @@ async function main(): Promise<void> {
       releasesDir,
       ...(githubRepo ? { repo: githubRepo } : {}),
       ...(githubToken ? { githubToken } : {}),
+      ...(releasePubkey ? { releasePubkey } : {}),
+      ...(allowUnsignedReleases ? { allowUnsigned: true } : {}),
     },
   });
 
@@ -230,6 +256,9 @@ async function main(): Promise<void> {
   console.log(`[honjo-hub] Releases dir: ${releasesDir}`);
   if (!caKeyPem) {
     console.warn("[honjo-hub] HONJO_CA_KEY is not set; POST /enroll/:token/exchange will return 503 until configured.");
+  }
+  if (!releaseSigner) {
+    console.warn("[honjo-hub] HONJO_RELEASE_SIGNING_PRIVATE_KEY_* is not set; agent canary self-update manifests are disabled (fail-closed).");
   }
 
   let shuttingDown = false;

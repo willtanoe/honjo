@@ -187,7 +187,7 @@ describe("Phase 9/11: Zero-Trust One-Line Node Enrollment & Release Mirror", () 
       assert.equal(created.json["node_id"], "webhost-04");
       assert.equal(created.json["monitored_services"], "auto");
       const command = String(created.json["command"]);
-      assert.match(command, /^curl -fsSL https:\/\/honjo\.example\.com\/enroll\/[A-Za-z0-9_-]+\/install\.sh \| sudo bash$/);
+      assert.match(command, /^curl -fsSL 'https:\/\/honjo\.example\.com\/enroll\/[A-Za-z0-9_-]+\/install\.sh' \| sudo bash$/);
 
       const scriptUrl = new URL(String(created.json["script_url"]));
       const rawToken = scriptUrl.pathname.split("/")[2] ?? "";
@@ -202,7 +202,7 @@ describe("Phase 9/11: Zero-Trust One-Line Node Enrollment & Release Mirror", () 
       assert.match(scriptRes.text, /set -euo pipefail/);
       assert.match(scriptRes.text, /sha256sum -c SHA256SUMS --ignore-missing/);
       assert.match(scriptRes.text, /NODE_ID='webhost-04'/);
-      assert.match(scriptRes.text, /HONJO_HUB_URL=\$\{HUB_AGENT_URL\}/);
+      assert.match(scriptRes.text, /HONJO_HUB_URL="\$\{HUB_AGENT_URL\}"/);
       assert.match(scriptRes.text, /openssl ecparam -name prime256v1 -genkey/);
       assert.match(scriptRes.text, /\/usr\/local\/bin\/honjo-agent\.new/);
       assert.match(scriptRes.text, /systemctl stop honjo-agent/);
@@ -329,6 +329,7 @@ describe("Phase 9/11: Zero-Trust One-Line Node Enrollment & Release Mirror", () 
       const result = await syncReleaseFromGitHub({
         releasesDir: syncDir,
         repo: "willtanoe/honjo",
+        allowUnsigned: true,
         fetchImpl: fakeFetch,
       });
       assert.equal(result.version, "0.2.1");
@@ -355,7 +356,12 @@ describe("Phase 9/11: Zero-Trust One-Line Node Enrollment & Release Mirror", () 
       }) as typeof fetch;
 
       await assert.rejects(
-        syncReleaseFromGitHub({ releasesDir: syncDir, repo: "willtanoe/honjo", fetchImpl: badFetch }),
+        syncReleaseFromGitHub({
+          releasesDir: syncDir,
+          repo: "willtanoe/honjo",
+          allowUnsigned: true,
+          fetchImpl: badFetch,
+        }),
         /SHA-256 mismatch/,
       );
     } finally {
