@@ -3200,15 +3200,74 @@
     }
   }
 
+  async function copyTextToClipboard(text, hostContainer, fallbackSelectEl) {
+    if (!text) return false;
+    if (window.isSecureContext && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch {
+        // Fall through to execCommand fallback.
+      }
+    }
+    const mount = hostContainer && hostContainer.appendChild ? hostContainer : document.body;
+    const textarea = document.createElement("textarea");
+    textarea.value = text;
+    textarea.setAttribute("readonly", "");
+    textarea.style.position = "fixed";
+    textarea.style.top = "0";
+    textarea.style.left = "0";
+    textarea.style.width = "2em";
+    textarea.style.height = "2em";
+    textarea.style.opacity = "0";
+    textarea.style.pointerEvents = "none";
+    mount.appendChild(textarea);
+    try {
+      textarea.focus();
+      textarea.select();
+      textarea.setSelectionRange(0, text.length);
+      if (document.execCommand && document.execCommand("copy")) {
+        return true;
+      }
+    } catch {
+      // Fall through to selection fallback.
+    } finally {
+      textarea.remove();
+    }
+    if (fallbackSelectEl && window.getSelection && document.createRange) {
+      try {
+        const range = document.createRange();
+        range.selectNodeContents(fallbackSelectEl);
+        const sel = window.getSelection();
+        if (sel) {
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
+      } catch {
+        // Ignore selection errors.
+      }
+    }
+    return false;
+  }
+
   async function copyEnrollCommand() {
     const cmdBox = el("enroll-command-box");
     const status = el("enroll-copy-status");
+    const copyBtn = el("btn-enroll-copy");
+    const drawer = el("enroll-drawer");
     if (!cmdBox || !cmdBox.textContent) return;
-    try {
-      await navigator.clipboard.writeText(cmdBox.textContent);
-      if (status) status.textContent = "Copied";
-    } catch {
-      if (status) status.textContent = "Copy manually";
+    const ok = await copyTextToClipboard(cmdBox.textContent, drawer || document.body, cmdBox);
+    if (ok) {
+      if (status) status.textContent = "Copied!";
+      if (copyBtn) {
+        const prev = copyBtn.textContent;
+        copyBtn.textContent = "Copied!";
+        window.setTimeout(() => {
+          copyBtn.textContent = prev || "Copy Command";
+        }, 2000);
+      }
+    } else if (status) {
+      status.textContent = "Selected - press Ctrl/Cmd+C";
     }
   }
 
@@ -3867,10 +3926,19 @@
     });
 
     el("btn-copy-digest").addEventListener("click", () => {
+      const btn = el("btn-copy-digest");
       const job = state.jobs.find((j) => j.id === state.selectedJobId);
-      if (job && navigator.clipboard) {
-        void navigator.clipboard.writeText(job.precondition_digest);
-      }
+      if (!job) return;
+      const modal = btn ? btn.closest(".modal-card") : document.body;
+      void copyTextToClipboard(job.precondition_digest, modal || document.body, el("confirm-digest-short")).then((ok) => {
+        if (ok && btn) {
+          const prev = btn.textContent;
+          btn.textContent = "Copied!";
+          window.setTimeout(() => {
+            btn.textContent = prev || "Copy Full SHA-256";
+          }, 2000);
+        }
+      });
     });
 
     el("btn-reject").addEventListener("click", () => {
