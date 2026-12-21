@@ -2532,3 +2532,21 @@ textarea:disabled {
   padding: 1px 6px;
   vertical-align: middle;
 }
+
+.health-webhost-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.health-webhost-name .health-cert-badge {
+  margin-left: 0;
+}
+
+.health-actions-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}

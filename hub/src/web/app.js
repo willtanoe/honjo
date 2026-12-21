@@ -2128,7 +2128,7 @@
       webhostWrap.appendChild(statusDotElement(host.status));
       const webhostText = document.createElement("div");
       const name = document.createElement("div");
-      name.className = "mono";
+      name.className = "health-webhost-name mono";
       name.textContent = host.node_id;
       const agentVer = host.agent_version ? String(host.agent_version).replace(/^v/, "") : "";
       if (agentVer) {
@@ -2256,6 +2256,8 @@
       tr.appendChild(seenTd);
 
       const actionTd = document.createElement("td");
+      const actionsWrap = document.createElement("div");
+      actionsWrap.className = "health-actions-inline";
       const releaseStatus = state.releaseStatus || {};
       const latestVer = releaseStatus.latest_version
         ? String(releaseStatus.latest_version).replace(/^v/, "")
@@ -2268,21 +2270,23 @@
         const queuedBadge = document.createElement("span");
         queuedBadge.className = "pill badge-new mono";
         queuedBadge.textContent = `Queued v${pendingTarget}`;
-        actionTd.appendChild(queuedBadge);
+        actionsWrap.appendChild(queuedBadge);
       } else if (latestVer && (!nodeVer || nodeVer !== latestVer)) {
         const updateBtn = document.createElement("button");
         updateBtn.type = "button";
-        updateBtn.className = "btn btn-primary btn-sm";
-        updateBtn.textContent = `Update to v${latestVer}`;
+        updateBtn.className = "btn btn-ghost btn-sm";
+        updateBtn.textContent = "Update";
+        updateBtn.title = `Update to v${latestVer}`;
         updateBtn.addEventListener("click", () => void triggerOneClickUpdate([host.node_id], updateBtn));
-        actionTd.appendChild(updateBtn);
+        actionsWrap.appendChild(updateBtn);
       }
       const inspectBtn = document.createElement("button");
       inspectBtn.type = "button";
       inspectBtn.className = "btn btn-ghost btn-sm";
       inspectBtn.textContent = "Inspect";
       inspectBtn.addEventListener("click", () => void investigateWebhost(host.node_id));
-      actionTd.appendChild(inspectBtn);
+      actionsWrap.appendChild(inspectBtn);
+      actionTd.appendChild(actionsWrap);
       tr.appendChild(actionTd);
 
       tbody.appendChild(tr);
