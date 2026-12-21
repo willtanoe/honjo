@@ -678,49 +678,52 @@ export function renderOperationalConsoleHtml(cspNonce?: string): string {
       </div>
     </section>
 
-    <section id="view-laptri" class="view view-chat" hidden aria-labelledby="heading-laptri">
+    <section id="view-laptri" class="view view-laptri-split" hidden aria-labelledby="heading-laptri">
       <div class="laptri-layout">
-        <div class="chat-shell laptri-chat">
-          <div class="chat-head">
-            <div>
-              <h2 id="heading-laptri" class="view-title">Laptri</h2>
-              <p class="view-sub">Quarterly reports generated as downloadable Excel workbooks</p>
-            </div>
-          </div>
-
-          <div class="prompt-chips" aria-label="Quick report prompts">
-            <button type="button" class="pill prompt-chip" data-prompt="buatkan laptri Q4 2026">Q4 2026</button>
-            <button type="button" class="pill prompt-chip" data-prompt="buatkan laptri Q3 2026">Q3 2026</button>
-            <button type="button" class="pill prompt-chip" data-prompt="buatkan laptri last 30 days">Last 30 days</button>
-          </div>
-
-          <div id="laptri-scope-banner" class="scope-banner" aria-live="polite">Quarterly report session ready. Ask for a period or pick a quick prompt.</div>
-          <div id="laptri-stream" class="chat-stream" aria-live="polite"></div>
-
-          <form id="laptri-form" class="chat-composer">
-            <textarea id="laptri-message-input" class="composer-input" placeholder='Ask for a report, e.g. "buatkan laptri Q4 2026"' aria-label="Report request" disabled></textarea>
-            <button id="btn-laptri-send" type="submit" class="send-btn" aria-label="Generate report" disabled>
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12l16-8-6 16-2.5-6.5L4 12z"/></svg>
-            </button>
-          </form>
-        </div>
-
-        <aside class="generated-reports" aria-labelledby="heading-generated-reports">
+        <aside class="generated-reports laptri-sidebar" aria-labelledby="heading-generated-reports">
           <div class="generated-head">
             <h3 id="heading-generated-reports" class="section-label">Generated Reports</h3>
             <button id="btn-refresh-reports" type="button" class="icon-btn icon-btn-sm" aria-label="Refresh reports" title="Refresh reports">
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>
             </button>
           </div>
-          <div id="reports-empty" class="empty-state empty-state-sm">
-            <span class="empty-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>
-            </span>
-            <div class="empty-title">No reports yet</div>
-            <div class="empty-sub">Generated Laptri files will appear here.</div>
+          <div class="laptri-reports-scroll">
+            <div id="reports-empty" class="empty-state empty-state-sm">
+              <span class="empty-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>
+              </span>
+              <div class="empty-title">No reports yet</div>
+              <div class="empty-sub">Generated Laptri files will appear here.</div>
+            </div>
+            <ul id="reports-list" class="reports-list"></ul>
           </div>
-          <ul id="reports-list" class="reports-list"></ul>
         </aside>
+
+        <div class="chat-shell laptri-chat">
+          <div class="laptri-workspace-head">
+            <div>
+              <h2 id="heading-laptri" class="view-title">Laptri</h2>
+              <p class="view-sub">Quarterly reports generated as downloadable Excel workbooks</p>
+            </div>
+            <span id="laptri-scope-banner" class="pill badge-safe mono laptri-status-pill" aria-live="polite">Session ready</span>
+          </div>
+
+          <div id="laptri-stream" class="chat-stream laptri-stream" aria-live="polite"></div>
+
+          <div class="laptri-composer-dock">
+            <div class="prompt-chips" aria-label="Quick report prompts">
+              <button type="button" class="pill prompt-chip" data-prompt="buatkan laptri Q4 2026">Q4 2026</button>
+              <button type="button" class="pill prompt-chip" data-prompt="buatkan laptri Q3 2026">Q3 2026</button>
+              <button type="button" class="pill prompt-chip" data-prompt="buatkan laptri last 30 days">Last 30 days</button>
+            </div>
+            <form id="laptri-form" class="chat-composer">
+              <textarea id="laptri-message-input" class="composer-input" placeholder='Ask for a report, e.g. "buatkan laptri Q4 2026"' aria-label="Report request" disabled></textarea>
+              <button id="btn-laptri-send" type="submit" class="send-btn" aria-label="Generate report" disabled>
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12l16-8-6 16-2.5-6.5L4 12z"/></svg>
+              </button>
+            </form>
+          </div>
+        </div>
       </div>
     </section>
 

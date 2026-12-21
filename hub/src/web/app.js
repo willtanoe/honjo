@@ -2035,7 +2035,8 @@
     sendBtn.disabled = false;
     stream.textContent = "";
     const s = state.laptriSession;
-    banner.textContent = s
+    banner.textContent = s ? "Session active" : "Session ready";
+    banner.title = s
       ? "Laptri session active. Reports are generated on the Hub; no Agent jobs are queued."
       : "Quarterly report session ready. Ask for a period or pick a quick prompt.";
 
@@ -2050,7 +2051,7 @@
       title.textContent = "Generate a quarterly report";
       const sub = document.createElement("div");
       sub.className = "empty-sub";
-      sub.textContent = 'Ask "buatkan laptri Q4 2026" or pick a period above. Reports include executive summary, asset inventory, and incidents.';
+      sub.textContent = 'Ask "buatkan laptri Q4 2026" or pick a quick prompt below. Reports include executive summary, asset inventory, and incidents.';
       empty.append(icon, title, sub);
       stream.appendChild(empty);
       return;
