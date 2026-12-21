@@ -2832,18 +2832,17 @@
         ? String(host.pending_update.target_version).replace(/^v/, "")
         : "";
       const hasActivePending = pendingTarget && (!nodeVer || compareSemver(pendingTarget, nodeVer) > 0);
-      const hasNewerRelease = latestVer && (!nodeVer || compareSemver(latestVer, nodeVer) > 0);
       if (hasActivePending) {
         const queuedBadge = document.createElement("span");
         queuedBadge.className = "pill badge-new mono";
         queuedBadge.textContent = `Queued v${pendingTarget}`;
         actionsWrap.appendChild(queuedBadge);
-      } else if (hasNewerRelease) {
+      } else {
         const updateBtn = document.createElement("button");
         updateBtn.type = "button";
         updateBtn.className = "btn btn-ghost btn-sm";
         updateBtn.textContent = "Update";
-        updateBtn.title = `Update to v${latestVer}`;
+        updateBtn.title = "Check GitHub for the latest agent release";
         updateBtn.addEventListener("click", () => void triggerOneClickUpdate([host.node_id], updateBtn));
         actionsWrap.appendChild(updateBtn);
       }
@@ -2860,26 +2859,21 @@
     }
     const updateAllBtn = el("btn-health-update-all");
     if (updateAllBtn) {
-      const releaseStatus = state.releaseStatus || {};
-      const latestVer = releaseStatus.latest_version
-        ? String(releaseStatus.latest_version).replace(/^v/, "")
-        : "";
-      const outdatedIds = latestVer
-        ? webhosts
-            .filter((h) => {
-              const v = h.agent_version ? String(h.agent_version).replace(/^v/, "") : "";
-              const pending = h.pending_update && h.pending_update.target_version
-                ? String(h.pending_update.target_version).replace(/^v/, "")
-                : "";
-              const hasActivePending = pending && (!v || compareSemver(pending, v) > 0);
-              return !hasActivePending && (!v || compareSemver(latestVer, v) > 0);
-            })
-            .map((h) => h.node_id)
-        : [];
-      if (outdatedIds.length > 0) {
+      const candidateIds = webhosts
+        .filter((h) => {
+          const v = h.agent_version ? String(h.agent_version).replace(/^v/, "") : "";
+          const pending = h.pending_update && h.pending_update.target_version
+            ? String(h.pending_update.target_version).replace(/^v/, "")
+            : "";
+          const hasActivePending = pending && (!v || compareSemver(pending, v) > 0);
+          return !hasActivePending && h.status !== "offline";
+        })
+        .map((h) => h.node_id);
+      if (candidateIds.length > 0) {
         updateAllBtn.hidden = false;
-        updateAllBtn.textContent = `Update All (${outdatedIds.length})`;
-        updateAllBtn.dataset.nodeIds = JSON.stringify(outdatedIds);
+        updateAllBtn.textContent = "Update All";
+        updateAllBtn.title = "Check GitHub and update all outdated online webhosts";
+        updateAllBtn.dataset.nodeIds = JSON.stringify(candidateIds);
       } else {
         updateAllBtn.hidden = true;
         updateAllBtn.dataset.nodeIds = "[]";
@@ -2916,15 +2910,28 @@
     const prevText = button ? button.textContent : "";
     if (button) {
       button.disabled = true;
-      button.textContent = "Syncing…";
+      button.textContent = "Checking\u2026";
     }
     try {
       const result = await apiCall("/api/admin/updates/rollout", {
         method: "POST",
         body: JSON.stringify({ node_ids: nodeIds, confirm: true, auto_sync: true }),
       });
+      if (result.status === "up_to_date") {
+        if (button) {
+          button.textContent = "This is latest";
+          button.title = `Already on latest (v${result.latest_version || result.current_version || ""})`;
+          window.setTimeout(() => {
+            if (button && button.textContent === "This is latest") {
+              button.disabled = false;
+              button.textContent = prevText || "Update";
+            }
+          }, 4000);
+        }
+        return;
+      }
       if (button) {
-        button.textContent = `Queued v${result.version}`;
+        button.textContent = `Queued v${result.target_version || result.version}`;
       }
       await loadHealth();
     } catch (err) {
