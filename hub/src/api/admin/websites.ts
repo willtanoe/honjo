@@ -455,6 +455,23 @@ function isNotFoundDnsError(err: unknown): boolean {
   return code === "ENOTFOUND" || code === "ENODATA" || code === "NXDOMAIN" || code === "SERVFAIL";
 }
 
+const PROBE_USER_AGENT = "Mozilla/5.0 (compatible; HonjoSiteMonitor/1.0)";
+const PROBE_ACCEPT_HEADER = "text/html,application/xhtml+xml,*/*;q=0.8";
+
+function shouldRetryWithGet(status: number): boolean {
+  return status === 520 || status === 405 || status === 400;
+}
+
+function isHeadRetryableError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  const code = (err as { code?: string }).code;
+  if (code === "ECONNRESET" || code === "EPIPE" || code === "EPROTO") {
+    return true;
+  }
+  const msg = err.message.toLowerCase();
+  return msg.includes("socket hang up") || msg.includes("connection reset");
+}
+
 function pinnedHttpProbeOnce(
   scheme: "http" | "https",
   domain: string,
@@ -474,7 +491,8 @@ function pinnedHttpProbeOnce(
         family: family === 6 ? 6 : 4,
         headers: {
           Host: domain,
-          "User-Agent": "Honjo-Hub-Probe/1.0",
+          "User-Agent": PROBE_USER_AGENT,
+          Accept: PROBE_ACCEPT_HEADER,
         },
         ...(scheme === "https" ? { servername: domain } : {}),
         timeout: PROBE_TIMEOUT_MS,
@@ -489,7 +507,8 @@ function pinnedHttpProbeOnce(
           status === 303 ||
           status === 307 ||
           status === 308;
-        res.resume();
+        // Abort body transfer immediately after reading status & headers.
+        res.destroy();
         resolvePromise({
           status,
           redirectTo: isRedirect && location ? location : null,
@@ -514,25 +533,52 @@ async function runHttpProbeOnce(
   fetchFn?: ProbeFetchFn,
 ): Promise<{ status: number; redirectTo: string | null }> {
   if (!fetchFn) {
-    const headRes = await pinnedHttpProbeOnce(scheme, domain, pinnedIp, family, "HEAD");
-    if (headRes.status === 405) {
-      return pinnedHttpProbeOnce(scheme, domain, pinnedIp, family, "GET");
+    try {
+      const headRes = await pinnedHttpProbeOnce(scheme, domain, pinnedIp, family, "HEAD");
+      if (shouldRetryWithGet(headRes.status)) {
+        return await pinnedHttpProbeOnce(scheme, domain, pinnedIp, family, "GET");
+      }
+      return headRes;
+    } catch (err) {
+      if (isHeadRetryableError(err)) {
+        return pinnedHttpProbeOnce(scheme, domain, pinnedIp, family, "GET");
+      }
+      throw err;
     }
-    return headRes;
   }
   const url = `${scheme}://${domain}`;
-  const headRes = await fetchFn(url, {
-    method: "HEAD",
-    redirect: "manual",
-    signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
-  });
-  let res = headRes;
-  if (headRes.status === 405) {
-    res = await fetchFn(url, {
-      method: "GET",
+  const reqHeaders = {
+    "User-Agent": PROBE_USER_AGENT,
+    Accept: PROBE_ACCEPT_HEADER,
+  };
+  let headRes: { status: number; headers: { get(name: string): string | null } } | null = null;
+  try {
+    headRes = await fetchFn(url, {
+      method: "HEAD",
       redirect: "manual",
+      headers: reqHeaders,
       signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
     });
+  } catch (err) {
+    if (!isHeadRetryableError(err)) {
+      throw err;
+    }
+  }
+  let res = headRes;
+  if (!res || shouldRetryWithGet(res.status)) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
+    try {
+      res = await fetchFn(url, {
+        method: "GET",
+        redirect: "manual",
+        headers: reqHeaders,
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+      controller.abort();
+    }
   }
   const location = res.headers.get("location");
   const isRedirect =

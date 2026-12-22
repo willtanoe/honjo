@@ -611,4 +611,42 @@ describe("Website DNS & HTTP visibility probe", () => {
     assert.equal(metaBlocked.visibility, "internal");
     assert.equal(metaBlocked.http_status, null);
   });
+
+  it("falls back from HEAD (520/405) to lightweight GET and records site as Up", async () => {
+    const methods520: string[] = [];
+    const res520 = await probeWebsiteVisibility("cf-waf.example.test", true, {
+      refresh: true,
+      publicDnsLookup: async () => ({ address: "104.21.10.20", family: 4 }),
+      internalDnsLookup: async () => ({ address: "104.21.10.20", family: 4 }),
+      fetchFn: async (_url, init) => {
+        methods520.push(init.method ?? "GET");
+        if (init.method === "HEAD") {
+          return { status: 520, headers: { get: () => null } };
+        }
+        return { status: 200, headers: { get: () => null } };
+      },
+    });
+    assert.deepEqual(methods520, ["HEAD", "GET"]);
+    assert.equal(res520.visibility, "public");
+    assert.equal(res520.http_status, 200);
+    assert.equal(typeof res520.latency_ms, "number");
+
+    const methods405: string[] = [];
+    const res405 = await probeWebsiteVisibility("wp-nohead.example.test", true, {
+      refresh: true,
+      publicDnsLookup: async () => ({ address: "93.184.216.34", family: 4 }),
+      internalDnsLookup: async () => ({ address: "93.184.216.34", family: 4 }),
+      fetchFn: async (_url, init) => {
+        methods405.push(init.method ?? "GET");
+        if (init.method === "HEAD") {
+          return { status: 405, headers: { get: () => null } };
+        }
+        return { status: 200, headers: { get: () => null } };
+      },
+    });
+    assert.deepEqual(methods405, ["HEAD", "GET"]);
+    assert.equal(res405.visibility, "public");
+    assert.equal(res405.http_status, 200);
+    assert.equal(typeof res405.latency_ms, "number");
+  });
 });
