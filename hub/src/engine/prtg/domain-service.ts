@@ -59,6 +59,18 @@ export interface PrtgDomainUptimeProvider {
 const DEFAULT_PROBE_NAME = "PROBE_DC";
 const DEFAULT_DOMAIN_CACHE_TTL_MS = 60_000;
 
+export function stripPrtgHtml(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  return raw
+    .replace(/<[^>]*>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 export function normalizeDomainTarget(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
   let value = raw.trim().toLowerCase();
@@ -221,7 +233,7 @@ export function buildDomainSensorIndex(
       downtime_raw: sensor.downtime || null,
       response_ms: parsePrtgResponseMs(sensor.lastvalue),
       lastvalue_raw: sensor.lastvalue || null,
-      last_check: sensor.lastcheck || null,
+      last_check: stripPrtgHtml(sensor.lastcheck) || null,
       fetched_at: fetchedAt,
       error: null,
     };

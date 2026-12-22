@@ -687,17 +687,11 @@
       setField("probe-drawer-prtg-status", pd.status_text || pd.state || "-");
       setField(
         "probe-drawer-uptime",
-        typeof pd.uptime_pct === "number"
-          ? `${pd.uptime_pct.toFixed(2)}%${pd.uptime_raw ? ` (${pd.uptime_raw})` : ""}`
-          : pd.uptime_raw || "-",
+        typeof pd.uptime_pct === "number" ? `${pd.uptime_pct.toFixed(2)}%` : "-",
       );
       setField(
         "probe-drawer-prtg-downtime",
-        pd.downtime_raw
-          ? pd.downtime_raw
-          : typeof pd.downtime_pct === "number"
-            ? `${pd.downtime_pct.toFixed(2)}%`
-            : "-",
+        typeof pd.downtime_pct === "number" ? `${pd.downtime_pct.toFixed(2)}%` : "-",
       );
       setField(
         "probe-drawer-prtg-response",
@@ -777,10 +771,13 @@
       typeof sum.unpointed === "number" ? sum.unpointed : countOf((w) => w.visibility === "unpointed");
     const isSiteError = (w) => {
       const pd = w && w.prtg_domain && typeof w.prtg_domain === "object" ? w.prtg_domain : null;
-      if (pd) {
+      if (pd && pd.monitored) {
         return pd.state === "down" || pd.state === "warning";
       }
-      return Boolean(w && w.http_error);
+      if (w && w.uptime_source === "origin") {
+        return Number(w.total_checks || 0) > 0 && w.is_up === false;
+      }
+      return false;
     };
     const errorTotal = countOf(isSiteError);
 
@@ -1042,6 +1039,42 @@
         if (pd.group) metaParts.push(pd.group);
         subLine.textContent = metaParts.join(" · ");
         uptimeBtn.appendChild(subLine);
+      } else if (w.uptime_source === "origin" && w.internal_ip) {
+        const totalChecks = Number(w.total_checks || 0);
+        if (totalChecks > 0) {
+          const pctText =
+            typeof w.probe_uptime_pct === "number"
+              ? `${w.probe_uptime_pct.toFixed(2)}%`
+              : typeof w.uptime_pct === "number"
+                ? `${w.uptime_pct.toFixed(2)}%`
+                : "-";
+          const rtText = formatResponseTimeMs(w.last_latency_ms);
+          const mainText = rtText ? `${pctText} · ${rtText}` : pctText;
+          if (w.is_up === false) {
+            upPill.className = "pill vis-pill vis-error mono";
+            upPill.textContent = `Down · ${mainText}`;
+          } else {
+            upPill.className = "pill pill-ok mono";
+            upPill.textContent = mainText;
+          }
+          uptimeBtn.appendChild(upPill);
+          const subLine = document.createElement("div");
+          subLine.className = "uptime-meta mono";
+          subLine.textContent = `Origin · ${w.internal_ip}`;
+          uptimeBtn.appendChild(subLine);
+        } else {
+          upPill.className = "pill vis-pill vis-unpointed mono";
+          upPill.textContent = "Checking...";
+          uptimeBtn.appendChild(upPill);
+          const subLine = document.createElement("div");
+          subLine.className = "uptime-meta mono";
+          subLine.textContent = "Origin · Checking...";
+          uptimeBtn.appendChild(subLine);
+        }
+      } else if (vis === "unpointed" || w.uptime_source === "unpointed") {
+        upPill.className = "pill vis-pill vis-unpointed mono";
+        upPill.textContent = "Unpointed · No DNS";
+        uptimeBtn.appendChild(upPill);
       } else if (pd && pd.state === "unconfigured") {
         upPill.className = "pill vis-pill vis-unpointed mono";
         upPill.textContent = "PRTG Off";

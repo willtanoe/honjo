@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { PrismaClient } from "@prisma/client";
 import { createAdminServer } from "./admin-server.ts";
 import { hasAdminUserInDb } from "./api/admin/auth.ts";
+import { runInternalOriginProbeCycle } from "./api/admin/websites.ts";
 import { PrismaAgentRepository, type PrismaClientLike } from "./db/repository.ts";
 import { validatePublicUrl } from "./engine/enrollment/service.ts";
 import { DirectHttpLlmClient, type LlmProviderClient } from "./engine/llm/client.ts";
@@ -317,12 +318,51 @@ async function main(): Promise<void> {
     console.warn("[honjo-hub] HONJO_RELEASE_SIGNING_PRIVATE_KEY_* is not set; agent canary self-update manifests are disabled (fail-closed).");
   }
 
+  const rawOriginInterval = Number.parseInt(
+    process.env["HONJO_ORIGIN_PROBE_INTERVAL_SECS"]?.trim() ?? "60",
+    10,
+  );
+  const originIntervalSecs = Number.isFinite(rawOriginInterval) && rawOriginInterval >= 15
+    ? rawOriginInterval
+    : 60;
+  let originProbeTimer: NodeJS.Timeout | null = null;
+  let originProbeInitialTimer: NodeJS.Timeout | null = null;
+  let originProbeInFlight = false;
+  if (process.env["NODE_ENV"] !== "test") {
+    const runOriginCycle = (): void => {
+      if (originProbeInFlight) return;
+      originProbeInFlight = true;
+      void runInternalOriginProbeCycle(repository)
+        .catch((err) => {
+          console.warn(
+            "[honjo-hub] internal origin check error:",
+            err instanceof Error ? err.message : err,
+          );
+        })
+        .finally(() => {
+          originProbeInFlight = false;
+        });
+    };
+    originProbeInitialTimer = setTimeout(runOriginCycle, 5000);
+    originProbeInitialTimer.unref();
+    originProbeTimer = setInterval(runOriginCycle, originIntervalSecs * 1000);
+    originProbeTimer.unref();
+  }
+
   let shuttingDown = false;
   const shutdown = async (signal: string): Promise<void> => {
     if (shuttingDown) {
       return;
     }
     shuttingDown = true;
+    if (originProbeInitialTimer) {
+      clearTimeout(originProbeInitialTimer);
+      originProbeInitialTimer = null;
+    }
+    if (originProbeTimer) {
+      clearInterval(originProbeTimer);
+      originProbeTimer = null;
+    }
     console.log(`[honjo-hub] received ${signal}, shutting down...`);
     await Promise.all([closeServer(agentServer), closeServer(adminServer)]);
     await prisma.$disconnect();

@@ -8,6 +8,7 @@ import {
   buildDomainSensorIndex,
   normalizeDomainTarget,
   PrtgDomainUptimeService,
+  stripPrtgHtml,
 } from "../src/engine/prtg/domain-service.ts";
 
 describe("PRTG per-domain PROBE_DC uptime resolver", () => {
@@ -20,6 +21,10 @@ describe("PRTG per-domain PROBE_DC uptime resolver", () => {
     assert.equal(parsePrtgResponseMs(""), null);
     assert.equal(normalizeDomainTarget("https://beee.telkomuniversity.ac.id/path?x=1"), "beee.telkomuniversity.ac.id");
     assert.equal(normalizeDomainTarget("bms.telkomuniversity.ac.id:443"), "bms.telkomuniversity.ac.id");
+    assert.equal(
+      stripPrtgHtml('22/12/2026 14.20.17 <span class="percent">[194 s ago]</span>'),
+      "22/12/2026 14.20.17 [194 s ago]",
+    );
   });
 
   it("joins PROBE_DC devices and HTTP sensors with priority (non-paused > HTTP Transaction > highest objid)", () => {

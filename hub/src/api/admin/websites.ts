@@ -72,7 +72,7 @@ export interface WebsiteInventoryEntry extends WebsiteVisibilityProbe, WebsiteUp
   readonly cert_file: string | null;
   readonly stack: WebsiteAppStackInfo | null;
   readonly http_error: boolean;
-  readonly uptime_source: "prtg" | "prtg-domain";
+  readonly uptime_source: "prtg" | "prtg-domain" | "origin" | "unpointed";
   readonly probe_uptime_pct: number | null;
   readonly prtg_uptime: PrtgHostUptimeInfo;
   readonly prtg_domain: PrtgDomainUptimeInfo;
@@ -979,6 +979,109 @@ function buildProbeFromCacheOrStats(
   };
 }
 
+export async function runInternalOriginProbeCycle(
+  repository: HubRepository,
+  options?: {
+    readonly fetchFn?: ProbeFetchFn;
+    readonly now?: () => number;
+    readonly concurrency?: number;
+    readonly delayMs?: number;
+    readonly prtgDomainUptimeProvider?: PrtgDomainUptimeProvider;
+  },
+): Promise<{ readonly checked: number; readonly recorded: number }> {
+  const assets = await repository.listAssetNodes();
+  const domainKeys: string[] = [];
+  const seen = new Set<string>();
+  for (const asset of assets) {
+    for (const d of asset.domains) {
+      const key = d.domain.trim().toLowerCase();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      domainKeys.push(key);
+    }
+  }
+  if (domainKeys.length === 0) {
+    return { checked: 0, recorded: 0 };
+  }
+
+  const prtgDomainProvider = options?.prtgDomainUptimeProvider ?? getDefaultPrtgDomainService();
+  const [statsMap, prtgDomainMap] = await Promise.all([
+    repository.getWebsiteProbeStatsMap
+      ? repository.getWebsiteProbeStatsMap(domainKeys).catch(() => new Map<string, WebsiteProbeStatsRecord>())
+      : Promise.resolve(new Map<string, WebsiteProbeStatsRecord>()),
+    prtgDomainProvider
+      .getDomainUptimeMap(domainKeys, { ...(options?.now ? { now: options.now } : {}) })
+      .catch(() => new Map<string, PrtgDomainUptimeInfo>()),
+  ]);
+
+  // Tier 2 targets ONLY: not monitored in PRTG, NOT unpointed, and has a valid RFC1918 internal_ip.
+  // Never touches public_ip or Cloudflare.
+  const targets: Array<{ domain: string; internalIp: string; publicIp: string | null }> = [];
+  for (const domain of domainKeys) {
+    const pd = prtgDomainMap.get(domain);
+    if (pd?.monitored) continue;
+    const stats = statsMap.get(domain);
+    const internalIp = stats?.internalIp ?? null;
+    if (!internalIp || !isAllowedInternalProbeIp(internalIp)) continue;
+    targets.push({ domain, internalIp, publicIp: stats?.publicIp ?? null });
+  }
+  if (targets.length === 0) {
+    return { checked: 0, recorded: 0 };
+  }
+
+  let recorded = 0;
+  const checkedAt = new Date((options?.now ?? Date.now)());
+  const concurrency = options?.concurrency ?? getConfiguredProbeConcurrency();
+  const delayMs = options?.delayMs ?? getConfiguredProbeDelayMs();
+
+  await mapWithConcurrency(
+    targets,
+    concurrency,
+    async (target) => {
+      const startMs = Date.now();
+      let isUp = false;
+      let statusCode: number | null = null;
+      let latencyMs: number | null = null;
+      let errorMessage: string | null = null;
+      try {
+        const res = await runHttpProbeOnce(
+          "http",
+          target.domain,
+          target.internalIp,
+          4,
+          options?.fetchFn,
+        );
+        latencyMs = Math.max(0, Date.now() - startMs);
+        statusCode = res.status;
+        // Origin HTTP < 500 (including 200, 301, 302, 401, 403) means OpenLiteSpeed/PHP responded normally.
+        isUp = res.status >= 100 && res.status < 500;
+        errorMessage = isUp ? null : `Origin HTTP ${res.status}`;
+      } catch (err) {
+        isUp = false;
+        errorMessage = describeFetchError(err);
+      }
+      if (repository.recordWebsiteProbe) {
+        await repository.recordWebsiteProbe(
+          {
+            domain: target.domain,
+            isUp,
+            statusCode,
+            latencyMs,
+            errorMessage,
+            publicIp: target.publicIp,
+            internalIp: target.internalIp,
+          },
+          checkedAt,
+        );
+        recorded += 1;
+      }
+    },
+    delayMs,
+  );
+
+  return { checked: targets.length, recorded };
+}
+
 export async function runWebsiteProbeCycle(
   repository: HubRepository,
   options?: Omit<ListWebsitesOptions, "refresh">,
@@ -1373,26 +1476,55 @@ export async function handleListWebsites(
     const prtgDomain =
       prtgDomainMap.get(entry.domain.trim().toLowerCase()) ?? makeUnconfiguredDomainUptime();
     const prtgUptime = prtgMap.get(entry.node_id) ?? makeUnconfiguredPrtgUptime();
+    const resolvedPublicIp = probe.public_ip ?? stats?.publicIp ?? null;
+    const resolvedInternalIp = probe.internal_ip ?? stats?.internalIp ?? null;
+    const isUnpointed = probe.visibility === "unpointed" && !resolvedPublicIp && !resolvedInternalIp;
+    const isOriginEligible =
+      !prtgDomain.monitored &&
+      !isUnpointed &&
+      Boolean(resolvedInternalIp && isAllowedInternalProbeIp(resolvedInternalIp));
     const isPrtgDomainError =
       prtgDomain.state === "down" || prtgDomain.state === "warning";
+    const isOriginError =
+      isOriginEligible && summary.total_checks > 0 && summary.is_up === false;
     const isLegacyHostDown =
       !prtgDomain.monitored &&
+      !isOriginEligible &&
       prtgProvider !== null &&
       (prtgUptime.status === "error" ||
         (prtgUptime.status === "ok" &&
           typeof prtgUptime.sensor_status === "string" &&
           /\bdown\b/i.test(prtgUptime.sensor_status)));
-    // Error count comes strictly from per-domain PRTG sensors (never legacy HTTP 520 or host uptime).
-    const httpError = isPrtgDomainError || isLegacyHostDown;
+    // Error count: PRTG domain down/warning OR non-PRTG internal-origin down. Never unpointed or Cloudflare 520.
+    const httpError = prtgDomain.monitored
+      ? isPrtgDomainError
+      : isUnpointed
+        ? false
+        : isOriginError || isLegacyHostDown;
+    const uptimeSource: WebsiteInventoryEntry["uptime_source"] = prtgDomain.monitored
+      ? "prtg-domain"
+      : prtgProvider && !prtgDomain.configured
+        ? "prtg"
+        : isOriginEligible
+          ? "origin"
+          : isUnpointed
+            ? "unpointed"
+            : "prtg-domain";
     return {
       ...entry,
       ...probe,
-      public_ip: probe.public_ip ?? stats?.publicIp ?? null,
-      internal_ip: probe.internal_ip ?? stats?.internalIp ?? null,
+      public_ip: resolvedPublicIp,
+      internal_ip: resolvedInternalIp,
       ...summary,
-      uptime_pct: prtgDomain.configured ? prtgDomain.uptime_pct : prtgUptime.uptime_pct,
+      uptime_pct: prtgDomain.monitored
+        ? prtgDomain.uptime_pct
+        : prtgProvider && !prtgDomain.configured
+          ? prtgUptime.uptime_pct
+          : isOriginEligible
+            ? summary.uptime_pct
+            : prtgUptime.uptime_pct,
       probe_uptime_pct: summary.uptime_pct,
-      uptime_source: prtgProvider && !prtgDomain.configured ? "prtg" : "prtg-domain",
+      uptime_source: uptimeSource,
       prtg_domain: prtgDomain,
       prtg_uptime: prtgUptime,
       http_error: httpError,

@@ -11,6 +11,7 @@ import {
   isValidHostname,
   probeWebsiteVisibility,
   resetVisibilityCache,
+  runInternalOriginProbeCycle,
   runWebsiteProbeCycle,
 } from "../src/api/admin/websites.ts";
 import { InMemoryAgentRepository } from "../src/db/repository.ts";
@@ -805,5 +806,82 @@ describe("Website DNS & HTTP visibility probe", () => {
     assert.equal(indexTs.includes("Recent HTTP Checks"), false);
     assert.equal(appJs.includes("DNS & HTTP Probe"), false);
     assert.equal(appJs.includes("probe-drawer-history-tbody"), false);
+  });
+
+  it("probes non-PRTG domains via internal_ip only and skips unpointed without counting as Error", async () => {
+    const repo = new InMemoryAgentRepository();
+    await repo.recordTelemetry(
+      { nodeId: "webhost-hybrid", certFingerprintSha256: "EE:88" },
+      {
+        schema_version: "1.0.0",
+        collected_at: new Date().toISOString(),
+        agent_version: "0.2.15",
+        os_info: {
+          hostname: "webhost-hybrid",
+          distro: "AlmaLinux",
+          version: "9.4",
+          kernel: "5.14.0",
+          arch: "x86_64",
+          uptime_seconds: 100,
+        },
+        domains: [
+          {
+            domain: "origin-site.example.test",
+            docroot: "/home/origin-site.example.test/public_html",
+            web_server: "lsws",
+            runtime_version: "lsphp83",
+            vhost_config_path: "/usr/local/lsws/conf/vhosts/origin-site.example.test/vhconf.conf",
+          },
+          {
+            domain: "unpointed-site.example.test",
+            docroot: "/home/unpointed-site.example.test/public_html",
+            web_server: "lsws",
+            runtime_version: "lsphp83",
+            vhost_config_path: "/usr/local/lsws/conf/vhosts/unpointed-site.example.test/vhconf.conf",
+          },
+        ],
+        os_packages: [],
+        webroot_deltas: [],
+        persistence: { cron_entries: [], systemd_units: [] },
+        collector_warnings: [],
+      },
+    );
+
+    // Seed DNS stats for origin-site (public + internal IP), none for unpointed-site
+    await repo.recordWebsiteProbe({
+      domain: "origin-site.example.test",
+      isUp: true,
+      statusCode: 200,
+      latencyMs: 12,
+      errorMessage: null,
+      publicIp: "104.21.10.20",
+      internalIp: "10.252.244.55",
+    });
+
+    const probedUrls: string[] = [];
+    const summary = await runInternalOriginProbeCycle(repo, {
+      delayMs: 0,
+      fetchFn: async (url) => {
+        probedUrls.push(url);
+        return { status: 301, headers: { get: () => "https://origin-site.example.test/" } };
+      },
+    });
+    assert.equal(summary.checked, 1);
+    assert.equal(summary.recorded, 1);
+    assert.equal(probedUrls.length, 1);
+    assert.equal(probedUrls[0], "http://origin-site.example.test");
+
+    const listRes = await handleListWebsites(repo, undefined, {});
+    const body = listRes.body as {
+      summary: { error: number };
+      websites: Array<{ domain: string; uptime_source: string; http_error: boolean }>;
+    };
+    const originEntry = body.websites.find((w) => w.domain === "origin-site.example.test");
+    const unpointedEntry = body.websites.find((w) => w.domain === "unpointed-site.example.test");
+    assert.equal(body.summary.error, 0);
+    assert.equal(originEntry?.uptime_source, "origin");
+    assert.equal(originEntry?.http_error, false);
+    assert.equal(unpointedEntry?.uptime_source, "unpointed");
+    assert.equal(unpointedEntry?.http_error, false);
   });
 });
