@@ -459,7 +459,7 @@ describe("Website DNS & HTTP visibility probe", () => {
       userId: "content-1",
       username: "content-1",
       role: "content" as const,
-      allAccess: false,
+      allAccess: true,
       allowedNodeIds: [],
       allowedDomains: [],
       authMethod: "session" as const,

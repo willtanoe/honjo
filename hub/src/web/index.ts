@@ -681,6 +681,8 @@ export function renderOperationalConsoleHtml(cspNonce?: string): string {
               <span>Active account</span>
             </label>
 
+            <div id="user-modal-error" class="login-error" role="alert" hidden></div>
+
             <div class="drawer-actions">
               <button id="btn-user-cancel" type="button" class="btn btn-ghost btn-sm">Cancel</button>
               <button type="submit" class="btn btn-primary btn-sm">Save User</button>

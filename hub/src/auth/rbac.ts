@@ -74,7 +74,7 @@ export function getEffectiveScope(identity: VerifiedAdminIdentity): EffectiveUse
       ? identity.role
       : null;
   const allAccess =
-    role === "admin" || role === "content"
+    role === "admin"
       ? true
       : role !== null && identity.allAccess === true;
   return {

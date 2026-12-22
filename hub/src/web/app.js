@@ -1129,7 +1129,12 @@
 
       const roleTd = document.createElement("td");
       const rolePill = document.createElement("span");
-      rolePill.className = u.role === "admin" ? "pill pill-ok mono" : "pill mono";
+      rolePill.className =
+        u.role === "admin"
+          ? "pill pill-ok mono"
+          : u.role === "content"
+            ? "pill badge-drift mono"
+            : "pill mono";
       rolePill.textContent = u.role;
       roleTd.appendChild(rolePill);
       tr.appendChild(roleTd);
@@ -1218,6 +1223,11 @@
     }
     if (el("user-role")) el("user-role").value = user ? user.role : "viewer";
     if (el("user-all-access")) el("user-all-access").checked = Boolean(user && user.all_access);
+    const modalErr = el("user-modal-error");
+    if (modalErr) {
+      modalErr.hidden = true;
+      modalErr.textContent = "";
+    }
     if (el("user-nodes")) {
       el("user-nodes").value = user && Array.isArray(user.allowed_node_ids) ? user.allowed_node_ids.join(", ") : "";
     }
@@ -1264,6 +1274,11 @@
       payload.password = pw;
     }
     setError(null);
+    const modalErr = el("user-modal-error");
+    if (modalErr) {
+      modalErr.hidden = true;
+      modalErr.textContent = "";
+    }
     try {
       if (state.editingUserId) {
         await apiCall(`/api/admin/users/${encodeURIComponent(state.editingUserId)}`, {
@@ -1280,7 +1295,13 @@
       closeUserModal();
       await loadUsers();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save user");
+      const msg = err instanceof Error ? err.message : "Failed to save user";
+      if (modalErr) {
+        modalErr.textContent = msg;
+        modalErr.hidden = false;
+      } else {
+        setError(msg);
+      }
     }
   }
 

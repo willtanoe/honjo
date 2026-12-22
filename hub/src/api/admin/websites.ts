@@ -1051,7 +1051,6 @@ export async function handleGetWebsiteProbes(
   if (
     effectiveScope &&
     effectiveScope.role !== "admin" &&
-    effectiveScope.role !== "content" &&
     !effectiveScope.allAccess &&
     identity &&
     !canAccessDomain(identity, matchedNodeId, domain)

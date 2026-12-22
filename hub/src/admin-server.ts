@@ -523,7 +523,7 @@ export function createAdminServer(config: AdminServerConfig): HttpServer {
             };
           }
         }
-        if (admin && (req.method === "POST" || req.method === "PATCH" || req.method === "DELETE")) {
+        if (admin && (req.method === "POST" || req.method === "PATCH" || req.method === "PUT" || req.method === "DELETE")) {
           if (!csrfValid) {
             writeJson(res, 403, {
               error: "csrf_rejected",
@@ -540,7 +540,7 @@ export function createAdminServer(config: AdminServerConfig): HttpServer {
 
       let parsedBody: unknown = null;
       if (
-        (req.method === "POST" || req.method === "PATCH") &&
+        (req.method === "POST" || req.method === "PATCH" || req.method === "PUT") &&
         pathname !== "/api/admin/auth/login" &&
         pathname !== "/api/admin/auth/logout"
       ) {

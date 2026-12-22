@@ -100,7 +100,12 @@ export async function handleCreateUser(
   }
 
   const role = roleRaw as UserRole;
-  const allAccess = role === "admin" || role === "content" ? true : body["all_access"] === true;
+  const allAccess =
+    role === "admin"
+      ? true
+      : role === "content"
+        ? body["all_access"] !== false
+        : body["all_access"] === true;
   const isActive = body["is_active"] !== false;
   const allowedNodeIds = parseStringArray(body["allowed_node_ids"]);
   const allowedDomains = parseStringArray(body["allowed_domains"]);
@@ -158,7 +163,7 @@ export async function handleUpdateUser(
   if (!VALID_USER_ROLES.has(nextRoleRaw)) {
     return {
       statusCode: 400,
-      body: { error: "invalid_role", message: "Role must be admin, operator, or viewer." },
+      body: { error: "invalid_role", message: "Role must be admin, operator, content, or viewer." },
     };
   }
   const nextRole = nextRoleRaw as UserRole;

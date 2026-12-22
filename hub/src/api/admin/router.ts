@@ -166,7 +166,7 @@ export async function routeAdminApiRequest(
     return handleCreateUser(admin, parsedBody, deps.repository);
   }
   const userMatch = USER_ID_REGEX.exec(pathname);
-  if (userMatch?.[1] && method === "PATCH") {
+  if (userMatch?.[1] && (method === "PATCH" || method === "PUT")) {
     const userId = safeDecodeURIComponent(userMatch[1]);
     if (userId === null) {
       return { statusCode: 400, body: { error: "invalid_path_encoding" } };

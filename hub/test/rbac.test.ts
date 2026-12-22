@@ -752,4 +752,158 @@ describe("Multi-User RBAC & viewer Chat sandbox", () => {
       await close(server);
     }
   });
+
+  it("enforces scoped content access, PUT user updates, disabled account revocation, and 4-role matrix", async () => {
+    const repo = new InMemoryAgentRepository();
+    await repo.recordTelemetry(
+      { nodeId: "webhost-m1", certFingerprintSha256: "CC:11" },
+      {
+        schema_version: "1.0.0",
+        collected_at: new Date().toISOString(),
+        agent_version: "0.2.15",
+        os_info: {
+          hostname: "webhost-m1",
+          distro: "AlmaLinux",
+          version: "9.4",
+          kernel: "5.14.0",
+          arch: "x86_64",
+          uptime_seconds: 1000,
+        },
+        domains: [
+          {
+            domain: "allowed.example.test",
+            docroot: "/home/allowed.example.test/public_html",
+            web_server: "lsws",
+            runtime_version: "lsphp83",
+            vhost_config_path: "/usr/local/lsws/conf/vhosts/allowed.example.test/vhconf.conf",
+          },
+          {
+            domain: "blocked.example.test",
+            docroot: "/home/blocked.example.test/public_html",
+            web_server: "lsws",
+            runtime_version: "lsphp83",
+            vhost_config_path: "/usr/local/lsws/conf/vhosts/blocked.example.test/vhconf.conf",
+          },
+        ],
+        os_packages: [],
+        webroot_deltas: [],
+        persistence: { cron_entries: [], systemd_units: [] },
+        collector_warnings: [],
+      },
+    );
+
+    const server = createAdminServer({
+      adminToken: "admin-token-matrix-test-1234",
+      adminUser: "root-admin",
+      adminPassword: "root-password-1234",
+      repository: repo,
+      signer: makeSigner(),
+      llmClient: mockLlm,
+    });
+    const baseUrl = await listen(server);
+    try {
+      const adminHeaders = {
+        authorization: "Bearer admin-token-matrix-test-1234",
+        "content-type": "application/json",
+        origin: baseUrl,
+      };
+
+      // Create scoped content user (all_access: false, only allowed.example.test)
+      const createRes = await fetch(`${baseUrl}/api/admin/users`, {
+        method: "POST",
+        headers: adminHeaders,
+        body: JSON.stringify({
+          username: "content-scoped",
+          password: "password-1234",
+          role: "content",
+          all_access: false,
+          allowed_node_ids: [],
+          allowed_domains: ["allowed.example.test"],
+          is_active: true,
+        }),
+      });
+      assert.equal(createRes.status, 201);
+      const createdBody = (await createRes.json()) as {
+        user: { id: string; role: string; all_access: boolean; allowed_domains: string[] };
+      };
+      assert.equal(createdBody.user.role, "content");
+      assert.equal(createdBody.user.all_access, false);
+      assert.deepEqual(createdBody.user.allowed_domains, ["allowed.example.test"]);
+
+      // Verify getEffectiveScope does NOT force allAccess=true for scoped content
+      const scopedIdentity = {
+        adminId: createdBody.user.id,
+        userId: createdBody.user.id,
+        username: "content-scoped",
+        role: "content" as const,
+        allAccess: false,
+        allowedNodeIds: [],
+        allowedDomains: ["allowed.example.test"],
+        authMethod: "session" as const,
+      };
+      assert.equal(getEffectiveScope(scopedIdentity).allAccess, false);
+      assert.equal(canAccessDomain(scopedIdentity, "webhost-m1", "allowed.example.test"), true);
+      assert.equal(canAccessDomain(scopedIdentity, "webhost-m1", "blocked.example.test"), false);
+
+      // Login as scoped content user
+      const loginRes = await login(baseUrl, "content-scoped", "password-1234");
+      assert.equal(loginRes.status, 200);
+      const contentHeaders = {
+        cookie: loginRes.cookie,
+        "content-type": "application/json",
+        origin: baseUrl,
+      };
+
+      // Route-level 403 guards for content role
+      for (const path of [
+        "/api/admin/users",
+        "/api/admin/health",
+        "/api/admin/itop/assets",
+        "/api/admin/reports",
+      ]) {
+        const res = await fetch(`${baseUrl}${path}`, { headers: contentHeaders });
+        assert.equal(res.status, 403, `content must get 403 on ${path}`);
+      }
+
+      // Scoped content only sees allowed.example.test in websites and probes
+      const websitesRes = await fetch(`${baseUrl}/api/admin/websites`, { headers: contentHeaders });
+      assert.equal(websitesRes.status, 200);
+      const websitesBody = (await websitesRes.json()) as { websites: Array<{ domain: string }> };
+      assert.deepEqual(
+        websitesBody.websites.map((w) => w.domain),
+        ["allowed.example.test"],
+      );
+
+      const probeAllowed = await fetch(
+        `${baseUrl}/api/admin/websites/allowed.example.test/probes`,
+        { headers: contentHeaders },
+      );
+      assert.equal(probeAllowed.status, 200);
+      const probeBlocked = await fetch(
+        `${baseUrl}/api/admin/websites/blocked.example.test/probes`,
+        { headers: contentHeaders },
+      );
+      assert.equal(probeBlocked.status, 403);
+
+      // PUT alias works for updating user & disabling account immediately revokes active session
+      const disableRes = await fetch(`${baseUrl}/api/admin/users/${createdBody.user.id}`, {
+        method: "PUT",
+        headers: adminHeaders,
+        body: JSON.stringify({ is_active: false }),
+      });
+      assert.equal(disableRes.status, 200);
+      const disabledBody = (await disableRes.json()) as { user: { is_active: boolean } };
+      assert.equal(disabledBody.user.is_active, false);
+
+      // Existing session is now rejected (401)
+      const afterDisableMe = await fetch(`${baseUrl}/api/admin/me`, { headers: contentHeaders });
+      assert.equal(afterDisableMe.status, 401);
+
+      // Re-login while disabled is rejected (401)
+      const disabledLogin = await login(baseUrl, "content-scoped", "password-1234");
+      assert.equal(disabledLogin.status, 401);
+    } finally {
+      await close(server);
+    }
+  });
 });
