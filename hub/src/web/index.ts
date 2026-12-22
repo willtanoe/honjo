@@ -553,12 +553,60 @@ export function renderOperationalConsoleHtml(cspNonce?: string): string {
                 <th>PHP</th>
                 <th>DOCROOT</th>
                 <th>SSL</th>
+                <th>UPTIME</th>
                 <th>ACTIONS</th>
               </tr>
             </thead>
             <tbody id="website-tbody"></tbody>
           </table>
         </div>
+      </div>
+
+      <div id="website-probe-drawer" class="drawer-backdrop" hidden>
+        <aside class="drawer-panel" role="dialog" aria-modal="true" aria-labelledby="website-probe-drawer-title">
+          <div class="drawer-head">
+            <div>
+              <div class="section-label">Uptime &amp; DNS Probe</div>
+              <h3 id="website-probe-drawer-title" class="drawer-title mono">-</h3>
+              <div id="website-probe-drawer-sub" class="drawer-sub mono"></div>
+            </div>
+            <button id="btn-website-probe-close" type="button" class="icon-btn" aria-label="Close probe drawer">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></svg>
+            </button>
+          </div>
+          <div class="drawer-body">
+            <section class="drawer-section" aria-labelledby="website-probe-meta-heading">
+              <h4 id="website-probe-meta-heading" class="section-label">DNS &amp; Status</h4>
+              <dl class="kv drawer-kv">
+                <div><dt>Public IP</dt><dd id="probe-drawer-public-ip" class="mono">-</dd></div>
+                <div><dt>Internal IP</dt><dd id="probe-drawer-internal-ip" class="mono">-</dd></div>
+                <div><dt>App Stack</dt><dd id="probe-drawer-stack" class="mono">-</dd></div>
+                <div><dt>Uptime</dt><dd id="probe-drawer-uptime" class="mono">-</dd></div>
+                <div><dt>Last Checked</dt><dd id="probe-drawer-last-checked" class="mono">-</dd></div>
+                <div><dt>Status Since</dt><dd id="probe-drawer-status-since" class="mono">-</dd></div>
+                <div><dt>Last Down</dt><dd id="probe-drawer-last-down" class="mono">-</dd></div>
+              </dl>
+            </section>
+            <section class="drawer-section" aria-labelledby="website-probe-history-heading">
+              <h4 id="website-probe-history-heading" class="section-label">Recent Checks</h4>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Date &amp; Time</th>
+                      <th>Status</th>
+                      <th>Latency (ms)</th>
+                    </tr>
+                  </thead>
+                  <tbody id="probe-drawer-history-tbody"></tbody>
+                </table>
+              </div>
+            </section>
+          </div>
+          <div class="drawer-footer">
+            <button id="btn-website-probe-footer-close" type="button" class="btn btn-ghost">Close</button>
+          </div>
+        </aside>
       </div>
     </section>
 

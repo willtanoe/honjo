@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "node:test";
 import {
+  handleGetWebsiteProbes,
   handleListWebsites,
   isLocalPlaceholderDomain,
   isPrivateIp,
   isValidHostname,
   probeWebsiteVisibility,
   resetVisibilityCache,
+  runWebsiteProbeCycle,
 } from "../src/api/admin/websites.ts";
 import { InMemoryAgentRepository } from "../src/db/repository.ts";
 
@@ -370,5 +372,125 @@ describe("Website DNS & HTTP visibility probe", () => {
       body.websites.map((w) => w.domain),
       ["allowed.example.test"],
     );
+  });
+
+  it("classifies split-horizon DNS as public and internal-only DNS as internal", async () => {
+    const split = await probeWebsiteVisibility("portal.example.test", true, {
+      refresh: true,
+      publicDnsLookup: async () => ({ address: "93.184.216.34", family: 4 }),
+      internalDnsLookup: async () => ({ address: "10.252.244.10", family: 4 }),
+      fetchFn: async () => ({ status: 200, headers: { get: () => null } }),
+    });
+    assert.equal(split.visibility, "public");
+    assert.equal(split.public_ip, "93.184.216.34");
+    assert.equal(split.internal_ip, "10.252.244.10");
+    assert.equal(split.resolved_ip, "93.184.216.34");
+
+    const internalOnly = await probeWebsiteVisibility("intranet.example.test", false, {
+      refresh: true,
+      publicDnsLookup: async () => {
+        const err = new Error("ENOTFOUND") as Error & { code?: string };
+        err.code = "ENOTFOUND";
+        throw err;
+      },
+      internalDnsLookup: async () => ({ address: "10.252.244.20", family: 4 }),
+      fetchFn: async () => {
+        throw new Error("should not HTTP probe internal-only domain");
+      },
+    });
+    assert.equal(internalOnly.visibility, "internal");
+    assert.equal(internalOnly.public_ip, null);
+    assert.equal(internalOnly.internal_ip, "10.252.244.20");
+    assert.equal(internalOnly.http_status, null);
+  });
+
+  it("records timestamped uptime history and allows content role to read probes", async () => {
+    const repo = new InMemoryAgentRepository();
+    await repo.recordTelemetry(
+      { nodeId: "webhost-probe", certFingerprintSha256: "AA:99" },
+      {
+        schema_version: "1.0.0",
+        collected_at: new Date().toISOString(),
+        agent_version: "0.2.15",
+        os_info: {
+          hostname: "webhost-probe",
+          distro: "AlmaLinux",
+          version: "9.4",
+          kernel: "5.14.0",
+          arch: "x86_64",
+          uptime_seconds: 100,
+        },
+        domains: [
+          {
+            domain: "uptime.example.test",
+            docroot: "/home/uptime.example.test/public_html",
+            web_server: "lsws",
+            runtime_version: "lsphp83",
+            vhost_config_path: "/usr/local/lsws/conf/vhosts/uptime.example.test/vhconf.conf",
+          },
+        ],
+        os_packages: [],
+        webroot_deltas: [],
+        persistence: { cron_entries: [], systemd_units: [] },
+        collector_warnings: [],
+      },
+    );
+
+    const t1 = Date.parse("2026-12-22T01:00:00.000Z");
+    const t2 = Date.parse("2026-12-22T01:01:00.000Z");
+    await runWebsiteProbeCycle(repo, {
+      now: () => t1,
+      publicDnsLookup: async () => ({ address: "93.184.216.34", family: 4 }),
+      internalDnsLookup: async () => ({ address: "10.252.244.30", family: 4 }),
+      fetchFn: async () => ({ status: 200, headers: { get: () => null } }),
+    });
+    await runWebsiteProbeCycle(repo, {
+      now: () => t2,
+      publicDnsLookup: async () => ({ address: "93.184.216.34", family: 4 }),
+      internalDnsLookup: async () => ({ address: "10.252.244.30", family: 4 }),
+      fetchFn: async () => ({ status: 502, headers: { get: () => null } }),
+    });
+
+    const contentIdentity = {
+      adminId: "content-1",
+      userId: "content-1",
+      username: "content-1",
+      role: "content" as const,
+      allAccess: false,
+      allowedNodeIds: [],
+      allowedDomains: [],
+      authMethod: "session" as const,
+    };
+
+    const probeRes = await handleGetWebsiteProbes(repo, "uptime.example.test", contentIdentity);
+    assert.equal(probeRes.statusCode, 200);
+    const body = probeRes.body as {
+      domain: string;
+      public_ip: string | null;
+      internal_ip: string | null;
+      total_checks: number;
+      ok_checks: number;
+      uptime_pct: number | null;
+      is_up: boolean | null;
+      last_checked_at: string | null;
+      status_since: string | null;
+      last_down_at: string | null;
+      last_down_reason: string | null;
+      logs: Array<{ checked_at: string; is_up: boolean; status_code: number | null }>;
+    };
+    assert.equal(body.domain, "uptime.example.test");
+    assert.equal(body.public_ip, "93.184.216.34");
+    assert.equal(body.internal_ip, "10.252.244.30");
+    assert.equal(body.total_checks, 2);
+    assert.equal(body.ok_checks, 1);
+    assert.equal(body.uptime_pct, 50);
+    assert.equal(body.is_up, false);
+    assert.equal(body.last_checked_at, new Date(t2).toISOString());
+    assert.equal(body.status_since, new Date(t2).toISOString());
+    assert.equal(body.last_down_at, new Date(t2).toISOString());
+    assert.match(body.last_down_reason ?? "", /502/);
+    assert.equal(body.logs.length, 2);
+    assert.equal(body.logs[0]?.status_code, 502);
+    assert.equal(body.logs[1]?.status_code, 200);
   });
 });

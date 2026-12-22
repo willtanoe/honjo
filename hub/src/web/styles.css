@@ -3849,3 +3849,26 @@ textarea:disabled {
   0% { background-position: -140px 0; }
   100% { background-position: 140px 0; }
 }
+
+.uptime-cell-btn {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  text-align: left;
+  color: inherit;
+}
+
+.uptime-cell-btn:hover .pill {
+  filter: brightness(1.06);
+}
+
+.uptime-meta {
+  font-size: 11px;
+  line-height: 1.25;
+  color: var(--text-muted, #6b7280);
+}

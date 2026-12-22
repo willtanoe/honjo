@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { PrismaClient } from "@prisma/client";
 import { createAdminServer } from "./admin-server.ts";
 import { hasAdminUserInDb } from "./api/admin/auth.ts";
+import { runWebsiteProbeCycle } from "./api/admin/websites.ts";
 import { PrismaAgentRepository, type PrismaClientLike } from "./db/repository.ts";
 import { validatePublicUrl } from "./engine/enrollment/service.ts";
 import { DirectHttpLlmClient, type LlmProviderClient } from "./engine/llm/client.ts";
@@ -317,12 +318,45 @@ async function main(): Promise<void> {
     console.warn("[honjo-hub] HONJO_RELEASE_SIGNING_PRIVATE_KEY_* is not set; agent canary self-update manifests are disabled (fail-closed).");
   }
 
+  const rawProbeInterval = Number.parseInt(
+    process.env["HONJO_SITE_PROBE_INTERVAL_SECS"]?.trim() ?? "60",
+    10,
+  );
+  const probeIntervalSecs = Number.isFinite(rawProbeInterval) && rawProbeInterval >= 10
+    ? rawProbeInterval
+    : 60;
+  let probeTimer: NodeJS.Timeout | null = null;
+  let probeInFlight = false;
+  if (process.env["NODE_ENV"] !== "test") {
+    const runScheduledProbe = (): void => {
+      if (probeInFlight) return;
+      probeInFlight = true;
+      void runWebsiteProbeCycle(repository)
+        .catch((err) => {
+          console.warn(
+            "[honjo-hub] website probe cycle error:",
+            err instanceof Error ? err.message : err,
+          );
+        })
+        .finally(() => {
+          probeInFlight = false;
+        });
+    };
+    probeTimer = setInterval(runScheduledProbe, probeIntervalSecs * 1000);
+    probeTimer.unref();
+    console.log(`[honjo-hub] Website uptime probe scheduler enabled (interval=${probeIntervalSecs}s)`);
+  }
+
   let shuttingDown = false;
   const shutdown = async (signal: string): Promise<void> => {
     if (shuttingDown) {
       return;
     }
     shuttingDown = true;
+    if (probeTimer) {
+      clearInterval(probeTimer);
+      probeTimer = null;
+    }
     console.log(`[honjo-hub] received ${signal}, shutting down...`);
     await Promise.all([closeServer(agentServer), closeServer(adminServer)]);
     await prisma.$disconnect();

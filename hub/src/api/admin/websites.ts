@@ -1,9 +1,9 @@
-import { resolve4, resolve6 } from "node:dns/promises";
+import { Resolver, resolve4, resolve6 } from "node:dns/promises";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
 import { canAccessDomain, getEffectiveScope } from "../../auth/rbac.ts";
-import type { HubRepository } from "../../db/repository.ts";
+import type { HubRepository, WebsiteProbeStatsRecord } from "../../db/repository.ts";
 import type { VerifiedAdminIdentity } from "../../security/admin-auth.ts";
 import type { AdminHttpResponse } from "./acc.ts";
 
@@ -12,7 +12,10 @@ export type WebsiteVisibility = "public" | "public_auth" | "internal" | "unpoint
 export interface WebsiteVisibilityProbe {
   readonly visibility: WebsiteVisibility;
   readonly resolved_ip: string | null;
+  readonly public_ip: string | null;
+  readonly internal_ip: string | null;
   readonly http_status: number | null;
+  readonly latency_ms: number | null;
   readonly redirect_to: string | null;
   readonly visibility_reason: string;
   readonly probed_at: string;
@@ -25,7 +28,20 @@ export interface WebsiteAppStackInfo {
   readonly php_version: string | null;
 }
 
-export interface WebsiteInventoryEntry extends WebsiteVisibilityProbe {
+export interface WebsiteUptimeSummary {
+  readonly uptime_pct: number | null;
+  readonly total_checks: number;
+  readonly ok_checks: number;
+  readonly is_up: boolean | null;
+  readonly last_status_code: number | null;
+  readonly last_latency_ms: number | null;
+  readonly last_checked_at: string | null;
+  readonly status_since: string | null;
+  readonly last_down_at: string | null;
+  readonly last_down_reason: string | null;
+}
+
+export interface WebsiteInventoryEntry extends WebsiteVisibilityProbe, WebsiteUptimeSummary {
   readonly node_id: string;
   readonly agent_version: string | null;
   readonly domain: string;
@@ -49,6 +65,8 @@ export type ProbeFetchFn = (
 export interface ListWebsitesOptions {
   readonly refresh?: boolean;
   readonly dnsLookup?: DnsLookupFn;
+  readonly publicDnsLookup?: DnsLookupFn;
+  readonly internalDnsLookup?: DnsLookupFn;
   readonly fetchFn?: ProbeFetchFn;
   readonly now?: () => number;
   readonly concurrency?: number;
@@ -57,7 +75,20 @@ export interface ListWebsitesOptions {
 const VISIBILITY_CACHE_TTL_MS = 10 * 60 * 1000;
 const MAX_VISIBILITY_CACHE_SIZE = 10_000;
 const DEFAULT_PROBE_CONCURRENCY = 8;
-const PROBE_TIMEOUT_MS = 4000;
+const PROBE_TIMEOUT_MS = 5000;
+const DEFAULT_PUBLIC_DNS_SERVERS = ["1.1.1.1", "8.8.8.8"] as const;
+
+export function parsePublicDnsServers(raw?: string): string[] {
+  const source = (raw ?? process.env["HONJO_PUBLIC_DNS_SERVERS"] ?? "").trim();
+  if (!source) {
+    return [...DEFAULT_PUBLIC_DNS_SERVERS];
+  }
+  const parsed = source
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => isIP(s) !== 0);
+  return parsed.length > 0 ? parsed : [...DEFAULT_PUBLIC_DNS_SERVERS];
+}
 
 const visibilityCache = new Map<
   string,
@@ -237,14 +268,9 @@ export function isPrivateIp(ip: string): boolean {
   return false;
 }
 
-async function resolveAllIps(
+async function resolveViaSystemDns(
   domain: string,
-  dnsLookup?: DnsLookupFn,
 ): Promise<Array<{ address: string; family: number }>> {
-  if (dnsLookup) {
-    const single = await dnsLookup(domain);
-    return [single];
-  }
   const [v4Result, v6Result] = await Promise.allSettled([
     resolve4(domain),
     resolve6(domain),
@@ -272,6 +298,99 @@ async function resolveAllIps(
   const err = new Error(`No DNS records found for ${domain}`) as Error & { code?: string };
   err.code = "ENOTFOUND";
   throw err;
+}
+
+async function resolveViaPublicDns(
+  domain: string,
+): Promise<Array<{ address: string; family: number }>> {
+  const resolver = new Resolver({ timeout: 2500, tries: 1 });
+  resolver.setServers(parsePublicDnsServers());
+  const [v4Result, v6Result] = await Promise.allSettled([
+    resolver.resolve4(domain),
+    resolver.resolve6(domain),
+  ]);
+  const records: Array<{ address: string; family: number }> = [];
+  if (v4Result.status === "fulfilled") {
+    for (const addr of v4Result.value) {
+      records.push({ address: addr, family: 4 });
+    }
+  }
+  if (v6Result.status === "fulfilled") {
+    for (const addr of v6Result.value) {
+      records.push({ address: addr, family: 6 });
+    }
+  }
+  if (records.length > 0) {
+    return records;
+  }
+  if (v4Result.status === "rejected") {
+    throw v4Result.reason;
+  }
+  if (v6Result.status === "rejected") {
+    throw v6Result.reason;
+  }
+  const err = new Error(`No public DNS records found for ${domain}`) as Error & { code?: string };
+  err.code = "ENOTFOUND";
+  throw err;
+}
+
+async function resolveSingleSource(
+  domain: string,
+  lookupFn: DnsLookupFn | undefined,
+  fallback: (d: string) => Promise<Array<{ address: string; family: number }>>,
+): Promise<Array<{ address: string; family: number }>> {
+  if (lookupFn) {
+    const single = await lookupFn(domain);
+    return [single];
+  }
+  return fallback(domain);
+}
+
+interface DualDnsResult {
+  readonly publicRecords: Array<{ address: string; family: number }>;
+  readonly internalRecords: Array<{ address: string; family: number }>;
+  readonly publicError: unknown;
+  readonly internalError: unknown;
+}
+
+async function resolveDualDns(
+  domain: string,
+  options?: Pick<ListWebsitesOptions, "dnsLookup" | "publicDnsLookup" | "internalDnsLookup">,
+): Promise<DualDnsResult> {
+  if (options?.dnsLookup && !options.publicDnsLookup && !options.internalDnsLookup) {
+    const [singleSettled] = await Promise.allSettled([options.dnsLookup(domain)]);
+    if (singleSettled.status === "fulfilled") {
+      return {
+        publicRecords: [singleSettled.value],
+        internalRecords: [singleSettled.value],
+        publicError: null,
+        internalError: null,
+      };
+    }
+    return {
+      publicRecords: [],
+      internalRecords: [],
+      publicError: singleSettled.reason,
+      internalError: singleSettled.reason,
+    };
+  }
+
+  const [pubSettled, intSettled] = await Promise.allSettled([
+    resolveSingleSource(domain, options?.publicDnsLookup, resolveViaPublicDns),
+    resolveSingleSource(domain, options?.internalDnsLookup, resolveViaSystemDns),
+  ]);
+
+  return {
+    publicRecords: pubSettled.status === "fulfilled" ? pubSettled.value : [],
+    internalRecords: intSettled.status === "fulfilled" ? intSettled.value : [],
+    publicError: pubSettled.status === "rejected" ? pubSettled.reason : null,
+    internalError: intSettled.status === "rejected" ? intSettled.reason : null,
+  };
+}
+
+function isNotFoundDnsError(err: unknown): boolean {
+  const code = (err as { code?: string } | null)?.code;
+  return code === "ENOTFOUND" || code === "ENODATA" || code === "NXDOMAIN" || code === "SERVFAIL";
 }
 
 function pinnedHttpProbeOnce(
@@ -316,7 +435,7 @@ function pinnedHttpProbeOnce(
       },
     );
     req.on("timeout", () => {
-      const err = new Error("HTTP probe timed out (4s)");
+      const err = new Error("HTTP probe timed out (5s)");
       err.name = "TimeoutError";
       req.destroy(err);
     });
@@ -369,17 +488,25 @@ async function runHttpProbeOnce(
 function describeFetchError(err: unknown): string {
   if (err instanceof Error) {
     if (err.name === "TimeoutError" || err.name === "AbortError") {
-      return "HTTP probe timed out (4s)";
+      return "HTTP probe timed out (5s)";
     }
     return err.message || "HTTP probe failed";
   }
   return "HTTP probe failed";
 }
 
+function isHttpStatusUp(status: number | null): boolean {
+  if (status === null) return false;
+  return (status >= 200 && status <= 399) || status === 401 || status === 403;
+}
+
 export async function probeWebsiteVisibility(
   domain: string,
   sslEnabled: boolean,
-  options?: Pick<ListWebsitesOptions, "refresh" | "dnsLookup" | "fetchFn" | "now">,
+  options?: Pick<
+    ListWebsitesOptions,
+    "refresh" | "dnsLookup" | "publicDnsLookup" | "internalDnsLookup" | "fetchFn" | "now"
+  >,
 ): Promise<WebsiteVisibilityProbe> {
   const key = domain.trim().toLowerCase();
   const nowMs = (options?.now ?? Date.now)();
@@ -401,7 +528,10 @@ export async function probeWebsiteVisibility(
     return save({
       visibility: "unpointed",
       resolved_ip: null,
+      public_ip: null,
+      internal_ip: null,
       http_status: null,
+      latency_ms: null,
       redirect_to: null,
       visibility_reason: "Local placeholder domain",
       probed_at: probedAt,
@@ -412,58 +542,84 @@ export async function probeWebsiteVisibility(
     return save({
       visibility: "error",
       resolved_ip: null,
+      public_ip: null,
+      internal_ip: null,
       http_status: null,
+      latency_ms: null,
       redirect_to: null,
       visibility_reason: "Invalid hostname (rejected before DNS lookup)",
       probed_at: probedAt,
     });
   }
 
-  let resolvedRecords: Array<{ address: string; family: number }>;
-  try {
-    resolvedRecords = await resolveAllIps(key, options?.dnsLookup);
-  } catch (err) {
-    const code = (err as { code?: string } | null)?.code;
-    if (code === "ENOTFOUND" || code === "ENODATA" || code === "NXDOMAIN") {
+  const dual = await resolveDualDns(key, options);
+  const publicIpRecord = dual.publicRecords.find((r) => !isPrivateIp(r.address)) ?? null;
+  const internalIpRecord =
+    dual.internalRecords.find((r) => isPrivateIp(r.address)) ??
+    dual.publicRecords.find((r) => isPrivateIp(r.address)) ??
+    null;
+  const publicIp = publicIpRecord?.address ?? null;
+  const internalIp = internalIpRecord?.address ?? null;
+
+  // Split-horizon DNS: if public DNS resolves to a real public IP, classify as public
+  // even when internal campus/office DNS maps the hostname to 10.x.x.x.
+  if (!publicIpRecord) {
+    if (internalIpRecord) {
+      return save({
+        visibility: "internal",
+        resolved_ip: internalIp,
+        public_ip: null,
+        internal_ip: internalIp,
+        http_status: null,
+        latency_ms: null,
+        redirect_to: null,
+        visibility_reason: `Internal-only DNS (${internalIp})`,
+        probed_at: probedAt,
+      });
+    }
+
+    const bothNotFound =
+      (dual.publicError === null || isNotFoundDnsError(dual.publicError)) &&
+      (dual.internalError === null || isNotFoundDnsError(dual.internalError));
+    if (bothNotFound) {
       return save({
         visibility: "unpointed",
         resolved_ip: null,
+        public_ip: null,
+        internal_ip: null,
         http_status: null,
+        latency_ms: null,
         redirect_to: null,
         visibility_reason: "No DNS record (unpointed)",
         probed_at: probedAt,
       });
     }
+
+    const firstErr = dual.publicError ?? dual.internalError;
     return save({
       visibility: "error",
       resolved_ip: null,
+      public_ip: null,
+      internal_ip: null,
       http_status: null,
+      latency_ms: null,
       redirect_to: null,
-      visibility_reason: err instanceof Error ? `DNS lookup failed: ${err.message}` : "DNS lookup failed",
+      visibility_reason:
+        firstErr instanceof Error ? `DNS lookup failed: ${firstErr.message}` : "DNS lookup failed",
       probed_at: probedAt,
     });
   }
 
-  // Block SSRF before issuing any HTTP request: if any resolved address is non-public, abort immediately.
-  const privateRecord = resolvedRecords.find((r) => isPrivateIp(r.address));
-  if (privateRecord) {
-    return save({
-      visibility: "internal",
-      resolved_ip: privateRecord.address,
-      http_status: null,
-      redirect_to: null,
-      visibility_reason: `Non-public IP ${privateRecord.address} (probe blocked)`,
-      probed_at: probedAt,
-    });
-  }
-
-  const target = resolvedRecords[0]!;
+  // SSRF invariant: connect exclusively to the verified public IP from public DNS.
+  const target = publicIpRecord;
   const resolvedIp = target.address;
   const schemes = sslEnabled ? (["https", "http"] as const) : (["http"] as const);
 
   let probeResult: { status: number; redirectTo: string | null } | null = null;
   let lastError: unknown = null;
+  let latencyMs: number | null = null;
   for (const scheme of schemes) {
+    const startMs = Date.now();
     try {
       probeResult = await runHttpProbeOnce(
         scheme,
@@ -472,6 +628,7 @@ export async function probeWebsiteVisibility(
         target.family,
         options?.fetchFn,
       );
+      latencyMs = Math.max(0, Date.now() - startMs);
       break;
     } catch (err) {
       lastError = err;
@@ -482,7 +639,10 @@ export async function probeWebsiteVisibility(
     return save({
       visibility: "error",
       resolved_ip: resolvedIp,
+      public_ip: publicIp,
+      internal_ip: internalIp,
       http_status: null,
+      latency_ms: null,
       redirect_to: null,
       visibility_reason: describeFetchError(lastError),
       probed_at: probedAt,
@@ -494,7 +654,10 @@ export async function probeWebsiteVisibility(
     return save({
       visibility: "public_auth",
       resolved_ip: resolvedIp,
+      public_ip: publicIp,
+      internal_ip: internalIp,
       http_status: status,
+      latency_ms: latencyMs,
       redirect_to: redirectTo,
       visibility_reason: `HTTP ${status} (authentication/access restricted)`,
       probed_at: probedAt,
@@ -504,7 +667,10 @@ export async function probeWebsiteVisibility(
     return save({
       visibility: "error",
       resolved_ip: resolvedIp,
+      public_ip: publicIp,
+      internal_ip: internalIp,
       http_status: status,
+      latency_ms: latencyMs,
       redirect_to: redirectTo,
       visibility_reason: `HTTP ${status} server error`,
       probed_at: probedAt,
@@ -514,7 +680,10 @@ export async function probeWebsiteVisibility(
     return save({
       visibility: "public",
       resolved_ip: resolvedIp,
+      public_ip: publicIp,
+      internal_ip: internalIp,
       http_status: status,
+      latency_ms: latencyMs,
       redirect_to: redirectTo,
       visibility_reason: redirectTo ? `HTTP ${status} -> ${redirectTo}` : `HTTP ${status}`,
       probed_at: probedAt,
@@ -524,7 +693,10 @@ export async function probeWebsiteVisibility(
   return save({
     visibility: "public",
     resolved_ip: resolvedIp,
+    public_ip: publicIp,
+    internal_ip: internalIp,
     http_status: status,
+    latency_ms: latencyMs,
     redirect_to: redirectTo,
     visibility_reason: `HTTP ${status}`,
     probed_at: probedAt,
@@ -550,13 +722,172 @@ async function mapWithConcurrency<T, R>(
   return results;
 }
 
+function mapStatsToSummary(stats?: WebsiteProbeStatsRecord | null): WebsiteUptimeSummary {
+  if (!stats || stats.totalChecks <= 0) {
+    return {
+      uptime_pct: null,
+      total_checks: 0,
+      ok_checks: 0,
+      is_up: null,
+      last_status_code: null,
+      last_latency_ms: null,
+      last_checked_at: null,
+      status_since: null,
+      last_down_at: null,
+      last_down_reason: null,
+    };
+  }
+  const uptimePct = Math.round((stats.okChecks / stats.totalChecks) * 1000) / 10;
+  return {
+    uptime_pct: uptimePct,
+    total_checks: stats.totalChecks,
+    ok_checks: stats.okChecks,
+    is_up: stats.isUp,
+    last_status_code: stats.lastStatusCode,
+    last_latency_ms: stats.lastLatencyMs,
+    last_checked_at: stats.lastCheckedAt ? stats.lastCheckedAt.toISOString() : null,
+    status_since: stats.statusSince ? stats.statusSince.toISOString() : null,
+    last_down_at: stats.lastDownAt ? stats.lastDownAt.toISOString() : null,
+    last_down_reason: stats.lastDownReason,
+  };
+}
+
+export async function runWebsiteProbeCycle(
+  repository: HubRepository,
+  options?: Omit<ListWebsitesOptions, "refresh">,
+): Promise<{ readonly probed: number; readonly recorded: number }> {
+  const assets = await repository.listAssetNodes();
+  const seen = new Map<string, { domain: string; sslEnabled: boolean }>();
+  for (const asset of assets) {
+    for (const d of asset.domains) {
+      const key = d.domain.trim().toLowerCase();
+      if (!key || seen.has(key)) continue;
+      const ext = d as unknown as {
+        sslEnabled?: boolean | null;
+        ssl_enabled?: boolean | null;
+        certFile?: string | null;
+        cert_file?: string | null;
+      };
+      const sslEnabled =
+        typeof (ext.sslEnabled ?? ext.ssl_enabled) === "boolean"
+          ? Boolean(ext.sslEnabled ?? ext.ssl_enabled)
+          : Boolean(ext.certFile ?? ext.cert_file);
+      seen.set(key, { domain: key, sslEnabled });
+    }
+  }
+  const targets = [...seen.values()];
+  if (targets.length === 0) {
+    return { probed: 0, recorded: 0 };
+  }
+
+  let recorded = 0;
+  const nowMs = (options?.now ?? Date.now)();
+  const checkedAt = new Date(nowMs);
+  await mapWithConcurrency(
+    targets,
+    options?.concurrency ?? DEFAULT_PROBE_CONCURRENCY,
+    async (target) => {
+      try {
+        const probe = await probeWebsiteVisibility(target.domain, target.sslEnabled, {
+          ...options,
+          refresh: true,
+        });
+        if (repository.recordWebsiteProbe && probe.public_ip) {
+          const isUp = isHttpStatusUp(probe.http_status);
+          await repository.recordWebsiteProbe(
+            {
+              domain: target.domain,
+              isUp,
+              statusCode: probe.http_status,
+              latencyMs: probe.latency_ms,
+              errorMessage: isUp ? null : probe.visibility_reason,
+              publicIp: probe.public_ip,
+              internalIp: probe.internal_ip,
+            },
+            checkedAt,
+          );
+          recorded += 1;
+        }
+      } catch {
+        // Isolate per-domain failures so one unreachable site does not stop the cycle.
+      }
+    },
+  );
+  return { probed: targets.length, recorded };
+}
+
+export async function handleGetWebsiteProbes(
+  repository: HubRepository,
+  rawDomain: string,
+  identity?: VerifiedAdminIdentity,
+): Promise<AdminHttpResponse> {
+  const domain = rawDomain.trim().toLowerCase();
+  if (!domain || !isValidHostname(domain)) {
+    return { statusCode: 400, body: { error: "invalid_domain" } };
+  }
+
+  const assets = await repository.listAssetNodes();
+  let matchedNodeId: string | null = null;
+  for (const asset of assets) {
+    if (asset.domains.some((d) => d.domain.trim().toLowerCase() === domain)) {
+      matchedNodeId = asset.node.id;
+      break;
+    }
+  }
+  if (!matchedNodeId) {
+    return { statusCode: 404, body: { error: "website_not_found" } };
+  }
+
+  const effectiveScope = identity ? getEffectiveScope(identity) : null;
+  if (
+    effectiveScope &&
+    effectiveScope.role !== "admin" &&
+    effectiveScope.role !== "content" &&
+    !effectiveScope.allAccess &&
+    identity &&
+    !canAccessDomain(identity, matchedNodeId, domain)
+  ) {
+    return { statusCode: 403, body: { error: "forbidden" } };
+  }
+
+  const statsMap = repository.getWebsiteProbeStatsMap
+    ? await repository.getWebsiteProbeStatsMap([domain])
+    : new Map<string, WebsiteProbeStatsRecord>();
+  const stats = statsMap.get(domain) ?? null;
+  const logs = repository.listWebsiteProbeLogs
+    ? await repository.listWebsiteProbeLogs(domain, 100)
+    : [];
+
+  return {
+    statusCode: 200,
+    body: {
+      domain,
+      node_id: matchedNodeId,
+      public_ip: stats?.publicIp ?? null,
+      internal_ip: stats?.internalIp ?? null,
+      ...mapStatsToSummary(stats),
+      logs: logs.map((entry) => ({
+        id: entry.id,
+        checked_at: entry.checkedAt.toISOString(),
+        is_up: entry.isUp,
+        status_code: entry.statusCode,
+        latency_ms: entry.latencyMs,
+        error_message: entry.errorMessage,
+      })),
+    },
+  };
+}
+
 export async function handleListWebsites(
   repository: HubRepository,
   identity?: VerifiedAdminIdentity,
   options?: ListWebsitesOptions,
 ): Promise<AdminHttpResponse> {
   const assets = await repository.listAssetNodes();
-  const baseEntries: Omit<WebsiteInventoryEntry, keyof WebsiteVisibilityProbe>[] = [];
+  const baseEntries: Omit<
+    WebsiteInventoryEntry,
+    keyof WebsiteVisibilityProbe | keyof WebsiteUptimeSummary
+  >[] = [];
   const webhostCounts = new Map<string, number>();
   const phpSet = new Set<string>();
 
@@ -667,6 +998,11 @@ export async function handleListWebsites(
 
   const concurrency = options?.concurrency ?? DEFAULT_PROBE_CONCURRENCY;
   const fallbackProbedAt = new Date((options?.now ?? Date.now)()).toISOString();
+  const domainKeys = baseEntries.map((e) => e.domain.trim().toLowerCase());
+  const statsMap = repository.getWebsiteProbeStatsMap
+    ? await repository.getWebsiteProbeStatsMap(domainKeys)
+    : new Map<string, WebsiteProbeStatsRecord>();
+
   const probes = await mapWithConcurrency(baseEntries, concurrency, async (entry) => {
     try {
       return await probeWebsiteVisibility(entry.domain, entry.ssl_enabled, options);
@@ -674,7 +1010,10 @@ export async function handleListWebsites(
       return {
         visibility: "error" as const,
         resolved_ip: null,
+        public_ip: null,
+        internal_ip: null,
         http_status: null,
+        latency_ms: null,
         redirect_to: null,
         visibility_reason:
           err instanceof Error && err.message
@@ -684,10 +1023,17 @@ export async function handleListWebsites(
       };
     }
   });
-  const websites: WebsiteInventoryEntry[] = baseEntries.map((entry, idx) => ({
-    ...entry,
-    ...probes[idx]!,
-  }));
+  const websites: WebsiteInventoryEntry[] = baseEntries.map((entry, idx) => {
+    const probe = probes[idx]!;
+    const stats = statsMap.get(entry.domain.trim().toLowerCase()) ?? null;
+    return {
+      ...entry,
+      ...probe,
+      public_ip: probe.public_ip ?? stats?.publicIp ?? null,
+      internal_ip: probe.internal_ip ?? stats?.internalIp ?? null,
+      ...mapStatsToSummary(stats),
+    };
+  });
 
   const liveCount = websites.filter((w) => w.is_live === true).length;
   const inactiveCount = websites.filter((w) => w.is_live === false).length;

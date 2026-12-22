@@ -54,7 +54,7 @@ import {
   handleListUsers,
   handleUpdateUser,
 } from "./users.ts";
-import { handleListWebsites } from "./websites.ts";
+import { handleGetWebsiteProbes, handleListWebsites } from "./websites.ts";
 
 const APPROVE_JOB_REGEX = /^\/api\/admin\/acc\/jobs\/([^/]+)\/approve$/;
 const REJECT_JOB_REGEX = /^\/api\/admin\/acc\/jobs\/([^/]+)\/reject$/;
@@ -64,6 +64,7 @@ const CHAT_MESSAGES_REGEX =
 const ITOP_ASSET_NODE_REGEX = /^\/api\/admin\/itop\/assets\/([^/]+)$/;
 const REPORT_DOWNLOAD_REGEX = /^\/api\/admin\/reports\/([^/]+)\/download$/;
 const USER_ID_REGEX = /^\/api\/admin\/users\/([^/]+)$/;
+const WEBSITE_PROBES_REGEX = /^\/api\/admin\/websites\/([^/]+)\/probes$/;
 
 export const CHAT_RATE_LIMIT_MAX_REQUESTS = 30;
 export const CHAT_RATE_LIMIT_WINDOW_MS = 60_000;
@@ -328,6 +329,15 @@ export async function routeAdminApiRequest(
     return handleListWebsites(deps.repository, admin, {
       refresh: url.searchParams.get("refresh") === "1",
     });
+  }
+
+  const websiteProbesMatch = WEBSITE_PROBES_REGEX.exec(pathname);
+  if (websiteProbesMatch?.[1] && method === "GET") {
+    const domain = safeDecodeURIComponent(websiteProbesMatch[1]);
+    if (domain === null) {
+      return { statusCode: 400, body: { error: "invalid_path_encoding" } };
+    }
+    return handleGetWebsiteProbes(deps.repository, domain, admin);
   }
 
   const itopAssetMatch = ITOP_ASSET_NODE_REGEX.exec(pathname);

@@ -419,3 +419,36 @@ model AuditLog {
   @@index([action, createdAt])
   @@map("audit_logs")
 }
+
+model WebsiteProbeStats {
+  domain              String    @id @map("domain")
+  totalChecks         Int       @default(0) @map("total_checks")
+  okChecks            Int       @default(0) @map("ok_checks")
+  consecutiveFailures Int       @default(0) @map("consecutive_failures")
+  isUp                Boolean?  @map("is_up")
+  lastStatusCode      Int?      @map("last_status_code")
+  lastLatencyMs       Int?      @map("last_latency_ms")
+  lastCheckedAt       DateTime? @map("last_checked_at")
+  statusSince         DateTime? @map("status_since")
+  lastUpAt            DateTime? @map("last_up_at")
+  lastDownAt          DateTime? @map("last_down_at")
+  lastDownReason      String?   @map("last_down_reason")
+  publicIp            String?   @map("public_ip")
+  internalIp          String?   @map("internal_ip")
+  updatedAt           DateTime  @updatedAt @map("updated_at")
+
+  @@map("website_probe_stats")
+}
+
+model WebsiteProbeLog {
+  id           String   @id @default(uuid()) @map("id")
+  domain       String   @map("domain")
+  checkedAt    DateTime @default(now()) @map("checked_at")
+  isUp         Boolean  @map("is_up")
+  statusCode   Int?     @map("status_code")
+  latencyMs    Int?     @map("latency_ms")
+  errorMessage String?  @map("error_message")
+
+  @@index([domain, checkedAt])
+  @@map("website_probe_logs")
+}

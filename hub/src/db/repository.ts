@@ -483,6 +483,44 @@ export interface EnrollmentTokenRecord {
   readonly createdAt: Date;
 }
 
+export interface WebsiteProbeStatsRecord {
+  readonly domain: string;
+  readonly totalChecks: number;
+  readonly okChecks: number;
+  readonly consecutiveFailures: number;
+  readonly isUp: boolean | null;
+  readonly lastStatusCode: number | null;
+  readonly lastLatencyMs: number | null;
+  readonly lastCheckedAt: Date | null;
+  readonly statusSince: Date | null;
+  readonly lastUpAt: Date | null;
+  readonly lastDownAt: Date | null;
+  readonly lastDownReason: string | null;
+  readonly publicIp: string | null;
+  readonly internalIp: string | null;
+  readonly updatedAt: Date;
+}
+
+export interface WebsiteProbeLogRecord {
+  readonly id: string;
+  readonly domain: string;
+  readonly checkedAt: Date;
+  readonly isUp: boolean;
+  readonly statusCode: number | null;
+  readonly latencyMs: number | null;
+  readonly errorMessage: string | null;
+}
+
+export interface WebsiteProbeRecordInput {
+  readonly domain: string;
+  readonly isUp: boolean;
+  readonly statusCode: number | null;
+  readonly latencyMs: number | null;
+  readonly errorMessage: string | null;
+  readonly publicIp: string | null;
+  readonly internalIp: string | null;
+}
+
 export interface CreateEnrollmentTokenInput {
   readonly nodeId: string;
   readonly tokenHash: string;
@@ -597,6 +635,17 @@ export interface HubRepository extends AgentRepository {
     },
   ): Promise<UserRecord | null>;
   deleteUser?(id: string): Promise<boolean>;
+  recordWebsiteProbe?(
+    input: WebsiteProbeRecordInput,
+    now?: Date,
+  ): Promise<WebsiteProbeStatsRecord>;
+  getWebsiteProbeStatsMap?(
+    domains?: readonly string[],
+  ): Promise<Map<string, WebsiteProbeStatsRecord>>;
+  listWebsiteProbeLogs?(
+    domain: string,
+    limit?: number,
+  ): Promise<readonly WebsiteProbeLogRecord[]>;
   appendChatMessage(
     input: {
       readonly sessionId: string;
@@ -719,6 +768,7 @@ export interface PrismaDelegate {
     data: Record<string, unknown>;
   }): Promise<{ count: number }>;
   delete?(args: { where: Record<string, unknown> }): Promise<unknown>;
+  deleteMany?(args: { where?: Record<string, unknown> }): Promise<{ count: number }>;
   count(args?: { where?: Record<string, unknown> }): Promise<number>;
 }
 
@@ -740,6 +790,8 @@ export interface PrismaTxLike {
   healthAlert: PrismaDelegate;
   enrollmentToken?: PrismaDelegate;
   user?: PrismaDelegate;
+  websiteProbeStats?: PrismaDelegate;
+  websiteProbeLog?: PrismaDelegate;
   auditLog: PrismaDelegate;
 }
 
@@ -2709,6 +2761,145 @@ export class PrismaAgentRepository implements HubRepository {
     });
   }
 
+  public async recordWebsiteProbe(
+    input: WebsiteProbeRecordInput,
+    now: Date = new Date(),
+  ): Promise<WebsiteProbeStatsRecord> {
+    const domain = input.domain.trim().toLowerCase();
+    return this.prisma.$transaction(async (tx) => {
+      if (!tx.websiteProbeStats || !tx.websiteProbeLog) {
+        throw new Error("Website probe tables are not configured on Prisma client");
+      }
+      const existingRaw = await tx.websiteProbeStats.findUnique({ where: { domain } });
+      const existing = existingRaw ? (existingRaw as WebsiteProbeStatsRecord) : null;
+      const statusChanged = !existing || existing.isUp !== input.isUp;
+      const nextTotal = (existing?.totalChecks ?? 0) + 1;
+      const nextOk = (existing?.okChecks ?? 0) + (input.isUp ? 1 : 0);
+      const nextConsecutiveFailures = input.isUp
+        ? 0
+        : (existing?.consecutiveFailures ?? 0) + 1;
+      const statusSince = statusChanged ? now : (existing?.statusSince ?? now);
+      const lastUpAt = input.isUp ? now : (existing?.lastUpAt ?? null);
+      const lastDownAt = input.isUp ? (existing?.lastDownAt ?? null) : now;
+      const lastDownReason = input.isUp
+        ? (existing?.lastDownReason ?? null)
+        : (input.errorMessage ?? (input.statusCode !== null ? `HTTP ${input.statusCode}` : "Probe failed"));
+
+      const statsRow = (await tx.websiteProbeStats.upsert({
+        where: { domain },
+        create: {
+          domain,
+          totalChecks: nextTotal,
+          okChecks: nextOk,
+          consecutiveFailures: nextConsecutiveFailures,
+          isUp: input.isUp,
+          lastStatusCode: input.statusCode,
+          lastLatencyMs: input.latencyMs,
+          lastCheckedAt: now,
+          statusSince,
+          lastUpAt,
+          lastDownAt,
+          lastDownReason,
+          publicIp: input.publicIp,
+          internalIp: input.internalIp,
+          updatedAt: now,
+        },
+        update: {
+          totalChecks: nextTotal,
+          okChecks: nextOk,
+          consecutiveFailures: nextConsecutiveFailures,
+          isUp: input.isUp,
+          lastStatusCode: input.statusCode,
+          lastLatencyMs: input.latencyMs,
+          lastCheckedAt: now,
+          statusSince,
+          lastUpAt,
+          lastDownAt,
+          lastDownReason,
+          publicIp: input.publicIp,
+          internalIp: input.internalIp,
+          updatedAt: now,
+        },
+      })) as WebsiteProbeStatsRecord;
+
+      await tx.websiteProbeLog.create({
+        data: {
+          domain,
+          checkedAt: now,
+          isUp: input.isUp,
+          statusCode: input.statusCode,
+          latencyMs: input.latencyMs,
+          errorMessage: input.errorMessage,
+        },
+      });
+
+      if (tx.websiteProbeLog.deleteMany) {
+        const cutoff = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+        await tx.websiteProbeLog.deleteMany({
+          where: { domain, checkedAt: { lt: cutoff } },
+        });
+        const latestRows = (await tx.websiteProbeLog.findMany({
+          where: { domain },
+          orderBy: { checkedAt: "desc" },
+          take: 101,
+        })) as Array<{ id: string; checkedAt: Date }>;
+        if (latestRows.length > 100) {
+          const boundary = latestRows[99]?.checkedAt;
+          if (boundary) {
+            await tx.websiteProbeLog.deleteMany({
+              where: {
+                domain,
+                id: { notIn: latestRows.slice(0, 100).map((r) => r.id) },
+              },
+            });
+          }
+        }
+      }
+
+      return statsRow;
+    });
+  }
+
+  public async getWebsiteProbeStatsMap(
+    domains?: readonly string[],
+  ): Promise<Map<string, WebsiteProbeStatsRecord>> {
+    return this.prisma.$transaction(async (tx) => {
+      const map = new Map<string, WebsiteProbeStatsRecord>();
+      if (!tx.websiteProbeStats) {
+        return map;
+      }
+      const normalized = domains?.map((d) => d.trim().toLowerCase()).filter(Boolean);
+      const rows = (await tx.websiteProbeStats.findMany(
+        normalized && normalized.length > 0
+          ? { where: { domain: { in: normalized } } }
+          : undefined,
+      )) as WebsiteProbeStatsRecord[];
+      for (const row of rows) {
+        map.set(row.domain.toLowerCase(), row);
+      }
+      return map;
+    });
+  }
+
+  public async listWebsiteProbeLogs(
+    domain: string,
+    limit: number = 100,
+  ): Promise<readonly WebsiteProbeLogRecord[]> {
+    const clean = domain.trim().toLowerCase();
+    const take = Math.max(1, Math.min(100, Math.floor(limit)));
+    return this.prisma.$transaction(async (tx) => {
+      if (!tx.websiteProbeLog) {
+        return [];
+      }
+      const rows = (await tx.websiteProbeLog.findMany({
+        where: { domain: clean },
+        orderBy: { checkedAt: "desc" },
+        take,
+      })) as WebsiteProbeLogRecord[];
+      return rows;
+    });
+  }
+
   public async appendChatMessage(
     input: {
       readonly sessionId: string;
@@ -3366,6 +3557,8 @@ export class InMemoryAgentRepository implements HubRepository {
   public readonly diagnosticJobs = new Map<string, DiagnosticJobRecord>();
   public readonly chatSessions = new Map<string, ChatSessionRecord>();
   public readonly users = new Map<string, UserRecord>();
+  public readonly websiteProbeStats = new Map<string, WebsiteProbeStatsRecord>();
+  public readonly websiteProbeLogs = new Map<string, WebsiteProbeLogRecord[]>();
   public readonly auditLogs: AuditLogRecord[] = [];
   public readonly updateReleases = new Map<string, UpdateReleaseRecord>();
   public readonly assetProfiles = new Map<string, AssetProfileRecord>();
@@ -4298,6 +4491,77 @@ export class InMemoryAgentRepository implements HubRepository {
 
   public async deleteUser(id: string): Promise<boolean> {
     return this.users.delete(id);
+  }
+
+  public async recordWebsiteProbe(
+    input: WebsiteProbeRecordInput,
+    now: Date = new Date(),
+  ): Promise<WebsiteProbeStatsRecord> {
+    const domain = input.domain.trim().toLowerCase();
+    const existing = this.websiteProbeStats.get(domain) ?? null;
+    const statusChanged = !existing || existing.isUp !== input.isUp;
+    const next: WebsiteProbeStatsRecord = {
+      domain,
+      totalChecks: (existing?.totalChecks ?? 0) + 1,
+      okChecks: (existing?.okChecks ?? 0) + (input.isUp ? 1 : 0),
+      consecutiveFailures: input.isUp ? 0 : (existing?.consecutiveFailures ?? 0) + 1,
+      isUp: input.isUp,
+      lastStatusCode: input.statusCode,
+      lastLatencyMs: input.latencyMs,
+      lastCheckedAt: now,
+      statusSince: statusChanged ? now : (existing?.statusSince ?? now),
+      lastUpAt: input.isUp ? now : (existing?.lastUpAt ?? null),
+      lastDownAt: input.isUp ? (existing?.lastDownAt ?? null) : now,
+      lastDownReason: input.isUp
+        ? (existing?.lastDownReason ?? null)
+        : (input.errorMessage ?? (input.statusCode !== null ? `HTTP ${input.statusCode}` : "Probe failed")),
+      publicIp: input.publicIp,
+      internalIp: input.internalIp,
+      updatedAt: now,
+    };
+    this.websiteProbeStats.set(domain, next);
+
+    const logs = this.websiteProbeLogs.get(domain) ?? [];
+    logs.unshift({
+      id: randomUUID(),
+      domain,
+      checkedAt: now,
+      isUp: input.isUp,
+      statusCode: input.statusCode,
+      latencyMs: input.latencyMs,
+      errorMessage: input.errorMessage,
+    });
+    const cutoffMs = now.getTime() - 7 * 24 * 60 * 60 * 1000;
+    const pruned = logs.filter((entry) => entry.checkedAt.getTime() >= cutoffMs).slice(0, 100);
+    this.websiteProbeLogs.set(domain, pruned);
+    return next;
+  }
+
+  public async getWebsiteProbeStatsMap(
+    domains?: readonly string[],
+  ): Promise<Map<string, WebsiteProbeStatsRecord>> {
+    const out = new Map<string, WebsiteProbeStatsRecord>();
+    if (domains && domains.length > 0) {
+      for (const d of domains) {
+        const key = d.trim().toLowerCase();
+        const found = this.websiteProbeStats.get(key);
+        if (found) out.set(key, found);
+      }
+      return out;
+    }
+    for (const [k, v] of this.websiteProbeStats.entries()) {
+      out.set(k, v);
+    }
+    return out;
+  }
+
+  public async listWebsiteProbeLogs(
+    domain: string,
+    limit: number = 100,
+  ): Promise<readonly WebsiteProbeLogRecord[]> {
+    const key = domain.trim().toLowerCase();
+    const take = Math.max(1, Math.min(100, Math.floor(limit)));
+    return (this.websiteProbeLogs.get(key) ?? []).slice(0, take);
   }
 
   public async appendChatMessage(

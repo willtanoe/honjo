@@ -569,6 +569,144 @@
     }
   }
 
+  function formatProbeTimestamp(iso) {
+    if (!iso) return "-";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return String(iso);
+    return d.toLocaleString(undefined, {
+      year: "numeric",
+      month: "short",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  }
+
+  function closeWebsiteProbeDrawer() {
+    const backdrop = el("website-probe-drawer");
+    if (backdrop) backdrop.hidden = true;
+  }
+
+  async function openWebsiteProbeDrawer(site) {
+    const backdrop = el("website-probe-drawer");
+    if (!backdrop) return;
+    backdrop.hidden = false;
+    const titleEl = el("website-probe-drawer-title");
+    const subEl = el("website-probe-drawer-sub");
+    if (titleEl) titleEl.textContent = site.domain;
+    if (subEl) subEl.textContent = `${site.node_id} · ${site.visibility || "unpointed"}`;
+
+    const setField = (id, text) => {
+      const node = el(id);
+      if (node) node.textContent = text;
+    };
+    const stackLabel =
+      site.stack && site.stack.framework && site.stack.framework !== "unknown"
+        ? (site.stack.framework_version
+            ? `${site.stack.framework} ${site.stack.framework_version}`
+            : site.stack.framework)
+        : "-";
+    setField("probe-drawer-public-ip", site.public_ip || "-");
+    setField("probe-drawer-internal-ip", site.internal_ip || "-");
+    setField("probe-drawer-stack", stackLabel);
+    setField(
+      "probe-drawer-uptime",
+      typeof site.uptime_pct === "number"
+        ? `${site.uptime_pct.toFixed(1)}% (${site.ok_checks || 0}/${site.total_checks || 0})`
+        : "Pending",
+    );
+    setField("probe-drawer-last-checked", formatProbeTimestamp(site.last_checked_at));
+    setField("probe-drawer-status-since", formatProbeTimestamp(site.status_since));
+    setField(
+      "probe-drawer-last-down",
+      site.last_down_at
+        ? `${formatProbeTimestamp(site.last_down_at)}${site.last_down_reason ? ` (${site.last_down_reason})` : ""}`
+        : "None recorded",
+    );
+
+    const histBody = el("probe-drawer-history-tbody");
+    if (histBody) {
+      histBody.textContent = "";
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 3;
+      td.className = "empty-cell";
+      td.textContent = "Loading probe history...";
+      tr.appendChild(td);
+      histBody.appendChild(tr);
+    }
+
+    try {
+      const data = await api(`/api/admin/websites/${encodeURIComponent(site.domain)}/probes`);
+      setField("probe-drawer-public-ip", data.public_ip || site.public_ip || "-");
+      setField("probe-drawer-internal-ip", data.internal_ip || site.internal_ip || "-");
+      if (typeof data.uptime_pct === "number") {
+        setField(
+          "probe-drawer-uptime",
+          `${data.uptime_pct.toFixed(1)}% (${data.ok_checks || 0}/${data.total_checks || 0})`,
+        );
+      }
+      setField("probe-drawer-last-checked", formatProbeTimestamp(data.last_checked_at));
+      setField("probe-drawer-status-since", formatProbeTimestamp(data.status_since));
+      setField(
+        "probe-drawer-last-down",
+        data.last_down_at
+          ? `${formatProbeTimestamp(data.last_down_at)}${data.last_down_reason ? ` (${data.last_down_reason})` : ""}`
+          : "None recorded",
+      );
+      if (!histBody) return;
+      histBody.textContent = "";
+      const logs = Array.isArray(data.logs) ? data.logs : [];
+      if (logs.length === 0) {
+        const tr = document.createElement("tr");
+        const td = document.createElement("td");
+        td.colSpan = 3;
+        td.className = "empty-cell";
+        td.textContent = "No checks recorded yet.";
+        tr.appendChild(td);
+        histBody.appendChild(tr);
+        return;
+      }
+      for (const entry of logs) {
+        const tr = document.createElement("tr");
+        const dtTd = document.createElement("td");
+        dtTd.className = "mono";
+        dtTd.textContent = formatProbeTimestamp(entry.checked_at);
+
+        const stTd = document.createElement("td");
+        const stPill = document.createElement("span");
+        stPill.className = entry.is_up ? "pill pill-ok mono" : "pill vis-pill vis-error mono";
+        if (entry.is_up) {
+          stPill.textContent = typeof entry.status_code === "number" ? `Up (${entry.status_code})` : "Up";
+        } else {
+          stPill.textContent =
+            typeof entry.status_code === "number"
+              ? `Down (${entry.status_code})`
+              : (entry.error_message || "Down");
+        }
+        stTd.appendChild(stPill);
+
+        const latTd = document.createElement("td");
+        latTd.className = "mono";
+        latTd.textContent = typeof entry.latency_ms === "number" ? `${entry.latency_ms} ms` : "-";
+
+        tr.append(dtTd, stTd, latTd);
+        histBody.appendChild(tr);
+      }
+    } catch {
+      if (histBody) {
+        histBody.textContent = "";
+        const tr = document.createElement("tr");
+        const td = document.createElement("td");
+        td.colSpan = 3;
+        td.className = "empty-cell";
+        td.textContent = "Failed to load probe history.";
+        tr.appendChild(td);
+        histBody.appendChild(tr);
+      }
+    }
+  }
+
   function renderWebsites() {
     const tbody = el("website-tbody");
     if (!tbody) {
@@ -683,7 +821,7 @@
     if (filtered.length === 0) {
       const tr = document.createElement("tr");
       const td = document.createElement("td");
-      td.colSpan = 6;
+      td.colSpan = 7;
       td.className = "empty-cell";
       td.textContent = "No websites match the active filter.";
       tr.appendChild(td);
@@ -724,7 +862,9 @@
       badge.className = visClassMap[vis] || "pill vis-pill";
       badge.textContent = visLabelMap[vis] || vis;
       const tipParts = [];
-      if (w.resolved_ip) tipParts.push(`IP: ${w.resolved_ip}`);
+      if (w.public_ip) tipParts.push(`Public IP: ${w.public_ip}`);
+      if (w.internal_ip) tipParts.push(`Internal IP: ${w.internal_ip}`);
+      if (!w.public_ip && !w.internal_ip && w.resolved_ip) tipParts.push(`IP: ${w.resolved_ip}`);
       if (typeof w.http_status === "number") tipParts.push(`HTTP ${w.http_status}`);
       if (w.visibility_reason) tipParts.push(w.visibility_reason);
       if (tipParts.length > 0) {
@@ -804,6 +944,48 @@
       sslPill.textContent = w.ssl_enabled ? "HTTPS" : "HTTP";
       sslTd.appendChild(sslPill);
       tr.appendChild(sslTd);
+
+      const uptimeTd = document.createElement("td");
+      const uptimeBtn = document.createElement("button");
+      uptimeBtn.type = "button";
+      uptimeBtn.className = "uptime-cell-btn";
+      uptimeBtn.title = "View DNS & uptime probe history";
+      const upPill = document.createElement("span");
+      if (w.total_checks > 0 && w.is_up === true) {
+        upPill.className = "pill pill-ok mono";
+        const pct = typeof w.uptime_pct === "number" ? `${w.uptime_pct.toFixed(1)}%` : "Up";
+        const lat = typeof w.last_latency_ms === "number" ? `${w.last_latency_ms}ms` : "-";
+        upPill.textContent = `${pct} · ${lat}`;
+      } else if (w.total_checks > 0 && w.is_up === false) {
+        upPill.className = "pill vis-pill vis-error mono";
+        upPill.textContent =
+          typeof w.last_status_code === "number"
+            ? `Down (${w.last_status_code})`
+            : (w.last_down_reason && w.last_down_reason.toLowerCase().includes("timed out")
+                ? "Timeout"
+                : "Down");
+      } else {
+        upPill.className = "pill mono";
+        upPill.textContent = "Pending";
+      }
+      uptimeBtn.appendChild(upPill);
+      if (w.last_checked_at) {
+        const chkLine = document.createElement("div");
+        chkLine.className = "uptime-meta mono";
+        chkLine.textContent = `Checked: ${formatProbeTimestamp(w.last_checked_at)}`;
+        uptimeBtn.appendChild(chkLine);
+      }
+      if (w.status_since) {
+        const sinceLine = document.createElement("div");
+        sinceLine.className = "uptime-meta mono";
+        sinceLine.textContent = `${w.is_up === false ? "Down" : "Up"} since ${formatProbeTimestamp(w.status_since)}`;
+        uptimeBtn.appendChild(sinceLine);
+      }
+      uptimeBtn.addEventListener("click", () => {
+        void openWebsiteProbeDrawer(w);
+      });
+      uptimeTd.appendChild(uptimeBtn);
+      tr.appendChild(uptimeTd);
 
       const actTd = document.createElement("td");
       const diagBtn = document.createElement("button");
@@ -4928,6 +5110,19 @@
       el("website-filter-search").addEventListener("input", (ev) => {
         state.websiteFilterSearch = ev.target.value || "";
         renderWebsites();
+      });
+    }
+    if (el("btn-website-probe-close")) {
+      el("btn-website-probe-close").addEventListener("click", closeWebsiteProbeDrawer);
+    }
+    if (el("btn-website-probe-footer-close")) {
+      el("btn-website-probe-footer-close").addEventListener("click", closeWebsiteProbeDrawer);
+    }
+    if (el("website-probe-drawer")) {
+      el("website-probe-drawer").addEventListener("click", (ev) => {
+        if (ev.target === el("website-probe-drawer")) {
+          closeWebsiteProbeDrawer();
+        }
       });
     }
     if (el("btn-health-refresh")) {
