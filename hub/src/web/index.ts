@@ -521,7 +521,7 @@ export function renderOperationalConsoleHtml(cspNonce?: string): string {
         <div class="health-head">
           <div>
             <h2 id="heading-website" class="view-title">Website</h2>
-            <p class="view-sub">All discovered domains, active PHP runtimes, docroots, and SSL state across webhosts</p>
+            <p class="view-sub">All discovered domains, active PHP runtimes, SSL state, DNS visibility, and PRTG host uptime across webhosts</p>
           </div>
           <div class="health-head-actions">
             <button id="btn-website-refresh" type="button" class="btn btn-ghost btn-sm">Refresh</button>
@@ -577,21 +577,30 @@ export function renderOperationalConsoleHtml(cspNonce?: string): string {
             </button>
           </div>
           <div class="drawer-body">
+            <section class="drawer-section" aria-labelledby="website-probe-prtg-heading">
+              <h4 id="website-probe-prtg-heading" class="section-label">PRTG Host Uptime</h4>
+              <dl class="kv drawer-kv">
+                <div><dt>Host Uptime</dt><dd id="probe-drawer-uptime" class="mono">-</dd></div>
+                <div><dt>PRTG Host</dt><dd id="probe-drawer-prtg-host" class="mono">-</dd></div>
+                <div><dt>Downtime</dt><dd id="probe-drawer-prtg-downtime" class="mono">-</dd></div>
+                <div><dt>Uptime Duration</dt><dd id="probe-drawer-prtg-duration" class="mono">-</dd></div>
+              </dl>
+            </section>
             <section class="drawer-section" aria-labelledby="website-probe-meta-heading">
-              <h4 id="website-probe-meta-heading" class="section-label">DNS &amp; Status</h4>
+              <h4 id="website-probe-meta-heading" class="section-label">DNS &amp; HTTP Probe</h4>
               <dl class="kv drawer-kv">
                 <div><dt>Docroot</dt><dd id="probe-drawer-docroot" class="mono">-</dd></div>
                 <div><dt>Public IP</dt><dd id="probe-drawer-public-ip" class="mono">-</dd></div>
                 <div><dt>Internal IP</dt><dd id="probe-drawer-internal-ip" class="mono">-</dd></div>
                 <div><dt>App Stack</dt><dd id="probe-drawer-stack" class="mono">-</dd></div>
-                <div><dt>Uptime</dt><dd id="probe-drawer-uptime" class="mono">-</dd></div>
+                <div><dt>HTTP Status</dt><dd id="probe-drawer-http-status" class="mono">-</dd></div>
                 <div><dt>Last Checked</dt><dd id="probe-drawer-last-checked" class="mono">-</dd></div>
                 <div><dt>Status Since</dt><dd id="probe-drawer-status-since" class="mono">-</dd></div>
                 <div><dt>Last Down</dt><dd id="probe-drawer-last-down" class="mono">-</dd></div>
               </dl>
             </section>
             <section class="drawer-section" aria-labelledby="website-probe-history-heading">
-              <h4 id="website-probe-history-heading" class="section-label">Recent Checks</h4>
+              <h4 id="website-probe-history-heading" class="section-label">Recent HTTP Checks</h4>
               <div class="table-wrap">
                 <table class="data-table">
                   <thead>

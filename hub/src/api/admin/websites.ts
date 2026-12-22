@@ -3,7 +3,18 @@ import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
 import { canAccessDomain, getEffectiveScope } from "../../auth/rbac.ts";
-import type { HubRepository, WebsiteProbeStatsRecord } from "../../db/repository.ts";
+import type {
+  AssetNodeRecord,
+  HubRepository,
+  WebsiteProbeStatsRecord,
+} from "../../db/repository.ts";
+import {
+  getDefaultPrtgUptimeService,
+  makeUnconfiguredPrtgUptime,
+  type PrtgHostCandidate,
+  type PrtgHostUptimeInfo,
+  type PrtgUptimeProvider,
+} from "../../engine/prtg/service.ts";
 import type { VerifiedAdminIdentity } from "../../security/admin-auth.ts";
 import type { AdminHttpResponse } from "./acc.ts";
 
@@ -55,6 +66,9 @@ export interface WebsiteInventoryEntry extends WebsiteVisibilityProbe, WebsiteUp
   readonly cert_file: string | null;
   readonly stack: WebsiteAppStackInfo | null;
   readonly http_error: boolean;
+  readonly uptime_source: "prtg";
+  readonly probe_uptime_pct: number | null;
+  readonly prtg_uptime: PrtgHostUptimeInfo;
 }
 
 export type DnsLookupFn = (domain: string) => Promise<{ address: string; family: number }>;
@@ -73,6 +87,7 @@ export interface ListWebsitesOptions {
   readonly concurrency?: number;
   readonly delayMs?: number;
   readonly allowInternalProbe?: boolean;
+  readonly prtgUptimeProvider?: PrtgUptimeProvider;
 }
 
 const VISIBILITY_CACHE_TTL_MS = 10 * 60 * 1000;
@@ -1025,10 +1040,26 @@ export async function runWebsiteProbeCycle(
   return { probed: targets.length, recorded };
 }
 
+function buildPrtgHostCandidate(asset: AssetNodeRecord): PrtgHostCandidate {
+  const ips = asset.latestTelemetry?.hardwareInfoJson?.ip_addresses ?? [];
+  return {
+    nodeId: asset.node.id,
+    hostname: asset.node.hostname,
+    assetName: asset.profile?.assetName ?? null,
+    codename: asset.profile?.codename ?? null,
+    ipAddresses: ips,
+  };
+}
+
 export async function handleGetWebsiteProbes(
   repository: HubRepository,
   rawDomain: string,
   identity?: VerifiedAdminIdentity,
+  options?: {
+    readonly refresh?: boolean;
+    readonly now?: () => number;
+    readonly prtgUptimeProvider?: PrtgUptimeProvider;
+  },
 ): Promise<AdminHttpResponse> {
   const domain = rawDomain.trim().toLowerCase();
   if (!domain || !isValidHostname(domain)) {
@@ -1036,16 +1067,17 @@ export async function handleGetWebsiteProbes(
   }
 
   const assets = await repository.listAssetNodes();
-  let matchedNodeId: string | null = null;
+  let matchedAsset: AssetNodeRecord | null = null;
   for (const asset of assets) {
     if (asset.domains.some((d) => d.domain.trim().toLowerCase() === domain)) {
-      matchedNodeId = asset.node.id;
+      matchedAsset = asset;
       break;
     }
   }
-  if (!matchedNodeId) {
+  if (!matchedAsset) {
     return { statusCode: 404, body: { error: "website_not_found" } };
   }
+  const matchedNodeId = matchedAsset.node.id;
 
   const effectiveScope = identity ? getEffectiveScope(identity) : null;
   if (
@@ -1058,13 +1090,24 @@ export async function handleGetWebsiteProbes(
     return { statusCode: 403, body: { error: "forbidden" } };
   }
 
-  const statsMap = repository.getWebsiteProbeStatsMap
-    ? await repository.getWebsiteProbeStatsMap([domain])
-    : new Map<string, WebsiteProbeStatsRecord>();
+  const prtgProvider = options?.prtgUptimeProvider ?? getDefaultPrtgUptimeService();
+  const [statsMap, logs, prtgMap] = await Promise.all([
+    repository.getWebsiteProbeStatsMap
+      ? repository.getWebsiteProbeStatsMap([domain])
+      : Promise.resolve(new Map<string, WebsiteProbeStatsRecord>()),
+    repository.listWebsiteProbeLogs
+      ? repository.listWebsiteProbeLogs(domain, 100)
+      : Promise.resolve([]),
+    prtgProvider
+      .getHostUptimeMap([buildPrtgHostCandidate(matchedAsset)], {
+        ...(options?.refresh !== undefined ? { refresh: options.refresh } : {}),
+        ...(options?.now ? { now: options.now } : {}),
+      })
+      .catch(() => new Map<string, PrtgHostUptimeInfo>()),
+  ]);
   const stats = statsMap.get(domain) ?? null;
-  const logs = repository.listWebsiteProbeLogs
-    ? await repository.listWebsiteProbeLogs(domain, 100)
-    : [];
+  const probeSummary = mapStatsToSummary(stats);
+  const prtgUptime = prtgMap.get(matchedNodeId) ?? makeUnconfiguredPrtgUptime();
 
   return {
     statusCode: 200,
@@ -1073,7 +1116,11 @@ export async function handleGetWebsiteProbes(
       node_id: matchedNodeId,
       public_ip: stats?.publicIp ?? null,
       internal_ip: stats?.internalIp ?? null,
-      ...mapStatsToSummary(stats),
+      ...probeSummary,
+      uptime_pct: prtgUptime.configured ? prtgUptime.uptime_pct : probeSummary.uptime_pct,
+      probe_uptime_pct: probeSummary.uptime_pct,
+      uptime_source: "prtg",
+      prtg_uptime: prtgUptime,
       logs: logs.map((entry) => ({
         id: entry.id,
         checked_at: entry.checkedAt.toISOString(),
@@ -1094,9 +1141,15 @@ export async function handleListWebsites(
   const assets = await repository.listAssetNodes();
   const baseEntries: Omit<
     WebsiteInventoryEntry,
-    keyof WebsiteVisibilityProbe | keyof WebsiteUptimeSummary | "http_error"
+    | keyof WebsiteVisibilityProbe
+    | keyof WebsiteUptimeSummary
+    | "http_error"
+    | "uptime_source"
+    | "probe_uptime_pct"
+    | "prtg_uptime"
   >[] = [];
   const webhostCounts = new Map<string, number>();
+  const hostCandidates: PrtgHostCandidate[] = [];
   const phpSet = new Set<string>();
 
   const effectiveScope = identity ? getEffectiveScope(identity) : null;
@@ -1215,6 +1268,7 @@ export async function handleListWebsites(
     }
     if (visibleCount > 0) {
       webhostCounts.set(nodeId, visibleCount);
+      hostCandidates.push(buildPrtgHostCandidate(asset));
     }
   }
 
@@ -1226,15 +1280,21 @@ export async function handleListWebsites(
   const concurrency = options?.concurrency ?? getConfiguredProbeConcurrency();
   const fallbackProbedAt = new Date(nowMs).toISOString();
   const domainKeys = baseEntries.map((e) => e.domain.trim().toLowerCase());
-  let statsMap = new Map<string, WebsiteProbeStatsRecord>();
-  if (repository.getWebsiteProbeStatsMap) {
-    try {
-      statsMap = await repository.getWebsiteProbeStatsMap(domainKeys);
-    } catch {
-      // Fail-soft when WebsiteProbeStats table is empty or not migrated yet.
-      statsMap = new Map<string, WebsiteProbeStatsRecord>();
-    }
-  }
+  const prtgProvider = options?.prtgUptimeProvider ?? getDefaultPrtgUptimeService();
+  const [statsMap, prtgMap] = await Promise.all([
+    repository.getWebsiteProbeStatsMap
+      ? repository.getWebsiteProbeStatsMap(domainKeys).catch(
+          // Fail-soft when WebsiteProbeStats table is empty or not migrated yet.
+          () => new Map<string, WebsiteProbeStatsRecord>(),
+        )
+      : Promise.resolve(new Map<string, WebsiteProbeStatsRecord>()),
+    prtgProvider
+      .getHostUptimeMap(hostCandidates, {
+        ...(options?.refresh !== undefined ? { refresh: options.refresh } : {}),
+        ...(options?.now ? { now: options.now } : {}),
+      })
+      .catch(() => new Map<string, PrtgHostUptimeInfo>()),
+  ]);
 
   const hasCustomProbeHooks = Boolean(
     options?.dnsLookup ||
@@ -1287,6 +1347,7 @@ export async function handleListWebsites(
     const probe = probes[idx]!;
     const stats = statsMap.get(entry.domain.trim().toLowerCase()) ?? null;
     const summary = mapStatsToSummary(stats);
+    const prtgUptime = prtgMap.get(entry.node_id) ?? makeUnconfiguredPrtgUptime();
     const liveProbeFailed =
       (typeof probe.http_status === "number" && probe.http_status >= 500) ||
       (probe.http_status === null &&
@@ -1299,6 +1360,10 @@ export async function handleListWebsites(
       public_ip: probe.public_ip ?? stats?.publicIp ?? null,
       internal_ip: probe.internal_ip ?? stats?.internalIp ?? null,
       ...summary,
+      uptime_pct: prtgUptime.uptime_pct,
+      probe_uptime_pct: summary.uptime_pct,
+      uptime_source: "prtg",
+      prtg_uptime: prtgUptime,
       http_error: httpError,
     };
   });
@@ -1310,6 +1375,17 @@ export async function handleListWebsites(
   const internalCount = websites.filter((w) => w.visibility === "internal").length;
   const unpointedCount = websites.filter((w) => w.visibility === "unpointed").length;
   const errorCount = websites.filter((w) => w.http_error).length;
+
+  let mappedHosts = 0;
+  let unmappedHosts = 0;
+  for (const candidate of hostCandidates) {
+    const info = prtgMap.get(candidate.nodeId);
+    if (info?.mapped) {
+      mappedHosts += 1;
+    } else {
+      unmappedHosts += 1;
+    }
+  }
 
   const webhosts = [...webhostCounts.entries()]
     .sort((a, b) => a[0].localeCompare(b[0]))
@@ -1328,6 +1404,12 @@ export async function handleListWebsites(
         internal: internalCount,
         unpointed: unpointedCount,
         error: errorCount,
+      },
+      prtg: {
+        configured: prtgProvider.isConfigured,
+        mapped_hosts: mappedHosts,
+        unmapped_hosts: unmappedHosts,
+        total_hosts: hostCandidates.length,
       },
       webhosts,
       php_runtimes: phpRuntimes,
