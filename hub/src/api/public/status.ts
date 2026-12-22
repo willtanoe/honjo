@@ -1,7 +1,6 @@
 import { isIP } from "node:net";
 import type {
   HubRepository,
-  NodeHealthStatus,
   WebsiteProbeLogRecord,
   WebsiteProbeStatsRecord,
 } from "../../db/repository.ts";
@@ -10,32 +9,19 @@ export type PublicMonitorStatus = "operational" | "degraded" | "down";
 export type PublicHeartbeatState = "up" | "warning" | "down";
 
 export interface PublicHeartbeatPoint {
-  readonly t: string;
-  readonly state: PublicHeartbeatState;
+  readonly timestamp: string;
+  readonly status: PublicHeartbeatState;
   readonly latency_ms: number | null;
 }
 
-export interface PublicLatencyStats {
-  readonly latest_latency_ms: number | null;
-  readonly min_latency_ms: number | null;
-  readonly avg_latency_ms: number | null;
-}
-
-export interface PublicWebhostStatus extends PublicLatencyStats {
-  readonly id: string;
-  readonly name: string;
-  readonly status: PublicMonitorStatus;
-  readonly uptime_pct: number | null;
-  readonly site_count: number;
-  readonly heartbeats: readonly PublicHeartbeatPoint[];
-}
-
-export interface PublicWebsiteStatus extends PublicLatencyStats {
+export interface PublicWebsiteStatus {
   readonly domain: string;
-  readonly webhost: string;
   readonly visibility: "public" | "public_auth";
   readonly status: PublicMonitorStatus;
   readonly uptime_pct: number | null;
+  readonly latest_latency_ms: number | null;
+  readonly min_latency_ms: number | null;
+  readonly avg_latency_ms: number | null;
   readonly last_checked_at: string | null;
   readonly source: "prtg" | "origin";
   readonly heartbeats: readonly PublicHeartbeatPoint[];
@@ -47,22 +33,23 @@ export interface PublicStatusResponse {
   readonly generated_at: string;
   readonly refresh_interval_seconds: number;
   readonly summary: {
-    readonly total_webhosts: number;
-    readonly operational_webhosts: number;
-    readonly degraded_webhosts: number;
-    readonly down_webhosts: number;
-    readonly total_websites: number;
-    readonly operational_websites: number;
-    readonly degraded_websites: number;
-    readonly down_websites: number;
+    readonly total: number;
+    readonly operational: number;
+    readonly degraded: number;
+    readonly down: number;
     readonly avg_uptime_pct: number | null;
   };
-  readonly webhosts: readonly PublicWebhostStatus[];
   readonly websites: readonly PublicWebsiteStatus[];
 }
 
 const MAX_HEARTBEAT_POINTS = 48;
 const PUBLIC_STATUS_REFRESH_SECONDS = 60;
+
+const STATUS_SORT_ORDER: Record<PublicMonitorStatus, number> = {
+  down: 0,
+  degraded: 1,
+  operational: 2,
+};
 
 function isPrivateIp(address: string): boolean {
   const family = isIP(address);
@@ -99,12 +86,6 @@ function isLocalPlaceholderDomain(raw: string): boolean {
   return false;
 }
 
-function mapNodeHealthToPublicStatus(status: NodeHealthStatus | undefined): PublicMonitorStatus {
-  if (status === "offline") return "down";
-  if (status === "degraded") return "degraded";
-  return "operational";
-}
-
 function inferHeartbeatState(log: WebsiteProbeLogRecord): PublicHeartbeatState {
   if (log.isUp) return "up";
   if (log.errorMessage === "prtg:warning") return "warning";
@@ -116,8 +97,8 @@ function inferWebsiteStatus(
   latestBeat: PublicHeartbeatPoint | null,
 ): PublicMonitorStatus {
   if (latestBeat) {
-    if (latestBeat.state === "down") return "down";
-    if (latestBeat.state === "warning") return "degraded";
+    if (latestBeat.status === "down") return "down";
+    if (latestBeat.status === "warning") return "degraded";
     return "operational";
   }
   if (stats.isUp === false) {
@@ -129,7 +110,11 @@ function inferWebsiteStatus(
 function computeLatencyStats(
   heartbeats: readonly PublicHeartbeatPoint[],
   fallbackLatest: number | null,
-): PublicLatencyStats {
+): {
+  readonly latest_latency_ms: number | null;
+  readonly min_latency_ms: number | null;
+  readonly avg_latency_ms: number | null;
+} {
   const values = heartbeats
     .map((b) => b.latency_ms)
     .filter((v): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0);
@@ -162,83 +147,6 @@ function roundPct(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
-function worstHeartbeatState(
-  a: PublicHeartbeatState,
-  b: PublicHeartbeatState,
-): PublicHeartbeatState {
-  if (a === "down" || b === "down") return "down";
-  if (a === "warning" || b === "warning") return "warning";
-  return "up";
-}
-
-function aggregateWebhostHeartbeats(
-  websites: readonly PublicWebsiteStatus[],
-  fallbackStatus: PublicMonitorStatus,
-  fallbackTimestamp: string | null,
-): readonly PublicHeartbeatPoint[] {
-  const bucketMap = new Map<
-    string,
-    { state: PublicHeartbeatState; latencySum: number; latencyCount: number; ts: number }
-  >();
-
-  for (const site of websites) {
-    for (const beat of site.heartbeats) {
-      const parsed = Date.parse(beat.t);
-      const bucketTs = Number.isFinite(parsed)
-        ? Math.floor(parsed / 60_000) * 60_000
-        : 0;
-      const bucketKey = bucketTs > 0 ? new Date(bucketTs).toISOString() : beat.t;
-      const existing = bucketMap.get(bucketKey);
-      const hasLatency =
-        typeof beat.latency_ms === "number" &&
-        Number.isFinite(beat.latency_ms) &&
-        beat.latency_ms >= 0;
-      if (existing) {
-        existing.state = worstHeartbeatState(existing.state, beat.state);
-        if (hasLatency) {
-          existing.latencySum += beat.latency_ms!;
-          existing.latencyCount += 1;
-        }
-      } else {
-        bucketMap.set(bucketKey, {
-          state: beat.state,
-          latencySum: hasLatency ? beat.latency_ms! : 0,
-          latencyCount: hasLatency ? 1 : 0,
-          ts: bucketTs,
-        });
-      }
-    }
-  }
-
-  if (bucketMap.size > 0) {
-    return [...bucketMap.entries()]
-      .sort((a, b) => a[1].ts - b[1].ts || a[0].localeCompare(b[0]))
-      .slice(-MAX_HEARTBEAT_POINTS)
-      .map(([t, agg]) => ({
-        t,
-        state: agg.state,
-        latency_ms:
-          agg.latencyCount > 0 ? Math.round(agg.latencySum / agg.latencyCount) : null,
-      }));
-  }
-
-  if (fallbackTimestamp) {
-    return [
-      {
-        t: fallbackTimestamp,
-        state:
-          fallbackStatus === "down"
-            ? "down"
-            : fallbackStatus === "degraded"
-              ? "warning"
-              : "up",
-        latency_ms: null,
-      },
-    ];
-  }
-  return [];
-}
-
 function inferSource(
   stats: WebsiteProbeStatsRecord,
   logs: readonly WebsiteProbeLogRecord[],
@@ -260,37 +168,31 @@ export async function handleGetPublicStatus(
   readonly headers: Record<string, string>;
 }> {
   const now = options?.now ?? new Date();
-  const [assetNodes, healthStates, statsMap] = await Promise.all([
+  const [assetNodes, statsMap] = await Promise.all([
     repository.listAssetNodes(),
-    repository.listNodeHealthStates(),
     repository.getWebsiteProbeStatsMap
       ? repository.getWebsiteProbeStatsMap()
       : Promise.resolve(new Map<string, WebsiteProbeStatsRecord>()),
   ]);
 
-  const healthByNode = new Map(healthStates.map((h) => [h.nodeId, h]));
-
-  const publicSiteCandidates: Array<{ domain: string; nodeId: string; stats: WebsiteProbeStatsRecord }> = [];
+  const publicSiteCandidates: Array<{ domain: string; stats: WebsiteProbeStatsRecord }> = [];
   const seenDomains = new Set<string>();
 
   for (const asset of assetNodes) {
-    const nodeId = asset.node.id;
     for (const d of asset.domains) {
       const domain = d.domain.trim().toLowerCase().replace(/\.$/, "");
       if (!domain || isLocalPlaceholderDomain(domain) || seenDomains.has(domain)) continue;
       const stats = statsMap.get(domain);
       // Public status page strictly exposes only domains with a verified public IP.
-      // Internal-only and unpointed domains are never listed.
+      // Internal-only, unpointed, localhost, and webhost metadata are never returned.
       if (!stats || !stats.publicIp || isPrivateIp(stats.publicIp)) continue;
       seenDomains.add(domain);
-      publicSiteCandidates.push({ domain, nodeId, stats });
+      publicSiteCandidates.push({ domain, stats });
     }
   }
 
-  publicSiteCandidates.sort((a, b) => a.domain.localeCompare(b.domain));
-
   const websites: PublicWebsiteStatus[] = await Promise.all(
-    publicSiteCandidates.map(async ({ domain, nodeId, stats }) => {
+    publicSiteCandidates.map(async ({ domain, stats }) => {
       const rawLogs = repository.listWebsiteProbeLogs
         ? await repository.listWebsiteProbeLogs(domain, MAX_HEARTBEAT_POINTS)
         : [];
@@ -299,8 +201,8 @@ export async function handleGetPublicStatus(
         .slice(-MAX_HEARTBEAT_POINTS);
 
       const heartbeats: PublicHeartbeatPoint[] = sortedLogs.map((log) => ({
-        t: log.checkedAt.toISOString(),
-        state: inferHeartbeatState(log),
+        timestamp: log.checkedAt.toISOString(),
+        status: inferHeartbeatState(log),
         latency_ms:
           typeof log.latencyMs === "number" && Number.isFinite(log.latencyMs) && log.latencyMs >= 0
             ? Math.round(log.latencyMs)
@@ -317,91 +219,42 @@ export async function handleGetPublicStatus(
           ? roundPct((stats.okChecks / stats.totalChecks) * 100)
           : heartbeats.length > 0
             ? roundPct(
-                (heartbeats.filter((b) => b.state === "up").length / heartbeats.length) * 100,
+                (heartbeats.filter((b) => b.status === "up").length / heartbeats.length) * 100,
               )
             : null;
 
       return {
         domain,
-        webhost: nodeId,
         visibility,
         status,
         uptime_pct: uptimePct,
         latest_latency_ms: latency.latest_latency_ms,
         min_latency_ms: latency.min_latency_ms,
         avg_latency_ms: latency.avg_latency_ms,
-        last_checked_at: latestBeat?.t ?? stats.lastCheckedAt?.toISOString() ?? null,
+        last_checked_at: latestBeat?.timestamp ?? stats.lastCheckedAt?.toISOString() ?? null,
         source: inferSource(stats, sortedLogs),
         heartbeats,
       };
     }),
   );
 
-  const sitesByHost = new Map<string, PublicWebsiteStatus[]>();
-  for (const site of websites) {
-    const list = sitesByHost.get(site.webhost) ?? [];
-    list.push(site);
-    sitesByHost.set(site.webhost, list);
-  }
+  // Sort strictly: Down -> Degraded -> Operational, then alphabetical A-Z.
+  websites.sort(
+    (a, b) => STATUS_SORT_ORDER[a.status] - STATUS_SORT_ORDER[b.status] || a.domain.localeCompare(b.domain),
+  );
 
-  const nodeIds = new Set<string>();
-  for (const asset of assetNodes) nodeIds.add(asset.node.id);
-  for (const h of healthStates) nodeIds.add(h.nodeId);
-
-  const webhosts: PublicWebhostStatus[] = [...nodeIds]
-    .sort((a, b) => a.localeCompare(b))
-    .map((nodeId) => {
-      const health = healthByNode.get(nodeId);
-      const hostSites = sitesByHost.get(nodeId) ?? [];
-      const baseStatus = mapNodeHealthToPublicStatus(health?.status);
-      const fallbackTs = health?.lastHeartbeatAt?.toISOString() ?? null;
-      const heartbeats = aggregateWebhostHeartbeats(hostSites, baseStatus, fallbackTs);
-      const latency = computeLatencyStats(heartbeats, null);
-
-      let uptimePct: number | null = null;
-      const siteUptimes = hostSites
-        .map((s) => s.uptime_pct)
-        .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
-      if (siteUptimes.length > 0) {
-        uptimePct = roundPct(siteUptimes.reduce((acc, v) => acc + v, 0) / siteUptimes.length);
-      } else if (heartbeats.length > 0) {
-        uptimePct = roundPct(
-          (heartbeats.filter((b) => b.state === "up").length / heartbeats.length) * 100,
-        );
-      }
-
-      return {
-        id: nodeId,
-        name: nodeId,
-        status: baseStatus,
-        uptime_pct: uptimePct,
-        latest_latency_ms: latency.latest_latency_ms,
-        min_latency_ms: latency.min_latency_ms,
-        avg_latency_ms: latency.avg_latency_ms,
-        site_count: hostSites.length,
-        heartbeats,
-      };
-    });
-
-  const operationalWebhosts = webhosts.filter((w) => w.status === "operational").length;
-  const degradedWebhosts = webhosts.filter((w) => w.status === "degraded").length;
-  const downWebhosts = webhosts.filter((w) => w.status === "down").length;
-  const operationalWebsites = websites.filter((w) => w.status === "operational").length;
-  const degradedWebsites = websites.filter((w) => w.status === "degraded").length;
-  const downWebsites = websites.filter((w) => w.status === "down").length;
+  const operational = websites.filter((w) => w.status === "operational").length;
+  const degraded = websites.filter((w) => w.status === "degraded").length;
+  const down = websites.filter((w) => w.status === "down").length;
 
   const overallStatus: PublicStatusResponse["overall_status"] =
-    downWebhosts > 0 || downWebsites > 0
-      ? "outage"
-      : degradedWebhosts > 0 || degradedWebsites > 0
-        ? "degraded"
-        : "operational";
+    down > 0 ? "outage" : degraded > 0 ? "degraded" : "operational";
   const overallLabel =
     overallStatus === "outage"
-      ? "Major Service Outage"
+      ? "Major Outage"
       : overallStatus === "degraded"
-        ? "Partial Service Degradation"
-        : "All Systems Operational";
+        ? "Partial Degradation"
+        : "All Websites Operational";
 
   const allUptimes = websites
     .map((w) => w.uptime_pct)
@@ -417,17 +270,12 @@ export async function handleGetPublicStatus(
     generated_at: now.toISOString(),
     refresh_interval_seconds: PUBLIC_STATUS_REFRESH_SECONDS,
     summary: {
-      total_webhosts: webhosts.length,
-      operational_webhosts: operationalWebhosts,
-      degraded_webhosts: degradedWebhosts,
-      down_webhosts: downWebhosts,
-      total_websites: websites.length,
-      operational_websites: operationalWebsites,
-      degraded_websites: degradedWebsites,
-      down_websites: downWebsites,
+      total: websites.length,
+      operational,
+      degraded,
+      down,
       avg_uptime_pct: avgUptimePct,
     },
-    webhosts,
     websites,
   };
 

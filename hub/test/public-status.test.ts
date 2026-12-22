@@ -43,7 +43,7 @@ async function seedPublicStatusRepo(): Promise<InMemoryAgentRepository> {
   const repo = new InMemoryAgentRepository();
   await repo.recordTelemetry(
     {
-      nodeId: "webhost-01",
+      nodeId: "webhost-secret-01",
       certFingerprintSha256: "a".repeat(64),
     },
     {
@@ -51,7 +51,7 @@ async function seedPublicStatusRepo(): Promise<InMemoryAgentRepository> {
       agent_version: "0.2.15",
       collected_at: "2026-12-22T06:00:00.000Z",
       os_info: {
-        hostname: "webhost-01.example.internal",
+        hostname: "webhost-secret-01.example.internal",
         distro: "Ubuntu",
         version: "22.04",
         kernel: "5.15.0",
@@ -60,32 +60,62 @@ async function seedPublicStatusRepo(): Promise<InMemoryAgentRepository> {
       },
       domains: [
         {
-          domain: "portal.example.test",
-          docroot: "/home/portal.example.test/public_html",
+          domain: "zeta.telkomuniversity.ac.id",
+          docroot: "/home/zeta/public_html",
           web_server: "lsws",
           runtime_version: "lsphp82",
-          vhost_config_path: "/usr/local/lsws/conf/vhosts/portal.example.test/vhconf.conf",
+          vhost_config_path: "/usr/local/lsws/conf/vhosts/zeta/vhconf.conf",
           is_live: true,
           php_runtime: "lsphp82",
           ssl_enabled: true,
-          cert_file: "/etc/letsencrypt/live/portal.example.test/fullchain.pem",
+          cert_file: "/etc/letsencrypt/live/zeta/fullchain.pem",
+        },
+        {
+          domain: "alpha.telkomuniversity.ac.id",
+          docroot: "/home/alpha/public_html",
+          web_server: "lsws",
+          runtime_version: "lsphp82",
+          vhost_config_path: "/usr/local/lsws/conf/vhosts/alpha/vhconf.conf",
+          is_live: true,
+          php_runtime: "lsphp82",
+          ssl_enabled: true,
+        },
+        {
+          domain: "warn.telkomuniversity.ac.id",
+          docroot: "/home/warn/public_html",
+          web_server: "lsws",
+          runtime_version: "lsphp82",
+          vhost_config_path: "/usr/local/lsws/conf/vhosts/warn/vhconf.conf",
+          is_live: true,
+          php_runtime: "lsphp82",
+          ssl_enabled: true,
+        },
+        {
+          domain: "down.telkomuniversity.ac.id",
+          docroot: "/home/down/public_html",
+          web_server: "lsws",
+          runtime_version: "lsphp82",
+          vhost_config_path: "/usr/local/lsws/conf/vhosts/down/vhconf.conf",
+          is_live: true,
+          php_runtime: "lsphp82",
+          ssl_enabled: true,
         },
         {
           domain: "intranet.example.test",
-          docroot: "/home/intranet.example.test/public_html",
+          docroot: "/home/intranet/public_html",
           web_server: "lsws",
           runtime_version: "lsphp82",
-          vhost_config_path: "/usr/local/lsws/conf/vhosts/intranet.example.test/vhconf.conf",
+          vhost_config_path: "/usr/local/lsws/conf/vhosts/intranet/vhconf.conf",
           is_live: true,
           php_runtime: "lsphp82",
           ssl_enabled: false,
         },
         {
           domain: "unpointed.example.test",
-          docroot: "/home/unpointed.example.test/public_html",
+          docroot: "/home/unpointed/public_html",
           web_server: "lsws",
           runtime_version: "lsphp82",
-          vhost_config_path: "/usr/local/lsws/conf/vhosts/unpointed.example.test/vhconf.conf",
+          vhost_config_path: "/usr/local/lsws/conf/vhosts/unpointed/vhconf.conf",
           is_live: false,
           php_runtime: "lsphp82",
           ssl_enabled: false,
@@ -109,39 +139,12 @@ async function seedPublicStatusRepo(): Promise<InMemoryAgentRepository> {
     new Date("2026-12-22T06:00:00.000Z"),
   );
 
-  await repo.upsertNodeHealthState(
-    "webhost-01",
-    {
-      status: "online",
-      lastHeartbeatAt: new Date("2026-12-22T07:00:00.000Z"),
-      uptimeSecs: 86400n,
-      load1m: 0.4,
-      load5m: 0.3,
-      load15m: 0.2,
-      cpuUsagePct: 12,
-      ramTotalMb: 16000,
-      ramAvailableMb: 8000,
-      ramUsedPct: 50,
-      swapTotalMb: 0,
-      swapUsedMb: 0,
-      diskTotalGb: 100,
-      diskUsedGb: 40,
-      diskUsedPct: 40,
-      inodeTotal: 1_000_000n,
-      inodeUsed: 100_000n,
-      inodeUsedPct: 10,
-      serviceStatesJson: [],
-      lastTriggersJson: [],
-    },
-    new Date("2026-12-22T07:00:00.000Z"),
-  );
-
-  // Record 50 ticks for portal.example.test (should return latest 48 chronologically).
+  // Record 50 ticks for alpha (should return latest 48 chronologically).
   const baseMs = Date.parse("2026-12-22T06:00:00.000Z");
   for (let i = 0; i < 50; i++) {
     await repo.recordWebsiteProbe(
       {
-        domain: "portal.example.test",
+        domain: "alpha.telkomuniversity.ac.id",
         isUp: i !== 40,
         statusCode: i === 40 ? null : 200,
         latencyMs: 100 + i * 2,
@@ -153,7 +156,46 @@ async function seedPublicStatusRepo(): Promise<InMemoryAgentRepository> {
     );
   }
 
-  // Record internal-only domain (must NOT appear on /api/public/status).
+  await repo.recordWebsiteProbe(
+    {
+      domain: "zeta.telkomuniversity.ac.id",
+      isUp: true,
+      statusCode: 403,
+      latencyMs: 25,
+      errorMessage: null,
+      publicIp: "93.184.216.35",
+      internalIp: "10.252.253.22",
+    },
+    new Date("2026-12-22T06:50:00.000Z"),
+  );
+
+  await repo.recordWebsiteProbe(
+    {
+      domain: "warn.telkomuniversity.ac.id",
+      isUp: false,
+      statusCode: null,
+      latencyMs: 900,
+      errorMessage: "prtg:warning",
+      publicIp: "93.184.216.36",
+      internalIp: "10.252.253.22",
+    },
+    new Date("2026-12-22T06:50:00.000Z"),
+  );
+
+  await repo.recordWebsiteProbe(
+    {
+      domain: "down.telkomuniversity.ac.id",
+      isUp: false,
+      statusCode: 502,
+      latencyMs: null,
+      errorMessage: "prtg:down",
+      publicIp: "93.184.216.37",
+      internalIp: "10.252.253.22",
+    },
+    new Date("2026-12-22T06:50:00.000Z"),
+  );
+
+  // Internal-only domain must NOT appear on /api/public/status.
   await repo.recordWebsiteProbe(
     {
       domain: "intranet.example.test",
@@ -170,8 +212,8 @@ async function seedPublicStatusRepo(): Promise<InMemoryAgentRepository> {
   return repo;
 }
 
-describe("Public Uptime Kuma-style /status page", () => {
-  it("serves GET /status and GET /api/public/status without authentication and leaks no internal fields", async () => {
+describe("Public high-density /status page (websites only)", () => {
+  it("serves GET /status and GET /api/public/status without auth, omits webhosts/node_id/internal fields, and sorts Down -> Degraded -> Operational", async () => {
     const repo = await seedPublicStatusRepo();
     const server = createAdminServer({
       repository: repo,
@@ -186,6 +228,7 @@ describe("Public Uptime Kuma-style /status page", () => {
       const html = await htmlRes.text();
       assert.match(html, /Honjo Status/);
       assert.match(html, /data-page="public-status"/);
+      assert.match(html, /status-compact-grid/);
       assert.doesNotMatch(html, /\bonclick=/i);
       assert.doesNotMatch(html, /\u2014/);
 
@@ -193,6 +236,12 @@ describe("Public Uptime Kuma-style /status page", () => {
       assert.equal(apiRes.status, 200);
       assert.match(apiRes.headers.get("content-type") ?? "", /application\/json/);
       const rawJson = await apiRes.text();
+
+      // Strict privacy assertions: zero webhost/node_id/internal leakage.
+      assert.doesNotMatch(rawJson, /webhost-secret-01/);
+      assert.doesNotMatch(rawJson, /"webhosts"/);
+      assert.doesNotMatch(rawJson, /"webhost"/);
+      assert.doesNotMatch(rawJson, /"node_id"/);
       assert.doesNotMatch(rawJson, /10\.252\.253\.22/);
       assert.doesNotMatch(rawJson, /10\.252\.253\.23/);
       assert.doesNotMatch(rawJson, /public_html/);
@@ -206,47 +255,112 @@ describe("Public Uptime Kuma-style /status page", () => {
       assert.doesNotMatch(rawJson, /"cert_file"/);
 
       const data = JSON.parse(rawJson) as PublicStatusResponse;
-      assert.equal(data.overall_status, "operational");
-      assert.equal(data.overall_label, "All Systems Operational");
+      assert.equal(data.overall_status, "outage");
+      assert.equal(data.overall_label, "Major Outage");
       assert.equal(data.refresh_interval_seconds, 60);
-      assert.equal(data.webhosts.length, 1);
-      assert.equal(data.websites.length, 1);
+      assert.deepEqual(data.summary, {
+        total: 4,
+        operational: 2,
+        degraded: 1,
+        down: 1,
+        avg_uptime_pct: 49.5,
+      });
 
-      const site = data.websites[0]!;
-      assert.equal(site.domain, "portal.example.test");
-      assert.equal(site.visibility, "public");
-      assert.equal(site.status, "operational");
-      assert.equal(site.heartbeats.length, 48);
-      assert.equal(site.source, "prtg");
-      // Verify chronological order (oldest -> newest)
-      assert.ok(Date.parse(site.heartbeats[0]!.t) < Date.parse(site.heartbeats[47]!.t));
-      // Verify warning state preserved on tick #40 (index 38 after trimming first 2 of 50)
-      assert.equal(site.heartbeats[38]!.state, "warning");
-      assert.equal(site.heartbeats[47]!.state, "up");
-      assert.equal(site.latest_latency_ms, 198);
-      assert.equal(site.min_latency_ms, 104);
-      assert.ok(typeof site.avg_latency_ms === "number" && site.avg_latency_ms > 100);
+      assert.deepEqual(
+        data.websites.map((w) => w.domain),
+        [
+          "down.telkomuniversity.ac.id",
+          "warn.telkomuniversity.ac.id",
+          "alpha.telkomuniversity.ac.id",
+          "zeta.telkomuniversity.ac.id",
+        ],
+      );
+
+      const alpha = data.websites[2]!;
+      assert.equal(alpha.visibility, "public");
+      assert.equal(alpha.status, "operational");
+      assert.equal(alpha.heartbeats.length, 48);
+      assert.equal(alpha.source, "prtg");
+      assert.ok(Date.parse(alpha.heartbeats[0]!.timestamp) < Date.parse(alpha.heartbeats[47]!.timestamp));
+      assert.equal(alpha.heartbeats[38]!.status, "warning");
+      assert.equal(alpha.heartbeats[47]!.status, "up");
+      assert.equal(alpha.latest_latency_ms, 198);
+      assert.equal(alpha.min_latency_ms, 104);
+
+      const zeta = data.websites[3]!;
+      assert.equal(zeta.visibility, "public_auth");
     } finally {
       await close(server);
     }
   });
 
-  it("reports degraded and outage overall states accurately", async () => {
-    const repo = await seedPublicStatusRepo();
-    await repo.setNodeHealthStatus("webhost-01", "degraded", new Date("2026-12-22T07:05:00.000Z"));
-    const degradedRes = await handleGetPublicStatus(repo, {
-      now: new Date("2026-12-22T07:05:00.000Z"),
-    });
-    const degraded = degradedRes.body as unknown as PublicStatusResponse;
-    assert.equal(degraded.overall_status, "degraded");
-    assert.equal(degraded.overall_label, "Partial Service Degradation");
+  it("reports operational and degraded overall labels accurately", async () => {
+    const repo = new InMemoryAgentRepository();
+    await repo.recordTelemetry(
+      { nodeId: "webhost-a", certFingerprintSha256: "b".repeat(64) },
+      {
+        schema_version: "1.0.0",
+        agent_version: "0.2.15",
+        collected_at: "2026-12-22T06:00:00.000Z",
+        os_info: {
+          hostname: "webhost-a.internal",
+          distro: "Ubuntu",
+          version: "22.04",
+          kernel: "5.15.0",
+          arch: "x86_64",
+          uptime_seconds: 1000,
+        },
+        domains: [
+          {
+            domain: "ok.telkomuniversity.ac.id",
+            docroot: "/home/ok/public_html",
+            web_server: "lsws",
+            runtime_version: "lsphp82",
+            vhost_config_path: "/usr/local/lsws/conf/vhosts/ok/vhconf.conf",
+            is_live: true,
+            php_runtime: "lsphp82",
+            ssl_enabled: true,
+          },
+        ],
+        os_packages: [],
+        webroot_deltas: [],
+        persistence: { cron_entries: [], systemd_units: [] },
+        collector_warnings: [],
+      },
+    );
+    await repo.recordWebsiteProbe(
+      {
+        domain: "ok.telkomuniversity.ac.id",
+        isUp: true,
+        statusCode: 200,
+        latencyMs: 12,
+        errorMessage: null,
+        publicIp: "93.184.216.10",
+        internalIp: "10.0.0.10",
+      },
+      new Date("2026-12-22T07:00:00.000Z"),
+    );
 
-    await repo.setNodeHealthStatus("webhost-01", "offline", new Date("2026-12-22T07:06:00.000Z"));
-    const outageRes = await handleGetPublicStatus(repo, {
-      now: new Date("2026-12-22T07:06:00.000Z"),
-    });
-    const outage = outageRes.body as unknown as PublicStatusResponse;
-    assert.equal(outage.overall_status, "outage");
-    assert.equal(outage.overall_label, "Major Service Outage");
+    const okRes = await handleGetPublicStatus(repo);
+    const okData = okRes.body as unknown as PublicStatusResponse;
+    assert.equal(okData.overall_status, "operational");
+    assert.equal(okData.overall_label, "All Websites Operational");
+
+    await repo.recordWebsiteProbe(
+      {
+        domain: "ok.telkomuniversity.ac.id",
+        isUp: false,
+        statusCode: null,
+        latencyMs: 850,
+        errorMessage: "prtg:warning",
+        publicIp: "93.184.216.10",
+        internalIp: "10.0.0.10",
+      },
+      new Date("2026-12-22T07:01:00.000Z"),
+    );
+    const warnRes = await handleGetPublicStatus(repo);
+    const warnData = warnRes.body as unknown as PublicStatusResponse;
+    assert.equal(warnData.overall_status, "degraded");
+    assert.equal(warnData.overall_label, "Partial Degradation");
   });
 });

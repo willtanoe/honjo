@@ -5217,6 +5217,8 @@
   }
 
   const PUBLIC_STATUS_TICKS = 48;
+  const PUBLIC_STATUS_MINI_TICKS = 30;
+  const CAMPUS_ROOT_SUFFIX = ".telkomuniversity.ac.id";
 
   function formatPublicStatusDateTime(iso) {
     return formatCheckDateTime(iso) || "-";
@@ -5232,26 +5234,48 @@
     return { label: "Operational", cls: "status-pill-operational", dotCls: "status-dot-operational" };
   }
 
-  function buildHeartbeatTimeline(heartbeats) {
+  function appendSplitDomainName(target, domain) {
+    const raw = String(domain || "");
+    const lower = raw.toLowerCase();
+    if (lower.endsWith(CAMPUS_ROOT_SUFFIX) && raw.length > CAMPUS_ROOT_SUFFIX.length) {
+      const subSpan = document.createElement("span");
+      subSpan.className = "domain-sub";
+      subSpan.textContent = raw.slice(0, raw.length - CAMPUS_ROOT_SUFFIX.length);
+      const rootSpan = document.createElement("span");
+      rootSpan.className = "domain-root";
+      rootSpan.textContent = raw.slice(raw.length - CAMPUS_ROOT_SUFFIX.length);
+      target.appendChild(subSpan);
+      target.appendChild(rootSpan);
+      return;
+    }
+    const subSpan = document.createElement("span");
+    subSpan.className = "domain-sub";
+    subSpan.textContent = raw;
+    target.appendChild(subSpan);
+  }
+
+  function buildMiniHeartbeatStrip(heartbeats) {
     const wrap = document.createElement("div");
-    wrap.className = "status-heartbeat-bar";
+    wrap.className = "status-mini-hb";
     wrap.setAttribute("role", "img");
-    wrap.setAttribute("aria-label", "48-tick heartbeat timeline");
-    const points = Array.isArray(heartbeats) ? heartbeats.slice(-PUBLIC_STATUS_TICKS) : [];
-    const padCount = Math.max(0, PUBLIC_STATUS_TICKS - points.length);
+    wrap.setAttribute("aria-label", "30-tick heartbeat history");
+    const points = Array.isArray(heartbeats) ? heartbeats.slice(-PUBLIC_STATUS_MINI_TICKS) : [];
+    const padCount = Math.max(0, PUBLIC_STATUS_MINI_TICKS - points.length);
     for (let i = 0; i < padCount; i++) {
       const tick = document.createElement("span");
-      tick.className = "status-hb-tick status-hb-empty";
+      tick.className = "status-mini-tick status-hb-empty";
       tick.title = "No data yet";
       wrap.appendChild(tick);
     }
     for (const point of points) {
       const tick = document.createElement("span");
-      const st = point && point.state === "down" ? "down" : point && point.state === "warning" ? "warning" : "up";
-      tick.className = `status-hb-tick status-hb-${st}`;
+      const rawState = point ? point.status : "";
+      const st = rawState === "down" ? "down" : rawState === "warning" ? "warning" : "up";
+      tick.className = `status-mini-tick status-hb-${st}`;
       const latencyText = typeof point?.latency_ms === "number" ? `${point.latency_ms} ms` : "n/a";
       const stateLabel = st === "up" ? "Up" : st === "warning" ? "Warning" : "Down";
-      tick.title = `${formatPublicStatusDateTime(point?.t)} | ${stateLabel} | ${latencyText}`;
+      const ts = point ? point.timestamp : null;
+      tick.title = `${formatPublicStatusDateTime(ts)} | ${stateLabel} | ${latencyText}`;
       wrap.appendChild(tick);
     }
     return wrap;
@@ -5260,13 +5284,6 @@
   function buildLatencySparkline(heartbeats, stats) {
     const box = document.createElement("div");
     box.className = "status-sparkline-wrap";
-    const meta = document.createElement("div");
-    meta.className = "status-sparkline-meta mono";
-    const minText = typeof stats?.min_latency_ms === "number" ? `${stats.min_latency_ms}ms` : "-";
-    const avgText = typeof stats?.avg_latency_ms === "number" ? `${stats.avg_latency_ms}ms` : "-";
-    const latestText = typeof stats?.latest_latency_ms === "number" ? `${stats.latest_latency_ms}ms` : "-";
-    meta.textContent = `Latency min ${minText} / avg ${avgText} / latest ${latestText}`;
-    box.appendChild(meta);
 
     const points = (Array.isArray(heartbeats) ? heartbeats.slice(-PUBLIC_STATUS_TICKS) : [])
       .map((p, idx) => ({ idx, val: typeof p?.latency_ms === "number" && Number.isFinite(p.latency_ms) ? p.latency_ms : null }))
@@ -5274,7 +5291,7 @@
 
     const svgNS = "http://www.w3.org/2000/svg";
     const svg = document.createElementNS(svgNS, "svg");
-    svg.setAttribute("viewBox", "0 0 320 44");
+    svg.setAttribute("viewBox", "0 0 360 64");
     svg.setAttribute("class", "status-sparkline-svg");
     svg.setAttribute("preserveAspectRatio", "none");
     svg.setAttribute("aria-hidden", "true");
@@ -5282,128 +5299,129 @@
     if (points.length === 0) {
       const line = document.createElementNS(svgNS, "line");
       line.setAttribute("x1", "0");
-      line.setAttribute("y1", "36");
-      line.setAttribute("x2", "320");
-      line.setAttribute("y2", "36");
+      line.setAttribute("y1", "48");
+      line.setAttribute("x2", "360");
+      line.setAttribute("y2", "48");
       line.setAttribute("class", "status-sparkline-empty");
       svg.appendChild(line);
       box.appendChild(svg);
-      return box;
+    } else {
+      const width = 360;
+      const height = 64;
+      const padY = 6;
+      const maxVal = Math.max(...points.map((p) => p.val), 1);
+      const minVal = Math.min(...points.map((p) => p.val), 0);
+      const span = Math.max(maxVal - minVal, 1);
+      const totalSlots = Math.max(points.length - 1, 1);
+
+      const coords = points.map((p, i) => {
+        const x = points.length === 1 ? width : (i / totalSlots) * width;
+        const y = height - padY - ((p.val - minVal) / span) * (height - padY * 2);
+        return [Number(x.toFixed(1)), Number(y.toFixed(1))];
+      });
+
+      const lineD = coords.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x} ${y}`).join(" ");
+      const last = coords[coords.length - 1];
+      const first = coords[0];
+      const areaD = `${lineD} L${last[0]} ${height} L${first[0]} ${height} Z`;
+
+      const area = document.createElementNS(svgNS, "path");
+      area.setAttribute("d", areaD);
+      area.setAttribute("class", "status-sparkline-area");
+      svg.appendChild(area);
+
+      const path = document.createElementNS(svgNS, "path");
+      path.setAttribute("d", lineD);
+      path.setAttribute("class", "status-sparkline-line");
+      svg.appendChild(path);
+
+      const dot = document.createElementNS(svgNS, "circle");
+      dot.setAttribute("cx", String(last[0]));
+      dot.setAttribute("cy", String(last[1]));
+      dot.setAttribute("r", "3");
+      dot.setAttribute("class", "status-sparkline-dot");
+      svg.appendChild(dot);
+
+      box.appendChild(svg);
     }
 
-    const width = 320;
-    const height = 44;
-    const padY = 4;
-    const maxVal = Math.max(...points.map((p) => p.val), 1);
-    const minVal = Math.min(...points.map((p) => p.val), 0);
-    const span = Math.max(maxVal - minVal, 1);
-    const totalSlots = Math.max(points.length - 1, 1);
-
-    const coords = points.map((p, i) => {
-      const x = points.length === 1 ? width : (i / totalSlots) * width;
-      const y = height - padY - ((p.val - minVal) / span) * (height - padY * 2);
-      return [Number(x.toFixed(1)), Number(y.toFixed(1))];
-    });
-
-    const lineD = coords.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x} ${y}`).join(" ");
-    const last = coords[coords.length - 1];
-    const first = coords[0];
-    const areaD = `${lineD} L${last[0]} ${height} L${first[0]} ${height} Z`;
-
-    const area = document.createElementNS(svgNS, "path");
-    area.setAttribute("d", areaD);
-    area.setAttribute("class", "status-sparkline-area");
-    svg.appendChild(area);
-
-    const path = document.createElementNS(svgNS, "path");
-    path.setAttribute("d", lineD);
-    path.setAttribute("class", "status-sparkline-line");
-    svg.appendChild(path);
-
-    const dot = document.createElementNS(svgNS, "circle");
-    dot.setAttribute("cx", String(last[0]));
-    dot.setAttribute("cy", String(last[1]));
-    dot.setAttribute("r", "2.5");
-    dot.setAttribute("class", "status-sparkline-dot");
-    svg.appendChild(dot);
-
-    box.appendChild(svg);
+    const statsRow = document.createElement("div");
+    statsRow.className = "status-detail-stats mono";
+    const pairs = [
+      ["Min", typeof stats?.min_latency_ms === "number" ? `${stats.min_latency_ms}ms` : "-"],
+      ["Avg", typeof stats?.avg_latency_ms === "number" ? `${stats.avg_latency_ms}ms` : "-"],
+      ["Latest", typeof stats?.latest_latency_ms === "number" ? `${stats.latest_latency_ms}ms` : "-"],
+      ["Uptime", typeof stats?.uptime_pct === "number" ? `${stats.uptime_pct.toFixed(2)}%` : "-"],
+      ["Last Checked", formatPublicStatusDateTime(stats?.last_checked_at)],
+    ];
+    for (const [k, v] of pairs) {
+      const chip = document.createElement("div");
+      chip.className = "status-detail-stat";
+      const lbl = document.createElement("span");
+      lbl.className = "status-detail-stat-label";
+      lbl.textContent = k;
+      const val = document.createElement("strong");
+      val.className = "status-detail-stat-val";
+      val.textContent = v;
+      chip.appendChild(lbl);
+      chip.appendChild(val);
+      statsRow.appendChild(chip);
+    }
+    box.appendChild(statsRow);
     return box;
   }
 
-  function buildStatusMonitorCard(item, kind) {
-    const card = document.createElement("article");
-    card.className = "status-monitor-card";
+  function buildCompactWebsiteItem(item, expandedDomains, onToggle) {
+    const isExpanded = expandedDomains.has(item.domain);
+    const wrapper = document.createElement("div");
+    wrapper.className = isExpanded ? "status-compact-item is-expanded" : "status-compact-item";
     const meta = statusBadgeMeta(item.status);
 
-    const head = document.createElement("div");
-    head.className = "status-monitor-head";
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "status-compact-row";
+    row.setAttribute("aria-expanded", isExpanded ? "true" : "false");
 
     const left = document.createElement("div");
-    left.className = "status-monitor-title-wrap";
+    left.className = "status-compact-domain";
     const dot = document.createElement("span");
     dot.className = `status-dot ${meta.dotCls}`;
     dot.setAttribute("aria-hidden", "true");
     left.appendChild(dot);
 
-    const titleBlock = document.createElement("div");
-    const name = document.createElement("div");
-    name.className = "status-monitor-name mono";
-    name.textContent = kind === "webhost" ? item.name : item.domain;
-    titleBlock.appendChild(name);
+    const domainText = document.createElement("span");
+    domainText.className = "status-domain-text";
+    domainText.title = item.domain;
+    appendSplitDomainName(domainText, item.domain);
+    left.appendChild(domainText);
+    row.appendChild(left);
 
-    const sub = document.createElement("div");
-    sub.className = "status-monitor-sub";
-    if (kind === "webhost") {
-      const count = Number(item.site_count || 0);
-      sub.textContent = `${count} public ${count === 1 ? "site" : "sites"}`;
+    row.appendChild(buildMiniHeartbeatStrip(item.heartbeats));
+
+    const metric = document.createElement("span");
+    metric.className = item.status === "down"
+      ? "status-compact-metric status-compact-metric-down mono"
+      : "status-compact-metric mono";
+    if (item.status === "down") {
+      metric.textContent = "Down";
     } else {
-      const sourceLabel = item.source === "prtg" ? "PRTG" : "Origin";
-      const visLabel = item.visibility === "public_auth" ? "Public · Auth" : "Public";
-      sub.textContent = `${item.webhost} · ${visLabel} · ${sourceLabel}`;
+      const upStr = typeof item.uptime_pct === "number" ? `${item.uptime_pct.toFixed(1)}%` : "-";
+      const latStr = typeof item.latest_latency_ms === "number" ? `${item.latest_latency_ms}ms` : "-";
+      metric.textContent = `${upStr} · ${latStr}`;
     }
-    titleBlock.appendChild(sub);
-    left.appendChild(titleBlock);
-    head.appendChild(left);
+    row.appendChild(metric);
 
-    const right = document.createElement("div");
-    right.className = "status-monitor-metrics";
-    const pill = document.createElement("span");
-    pill.className = `status-pill ${meta.cls}`;
-    pill.textContent = meta.label;
-    right.appendChild(pill);
+    row.addEventListener("click", () => onToggle(item.domain));
+    wrapper.appendChild(row);
 
-    const uptime = document.createElement("span");
-    uptime.className = "status-metric-uptime mono";
-    uptime.textContent = typeof item.uptime_pct === "number" ? `${item.uptime_pct.toFixed(2)}%` : "-";
-    right.appendChild(uptime);
+    if (isExpanded) {
+      const detail = document.createElement("div");
+      detail.className = "status-compact-detail";
+      detail.appendChild(buildLatencySparkline(item.heartbeats, item));
+      wrapper.appendChild(detail);
+    }
 
-    const latency = document.createElement("span");
-    latency.className = "status-metric-latency mono";
-    latency.textContent = typeof item.latest_latency_ms === "number" ? `${item.latest_latency_ms}ms` : "-";
-    right.appendChild(latency);
-    head.appendChild(right);
-    card.appendChild(head);
-
-    card.appendChild(buildHeartbeatTimeline(item.heartbeats));
-
-    const timelineLabels = document.createElement("div");
-    timelineLabels.className = "status-hb-legend mono";
-    const oldest = Array.isArray(item.heartbeats) && item.heartbeats.length > 0 ? item.heartbeats[0] : null;
-    const newest = Array.isArray(item.heartbeats) && item.heartbeats.length > 0 ? item.heartbeats[item.heartbeats.length - 1] : null;
-    const leftLabel = document.createElement("span");
-    leftLabel.textContent = oldest ? formatPublicStatusDateTime(oldest.t) : "Waiting for data";
-    const midLabel = document.createElement("span");
-    midLabel.textContent = `${Array.isArray(item.heartbeats) ? item.heartbeats.length : 0}/${PUBLIC_STATUS_TICKS} ticks`;
-    const rightLabel = document.createElement("span");
-    rightLabel.textContent = newest ? formatPublicStatusDateTime(newest.t) : "Now";
-    timelineLabels.appendChild(leftLabel);
-    timelineLabels.appendChild(midLabel);
-    timelineLabels.appendChild(rightLabel);
-    card.appendChild(timelineLabels);
-
-    card.appendChild(buildLatencySparkline(item.heartbeats, item));
-    return card;
+    return wrapper;
   }
 
   function initPublicStatusPage() {
@@ -5413,21 +5431,20 @@
       query: "",
       data: null,
       loading: false,
+      expanded: new Set(),
     };
 
     const banner = el("status-banner");
     const bannerTitle = el("status-banner-title");
-    const bannerSub = el("status-banner-sub");
     const bannerUpdated = el("status-banner-updated");
-    const kpiWebhosts = el("status-kpi-webhosts");
-    const kpiWebsites = el("status-kpi-websites");
-    const kpiUptime = el("status-kpi-uptime");
-    const kpiIssues = el("status-kpi-issues");
-    const webhostsSection = el("status-webhosts-section");
+    const countOperational = el("status-count-operational");
+    const countDegraded = el("status-count-degraded");
+    const countDown = el("status-count-down");
+    const issuesSection = el("status-issues-section");
+    const issuesList = el("status-issues-list");
+    const issuesCount = el("status-issues-count");
     const websitesSection = el("status-websites-section");
-    const webhostsList = el("status-webhosts-list");
     const websitesList = el("status-websites-list");
-    const webhostsCount = el("status-webhosts-count");
     const websitesCount = el("status-websites-count");
     const emptyEl = el("status-empty");
     const errorEl = el("status-error");
@@ -5435,6 +5452,15 @@
     const themeBtn = el("btn-status-theme");
     const searchInput = el("status-search");
     const tabs = Array.from(document.querySelectorAll("[data-status-filter]"));
+
+    function toggleExpand(domain) {
+      if (pubState.expanded.has(domain)) {
+        pubState.expanded.delete(domain);
+      } else {
+        pubState.expanded.add(domain);
+      }
+      renderPublicStatus();
+    }
 
     function renderPublicStatus() {
       const data = pubState.data;
@@ -5450,51 +5476,35 @@
         const st = data.overall_status === "outage" ? "outage" : data.overall_status === "degraded" ? "degraded" : "operational";
         banner.classList.add(`status-banner-${st}`);
       }
-      if (bannerTitle) bannerTitle.textContent = data.overall_label || "All Systems Operational";
-      if (bannerSub) {
-        const issues = Number(summary.degraded_webhosts || 0) + Number(summary.down_webhosts || 0) +
-          Number(summary.degraded_websites || 0) + Number(summary.down_websites || 0);
-        bannerSub.textContent = issues === 0
-          ? `${summary.total_webhosts || 0} webhosts and ${summary.total_websites || 0} public websites reporting normal.`
-          : `${issues} monitor${issues === 1 ? "" : "s"} currently experiencing degradation or downtime.`;
-      }
-      if (bannerUpdated) bannerUpdated.textContent = `Updated ${formatPublicStatusDateTime(data.generated_at)}`;
-      if (kpiWebhosts) kpiWebhosts.textContent = `${summary.operational_webhosts || 0}/${summary.total_webhosts || 0}`;
-      if (kpiWebsites) kpiWebsites.textContent = `${summary.operational_websites || 0}/${summary.total_websites || 0}`;
-      if (kpiUptime) kpiUptime.textContent = typeof summary.avg_uptime_pct === "number" ? `${summary.avg_uptime_pct.toFixed(2)}%` : "-";
-      const totalIssues = Number(summary.degraded_webhosts || 0) + Number(summary.down_webhosts || 0) +
-        Number(summary.degraded_websites || 0) + Number(summary.down_websites || 0);
-      if (kpiIssues) kpiIssues.textContent = String(totalIssues);
+      if (bannerTitle) bannerTitle.textContent = data.overall_label || "All Websites Operational";
+      if (bannerUpdated) bannerUpdated.textContent = formatPublicStatusDateTime(data.generated_at);
+      if (countOperational) countOperational.textContent = String(summary.operational || 0);
+      if (countDegraded) countDegraded.textContent = String(summary.degraded || 0);
+      if (countDown) countDown.textContent = String(summary.down || 0);
 
       const q = pubState.query.trim().toLowerCase();
-      const filter = pubState.filter;
-      const webhosts = (Array.isArray(data.webhosts) ? data.webhosts : []).filter((item) => {
-        if (filter === "websites") return false;
-        if (filter === "issues" && item.status === "operational") return false;
-        if (q && !String(item.name || "").toLowerCase().includes(q)) return false;
-        return true;
-      });
-      const websites = (Array.isArray(data.websites) ? data.websites : []).filter((item) => {
-        if (filter === "webhosts") return false;
-        if (filter === "issues" && item.status === "operational") return false;
-        if (q && !String(item.domain || "").toLowerCase().includes(q) && !String(item.webhost || "").toLowerCase().includes(q)) {
-          return false;
-        }
+      const allSites = (Array.isArray(data.websites) ? data.websites : []).filter((item) => {
+        if (q && !String(item.domain || "").toLowerCase().includes(q)) return false;
         return true;
       });
 
-      if (webhostsCount) webhostsCount.textContent = String(webhosts.length);
-      if (websitesCount) websitesCount.textContent = String(websites.length);
+      const issues = allSites.filter((item) => item.status === "down" || item.status === "degraded");
+      const regular = pubState.filter === "issues"
+        ? []
+        : allSites.filter((item) => item.status === "operational");
 
-      if (webhostsList) {
-        webhostsList.replaceChildren(...webhosts.map((item) => buildStatusMonitorCard(item, "webhost")));
+      if (issuesCount) issuesCount.textContent = String(issues.length);
+      if (issuesList) {
+        issuesList.replaceChildren(...issues.map((item) => buildCompactWebsiteItem(item, pubState.expanded, toggleExpand)));
       }
+      if (issuesSection) issuesSection.hidden = issues.length === 0;
+
+      if (websitesCount) websitesCount.textContent = String(regular.length);
       if (websitesList) {
-        websitesList.replaceChildren(...websites.map((item) => buildStatusMonitorCard(item, "website")));
+        websitesList.replaceChildren(...regular.map((item) => buildCompactWebsiteItem(item, pubState.expanded, toggleExpand)));
       }
-      if (webhostsSection) webhostsSection.hidden = webhosts.length === 0;
-      if (websitesSection) websitesSection.hidden = websites.length === 0;
-      if (emptyEl) emptyEl.hidden = webhosts.length > 0 || websites.length > 0;
+      if (websitesSection) websitesSection.hidden = regular.length === 0;
+      if (emptyEl) emptyEl.hidden = issues.length > 0 || regular.length > 0;
     }
 
     async function loadPublicStatus() {

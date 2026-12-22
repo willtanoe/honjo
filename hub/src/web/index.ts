@@ -1101,70 +1101,50 @@ export function renderPublicStatusHtml(cspNonce?: string): string {
     </header>
 
     <main class="status-main">
-      <section id="status-banner" class="status-banner status-banner-operational" aria-live="polite">
-        <div class="status-banner-left">
+      <section id="status-banner" class="status-bar status-banner-operational" aria-live="polite">
+        <div class="status-bar-left">
           <span id="status-banner-dot" class="status-banner-dot" aria-hidden="true"></span>
-          <div>
-            <h2 id="status-banner-title" class="status-banner-title">Loading status...</h2>
-            <p id="status-banner-sub" class="status-banner-sub">Checking webhosts and public websites.</p>
+          <h2 id="status-banner-title" class="status-bar-title">Loading status...</h2>
+          <span id="status-banner-updated" class="status-bar-updated mono">-</span>
+        </div>
+        <div class="status-bar-right">
+          <div class="status-counters mono" aria-label="Status counts">
+            <span class="status-counter status-counter-ok">Operational <strong id="status-count-operational">0</strong></span>
+            <span class="status-counter status-counter-warn">Degraded <strong id="status-count-degraded">0</strong></span>
+            <span class="status-counter status-counter-down">Down <strong id="status-count-down">0</strong></span>
           </div>
+          <div class="status-filter-tabs" role="tablist" aria-label="Monitor filter">
+            <button type="button" class="status-tab is-active" data-status-filter="all" role="tab" aria-selected="true">All</button>
+            <button type="button" class="status-tab" data-status-filter="issues" role="tab" aria-selected="false">Issues</button>
+          </div>
+          <input id="status-search" type="search" class="status-search-input" placeholder="Search domain..." aria-label="Search websites">
         </div>
-        <div id="status-banner-updated" class="status-banner-updated mono">-</div>
-      </section>
-
-      <section class="status-kpi-row" aria-label="Status summary">
-        <div class="status-kpi-card">
-          <span class="status-kpi-label">Webhosts</span>
-          <strong id="status-kpi-webhosts" class="status-kpi-value mono">-</strong>
-        </div>
-        <div class="status-kpi-card">
-          <span class="status-kpi-label">Public Websites</span>
-          <strong id="status-kpi-websites" class="status-kpi-value mono">-</strong>
-        </div>
-        <div class="status-kpi-card">
-          <span class="status-kpi-label">Average Uptime</span>
-          <strong id="status-kpi-uptime" class="status-kpi-value mono">-</strong>
-        </div>
-        <div class="status-kpi-card">
-          <span class="status-kpi-label">Active Issues</span>
-          <strong id="status-kpi-issues" class="status-kpi-value mono">-</strong>
-        </div>
-      </section>
-
-      <section class="status-controls">
-        <div class="status-filter-tabs" role="tablist" aria-label="Monitor filter">
-          <button type="button" class="status-tab is-active" data-status-filter="all" role="tab" aria-selected="true">All</button>
-          <button type="button" class="status-tab" data-status-filter="webhosts" role="tab" aria-selected="false">Webhosts</button>
-          <button type="button" class="status-tab" data-status-filter="websites" role="tab" aria-selected="false">Websites</button>
-          <button type="button" class="status-tab" data-status-filter="issues" role="tab" aria-selected="false">Issues</button>
-        </div>
-        <input id="status-search" type="search" class="status-search-input" placeholder="Search domain or webhost..." aria-label="Search monitors">
       </section>
 
       <div id="status-error" class="status-error" role="alert" hidden></div>
 
-      <section id="status-webhosts-section" class="status-group">
+      <section id="status-issues-section" class="status-group" hidden>
         <div class="status-group-head">
-          <h3 class="status-group-title">Webhosts</h3>
-          <span id="status-webhosts-count" class="status-group-count mono">0</span>
+          <h3 class="status-group-title status-group-title-issues">Issues</h3>
+          <span id="status-issues-count" class="status-group-count mono">0</span>
         </div>
-        <div id="status-webhosts-list" class="status-monitor-list"></div>
+        <div id="status-issues-list" class="status-compact-grid"></div>
       </section>
 
       <section id="status-websites-section" class="status-group">
         <div class="status-group-head">
-          <h3 class="status-group-title">Public Websites</h3>
+          <h3 class="status-group-title">All Public Websites</h3>
           <span id="status-websites-count" class="status-group-count mono">0</span>
         </div>
-        <div id="status-websites-list" class="status-monitor-list"></div>
+        <div id="status-websites-list" class="status-compact-grid"></div>
       </section>
 
-      <p id="status-empty" class="status-empty" hidden>No monitors match the current filter.</p>
+      <p id="status-empty" class="status-empty" hidden>No websites match the current filter.</p>
     </main>
 
     <footer class="status-footer">
-      <span>Honjo Status Page</span>
-      <span class="mono">48-tick heartbeat history · Auto-refresh every 60s</span>
+      <span>Honjo Status</span>
+      <span class="mono">Click any row for 48-tick latency chart · Asia/Jakarta (WIB) · Auto-refresh 60s</span>
     </footer>
   </div>
 
