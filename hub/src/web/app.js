@@ -626,27 +626,11 @@
     return parts.length > 0 ? parts.join(" · ") : "-";
   }
 
-  function formatHttpProbeStatusText(site) {
-    if (!site) return "-";
-    if (site.visibility === "unpointed") return "Unpointed";
-    const code = typeof site.last_status_code === "number"
-      ? site.last_status_code
-      : typeof site.http_status === "number"
-        ? site.http_status
-        : null;
-    const lat = typeof site.last_latency_ms === "number"
-      ? site.last_latency_ms
-      : typeof site.latency_ms === "number"
-        ? site.latency_ms
-        : null;
-    if (site.is_up === false || site.http_error) {
-      if (code !== null) return `Down (HTTP ${code})`;
-      return site.last_down_reason || site.visibility_reason || "Down";
-    }
-    if (code !== null) {
-      return lat !== null ? `Up (HTTP ${code} · ${lat}ms)` : `Up (HTTP ${code})`;
-    }
-    return site.total_checks > 0 ? "Up" : "Pending";
+  function formatDnsStatusLabel(status) {
+    if (status === "public") return "Public";
+    if (status === "public_auth") return "Public · Auth";
+    if (status === "internal") return "Internal";
+    return "Unpointed";
   }
 
   function closeWebsiteProbeDrawer() {
@@ -660,8 +644,9 @@
     backdrop.hidden = false;
     const titleEl = el("website-probe-drawer-title");
     const subEl = el("website-probe-drawer-sub");
+    const dnsLabel = formatDnsStatusLabel(site.visibility);
     if (titleEl) titleEl.textContent = site.domain;
-    if (subEl) subEl.textContent = `${site.node_id} · ${site.visibility || "unpointed"}`;
+    if (subEl) subEl.textContent = `${site.node_id} · ${dnsLabel}`;
 
     const setField = (id, text) => {
       const node = el(id);
@@ -691,97 +676,26 @@
         : "-";
     applyPrtgFields(site.prtg_uptime);
     setField("probe-drawer-docroot", site.docroot || "-");
+    setField("probe-drawer-dns-status", dnsLabel);
     setField("probe-drawer-public-ip", site.public_ip || "-");
     setField("probe-drawer-internal-ip", site.internal_ip || "-");
     setField("probe-drawer-stack", stackLabel);
-    setField("probe-drawer-http-status", formatHttpProbeStatusText(site));
-    setField("probe-drawer-last-checked", formatProbeTimestamp(site.last_checked_at));
-    setField("probe-drawer-status-since", formatProbeTimestamp(site.status_since));
-    setField(
-      "probe-drawer-last-down",
-      site.last_down_at
-        ? `${formatProbeTimestamp(site.last_down_at)}${site.last_down_reason ? ` (${site.last_down_reason})` : ""}`
-        : "None recorded",
-    );
-
-    const histBody = el("probe-drawer-history-tbody");
-    if (histBody) {
-      histBody.textContent = "";
-      const tr = document.createElement("tr");
-      const td = document.createElement("td");
-      td.colSpan = 3;
-      td.className = "empty-cell";
-      td.textContent = "Loading probe history...";
-      tr.appendChild(td);
-      histBody.appendChild(tr);
-    }
 
     try {
       const data = await apiCall(`/api/admin/websites/${encodeURIComponent(site.domain)}/probes`);
       if (data.prtg_uptime) {
         applyPrtgFields(data.prtg_uptime);
       }
+      if (data.docroot) {
+        setField("probe-drawer-docroot", data.docroot);
+      }
+      if (data.dns_status) {
+        setField("probe-drawer-dns-status", formatDnsStatusLabel(data.dns_status));
+      }
       setField("probe-drawer-public-ip", data.public_ip || site.public_ip || "-");
       setField("probe-drawer-internal-ip", data.internal_ip || site.internal_ip || "-");
-      setField("probe-drawer-http-status", formatHttpProbeStatusText({ ...site, ...data }));
-      setField("probe-drawer-last-checked", formatProbeTimestamp(data.last_checked_at));
-      setField("probe-drawer-status-since", formatProbeTimestamp(data.status_since));
-      setField(
-        "probe-drawer-last-down",
-        data.last_down_at
-          ? `${formatProbeTimestamp(data.last_down_at)}${data.last_down_reason ? ` (${data.last_down_reason})` : ""}`
-          : "None recorded",
-      );
-      if (!histBody) return;
-      histBody.textContent = "";
-      const logs = Array.isArray(data.logs) ? data.logs : [];
-      if (logs.length === 0) {
-        const tr = document.createElement("tr");
-        const td = document.createElement("td");
-        td.colSpan = 3;
-        td.className = "empty-cell";
-        td.textContent = "No checks recorded yet.";
-        tr.appendChild(td);
-        histBody.appendChild(tr);
-        return;
-      }
-      for (const entry of logs) {
-        const tr = document.createElement("tr");
-        const dtTd = document.createElement("td");
-        dtTd.className = "mono";
-        dtTd.textContent = formatProbeTimestamp(entry.checked_at);
-
-        const stTd = document.createElement("td");
-        const stPill = document.createElement("span");
-        stPill.className = entry.is_up ? "pill pill-ok mono" : "pill vis-pill vis-error mono";
-        if (entry.is_up) {
-          stPill.textContent = typeof entry.status_code === "number" ? `Up (${entry.status_code})` : "Up";
-        } else {
-          stPill.textContent =
-            typeof entry.status_code === "number"
-              ? `Down (${entry.status_code})`
-              : (entry.error_message || "Down");
-        }
-        stTd.appendChild(stPill);
-
-        const latTd = document.createElement("td");
-        latTd.className = "mono";
-        latTd.textContent = typeof entry.latency_ms === "number" ? `${entry.latency_ms} ms` : "-";
-
-        tr.append(dtTd, stTd, latTd);
-        histBody.appendChild(tr);
-      }
     } catch {
-      if (histBody) {
-        histBody.textContent = "";
-        const tr = document.createElement("tr");
-        const td = document.createElement("td");
-        td.colSpan = 3;
-        td.className = "empty-cell";
-        td.textContent = "Failed to load probe history.";
-        tr.appendChild(td);
-        histBody.appendChild(tr);
-      }
+      // Keep already-rendered PRTG and DNS details from the table row.
     }
   }
 
@@ -1045,7 +959,7 @@
       uptimeBtn.type = "button";
       uptimeBtn.className = "uptime-cell-btn";
       const prtg = w.prtg_uptime && typeof w.prtg_uptime === "object" ? w.prtg_uptime : null;
-      const prtgTipParts = ["View PRTG host uptime, Docroot, DNS & HTTP probe history"];
+      const prtgTipParts = ["View PRTG host uptime, DNS & vhost details"];
       if (prtg && prtg.prtg_host) {
         prtgTipParts.push(`PRTG Host: ${prtg.prtg_host}`);
       }

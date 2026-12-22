@@ -1068,9 +1068,15 @@ export async function handleGetWebsiteProbes(
 
   const assets = await repository.listAssetNodes();
   let matchedAsset: AssetNodeRecord | null = null;
+  let matchedDocroot = "";
   for (const asset of assets) {
-    if (asset.domains.some((d) => d.domain.trim().toLowerCase() === domain)) {
+    const found = asset.domains.find((d) => d.domain.trim().toLowerCase() === domain);
+    if (found) {
       matchedAsset = asset;
+      matchedDocroot = (typeof found.docroot === "string" ? found.docroot : "")
+        .replace(/\$VH_NAME/g, found.domain)
+        .replace(/\$VH_ROOT/g, `/home/${found.domain}`)
+        .replace(/\$SERVER_ROOT/g, "/usr/local/lsws");
       break;
     }
   }
@@ -1091,13 +1097,10 @@ export async function handleGetWebsiteProbes(
   }
 
   const prtgProvider = options?.prtgUptimeProvider ?? getDefaultPrtgUptimeService();
-  const [statsMap, logs, prtgMap] = await Promise.all([
+  const [statsMap, prtgMap] = await Promise.all([
     repository.getWebsiteProbeStatsMap
-      ? repository.getWebsiteProbeStatsMap([domain])
+      ? repository.getWebsiteProbeStatsMap([domain]).catch(() => new Map<string, WebsiteProbeStatsRecord>())
       : Promise.resolve(new Map<string, WebsiteProbeStatsRecord>()),
-    repository.listWebsiteProbeLogs
-      ? repository.listWebsiteProbeLogs(domain, 100)
-      : Promise.resolve([]),
     prtgProvider
       .getHostUptimeMap([buildPrtgHostCandidate(matchedAsset)], {
         ...(options?.refresh !== undefined ? { refresh: options.refresh } : {}),
@@ -1106,29 +1109,27 @@ export async function handleGetWebsiteProbes(
       .catch(() => new Map<string, PrtgHostUptimeInfo>()),
   ]);
   const stats = statsMap.get(domain) ?? null;
-  const probeSummary = mapStatsToSummary(stats);
   const prtgUptime = prtgMap.get(matchedNodeId) ?? makeUnconfiguredPrtgUptime();
+  const dnsStatus: WebsiteVisibility = stats?.publicIp
+    ? stats.lastStatusCode === 401 || stats.lastStatusCode === 403
+      ? "public_auth"
+      : "public"
+    : stats?.internalIp
+      ? "internal"
+      : "unpointed";
 
   return {
     statusCode: 200,
     body: {
       domain,
       node_id: matchedNodeId,
+      docroot: matchedDocroot,
+      dns_status: dnsStatus,
       public_ip: stats?.publicIp ?? null,
       internal_ip: stats?.internalIp ?? null,
-      ...probeSummary,
-      uptime_pct: prtgUptime.configured ? prtgUptime.uptime_pct : probeSummary.uptime_pct,
-      probe_uptime_pct: probeSummary.uptime_pct,
+      uptime_pct: prtgUptime.uptime_pct,
       uptime_source: "prtg",
       prtg_uptime: prtgUptime,
-      logs: logs.map((entry) => ({
-        id: entry.id,
-        checked_at: entry.checkedAt.toISOString(),
-        is_up: entry.isUp,
-        status_code: entry.statusCode,
-        latency_ms: entry.latencyMs,
-        error_message: entry.errorMessage,
-      })),
     },
   };
 }
@@ -1330,18 +1331,10 @@ export async function handleListWebsites(
       }
     });
   } else {
-    const staleEntries: Array<{ domain: string; ssl_enabled: boolean }> = [];
     probes = baseEntries.map((entry) => {
       const stats = statsMap.get(entry.domain.trim().toLowerCase()) ?? null;
-      const { probe, fromCache } = buildProbeFromCacheOrStats(entry.domain, stats, nowMs);
-      if (!fromCache) {
-        staleEntries.push({ domain: entry.domain, ssl_enabled: entry.ssl_enabled });
-      }
-      return probe;
+      return buildProbeFromCacheOrStats(entry.domain, stats, nowMs).probe;
     });
-    if (staleEntries.length > 0 && process.env["NODE_ENV"] !== "test" && process.env["HONJO_ENABLE_LEGACY_HTTP_PROBE"] === "true") {
-      scheduleBackgroundWebsiteRefresh(staleEntries, options);
-    }
   }
   const websites: WebsiteInventoryEntry[] = baseEntries.map((entry, idx) => {
     const probe = probes[idx]!;

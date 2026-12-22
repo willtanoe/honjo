@@ -415,7 +415,7 @@ describe("PRTG host-matched website uptime", () => {
       "probe-drawer-prtg-host",
       "probe-drawer-prtg-downtime",
       "probe-drawer-prtg-duration",
-      "probe-drawer-http-status",
+      "probe-drawer-dns-status",
     ]) {
       assert.ok(indexTs.includes(`id="${id}"`), `index.ts missing id="${id}"`);
       assert.ok(appJs.includes(`"${id}"`), `app.js missing selector "${id}"`);

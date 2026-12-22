@@ -469,32 +469,26 @@ describe("Website DNS & HTTP visibility probe", () => {
     assert.equal(probeRes.statusCode, 200);
     const body = probeRes.body as {
       domain: string;
+      docroot: string;
+      dns_status: string;
       public_ip: string | null;
       internal_ip: string | null;
-      total_checks: number;
-      ok_checks: number;
-      uptime_pct: number | null;
-      is_up: boolean | null;
-      last_checked_at: string | null;
-      status_since: string | null;
-      last_down_at: string | null;
-      last_down_reason: string | null;
-      logs: Array<{ checked_at: string; is_up: boolean; status_code: number | null }>;
+      uptime_source: string;
+      logs?: unknown;
+      last_checked_at?: unknown;
+      status_since?: unknown;
+      last_down_at?: unknown;
     };
     assert.equal(body.domain, "uptime.example.test");
+    assert.equal(body.docroot, "/home/uptime.example.test/public_html");
+    assert.equal(body.dns_status, "public");
     assert.equal(body.public_ip, "93.184.216.34");
     assert.equal(body.internal_ip, "10.252.244.30");
-    assert.equal(body.total_checks, 2);
-    assert.equal(body.ok_checks, 1);
-    assert.equal(body.uptime_pct, 50);
-    assert.equal(body.is_up, false);
-    assert.equal(body.last_checked_at, new Date(t2).toISOString());
-    assert.equal(body.status_since, new Date(t2).toISOString());
-    assert.equal(body.last_down_at, new Date(t2).toISOString());
-    assert.match(body.last_down_reason ?? "", /502/);
-    assert.equal(body.logs.length, 2);
-    assert.equal(body.logs[0]?.status_code, 502);
-    assert.equal(body.logs[1]?.status_code, 200);
+    assert.equal(body.uptime_source, "prtg");
+    assert.equal(body.logs, undefined);
+    assert.equal(body.last_checked_at, undefined);
+    assert.equal(body.status_since, undefined);
+    assert.equal(body.last_down_at, undefined);
   });
 
   it("treats NXDOMAIN and external DNS timeout as unpointed/fallback instead of error", async () => {
@@ -804,7 +798,12 @@ describe("Website DNS & HTTP visibility probe", () => {
     assert.equal(body.websites[0]?.http_error, false);
 
     const testDir = dirname(fileURLToPath(import.meta.url));
+    const indexTs = readFileSync(resolve(testDir, "../src/web/index.ts"), "utf8");
     const appJs = readFileSync(resolve(testDir, "../src/web/app.js"), "utf8");
     assert.equal(appJs.includes("errBadge.textContent"), false);
+    assert.equal(indexTs.includes("DNS &amp; HTTP Probe"), false);
+    assert.equal(indexTs.includes("Recent HTTP Checks"), false);
+    assert.equal(appJs.includes("DNS & HTTP Probe"), false);
+    assert.equal(appJs.includes("probe-drawer-history-tbody"), false);
   });
 });

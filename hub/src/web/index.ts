@@ -568,7 +568,7 @@ export function renderOperationalConsoleHtml(cspNonce?: string): string {
         <aside class="drawer-panel" role="dialog" aria-modal="true" aria-labelledby="website-probe-drawer-title">
           <div class="drawer-head">
             <div>
-              <div class="section-label">Uptime &amp; DNS Probe</div>
+              <div class="section-label">Host Uptime &amp; DNS</div>
               <h3 id="website-probe-drawer-title" class="drawer-title mono">-</h3>
               <div id="website-probe-drawer-sub" class="drawer-sub mono"></div>
             </div>
@@ -587,32 +587,14 @@ export function renderOperationalConsoleHtml(cspNonce?: string): string {
               </dl>
             </section>
             <section class="drawer-section" aria-labelledby="website-probe-meta-heading">
-              <h4 id="website-probe-meta-heading" class="section-label">DNS &amp; HTTP Probe</h4>
+              <h4 id="website-probe-meta-heading" class="section-label">DNS &amp; Vhost Details</h4>
               <dl class="kv drawer-kv">
                 <div><dt>Docroot</dt><dd id="probe-drawer-docroot" class="mono">-</dd></div>
+                <div><dt>DNS Status</dt><dd id="probe-drawer-dns-status" class="mono">-</dd></div>
                 <div><dt>Public IP</dt><dd id="probe-drawer-public-ip" class="mono">-</dd></div>
                 <div><dt>Internal IP</dt><dd id="probe-drawer-internal-ip" class="mono">-</dd></div>
                 <div><dt>App Stack</dt><dd id="probe-drawer-stack" class="mono">-</dd></div>
-                <div><dt>HTTP Status</dt><dd id="probe-drawer-http-status" class="mono">-</dd></div>
-                <div><dt>Last Checked</dt><dd id="probe-drawer-last-checked" class="mono">-</dd></div>
-                <div><dt>Status Since</dt><dd id="probe-drawer-status-since" class="mono">-</dd></div>
-                <div><dt>Last Down</dt><dd id="probe-drawer-last-down" class="mono">-</dd></div>
               </dl>
-            </section>
-            <section class="drawer-section" aria-labelledby="website-probe-history-heading">
-              <h4 id="website-probe-history-heading" class="section-label">Recent HTTP Checks</h4>
-              <div class="table-wrap">
-                <table class="data-table">
-                  <thead>
-                    <tr>
-                      <th>Date &amp; Time</th>
-                      <th>Status</th>
-                      <th>Latency (ms)</th>
-                    </tr>
-                  </thead>
-                  <tbody id="probe-drawer-history-tbody"></tbody>
-                </table>
-              </div>
             </section>
           </div>
           <div class="drawer-footer">
