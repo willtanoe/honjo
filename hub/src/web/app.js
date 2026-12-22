@@ -606,6 +606,7 @@
             ? `${site.stack.framework} ${site.stack.framework_version}`
             : site.stack.framework)
         : "-";
+    setField("probe-drawer-docroot", site.docroot || "-");
     setField("probe-drawer-public-ip", site.public_ip || "-");
     setField("probe-drawer-internal-ip", site.internal_ip || "-");
     setField("probe-drawer-stack", stackLabel);
@@ -821,7 +822,7 @@
     if (filtered.length === 0) {
       const tr = document.createElement("tr");
       const td = document.createElement("td");
-      td.colSpan = 7;
+      td.colSpan = 6;
       td.className = "empty-cell";
       td.textContent = "No websites match the active filter.";
       tr.appendChild(td);
@@ -933,11 +934,6 @@
       phpTd.appendChild(phpPill);
       tr.appendChild(phpTd);
 
-      const docTd = document.createElement("td");
-      docTd.className = "mono";
-      docTd.textContent = w.docroot || DASH;
-      tr.appendChild(docTd);
-
       const sslTd = document.createElement("td");
       const sslPill = document.createElement("span");
       sslPill.className = w.ssl_enabled ? "pill pill-ok mono" : "pill mono";
@@ -949,9 +945,12 @@
       const uptimeBtn = document.createElement("button");
       uptimeBtn.type = "button";
       uptimeBtn.className = "uptime-cell-btn";
-      uptimeBtn.title = "View DNS & uptime probe history";
+      uptimeBtn.title = "View Docroot, DNS & uptime probe history";
       const upPill = document.createElement("span");
-      if (w.total_checks > 0 && w.is_up === true) {
+      if (vis === "unpointed") {
+        upPill.className = "pill vis-pill vis-unpointed mono";
+        upPill.textContent = "Unpointed";
+      } else if (w.total_checks > 0 && w.is_up === true) {
         upPill.className = "pill pill-ok mono";
         const pct = typeof w.uptime_pct === "number" ? `${w.uptime_pct.toFixed(1)}%` : "Up";
         const lat = typeof w.last_latency_ms === "number" ? `${w.last_latency_ms}ms` : "-";
@@ -969,17 +968,19 @@
         upPill.textContent = "Pending";
       }
       uptimeBtn.appendChild(upPill);
-      if (w.last_checked_at) {
-        const chkLine = document.createElement("div");
-        chkLine.className = "uptime-meta mono";
-        chkLine.textContent = `Checked: ${formatProbeTimestamp(w.last_checked_at)}`;
-        uptimeBtn.appendChild(chkLine);
-      }
-      if (w.status_since) {
-        const sinceLine = document.createElement("div");
-        sinceLine.className = "uptime-meta mono";
-        sinceLine.textContent = `${w.is_up === false ? "Down" : "Up"} since ${formatProbeTimestamp(w.status_since)}`;
-        uptimeBtn.appendChild(sinceLine);
+      if (vis !== "unpointed") {
+        if (w.last_checked_at) {
+          const chkLine = document.createElement("div");
+          chkLine.className = "uptime-meta mono";
+          chkLine.textContent = `Checked: ${formatProbeTimestamp(w.last_checked_at)}`;
+          uptimeBtn.appendChild(chkLine);
+        }
+        if (w.status_since) {
+          const sinceLine = document.createElement("div");
+          sinceLine.className = "uptime-meta mono";
+          sinceLine.textContent = `${w.is_up === false ? "Down" : "Up"} since ${formatProbeTimestamp(w.status_since)}`;
+          uptimeBtn.appendChild(sinceLine);
+        }
       }
       uptimeBtn.addEventListener("click", () => {
         void openWebsiteProbeDrawer(w);

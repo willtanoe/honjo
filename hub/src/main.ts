@@ -326,6 +326,7 @@ async function main(): Promise<void> {
     ? rawProbeInterval
     : 60;
   let probeTimer: NodeJS.Timeout | null = null;
+  let probeInitialTimer: NodeJS.Timeout | null = null;
   let probeInFlight = false;
   if (process.env["NODE_ENV"] !== "test") {
     const runScheduledProbe = (): void => {
@@ -342,6 +343,8 @@ async function main(): Promise<void> {
           probeInFlight = false;
         });
     };
+    probeInitialTimer = setTimeout(runScheduledProbe, 3000);
+    probeInitialTimer.unref();
     probeTimer = setInterval(runScheduledProbe, probeIntervalSecs * 1000);
     probeTimer.unref();
     console.log(`[honjo-hub] Website uptime probe scheduler enabled (interval=${probeIntervalSecs}s)`);
@@ -353,6 +356,10 @@ async function main(): Promise<void> {
       return;
     }
     shuttingDown = true;
+    if (probeInitialTimer) {
+      clearTimeout(probeInitialTimer);
+      probeInitialTimer = null;
+    }
     if (probeTimer) {
       clearInterval(probeTimer);
       probeTimer = null;

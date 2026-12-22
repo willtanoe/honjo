@@ -551,7 +551,6 @@ export function renderOperationalConsoleHtml(cspNonce?: string): string {
                 <th>WEBSITE</th>
                 <th>WEBHOST</th>
                 <th>PHP</th>
-                <th>DOCROOT</th>
                 <th>SSL</th>
                 <th>UPTIME</th>
                 <th>ACTIONS</th>
@@ -578,6 +577,7 @@ export function renderOperationalConsoleHtml(cspNonce?: string): string {
             <section class="drawer-section" aria-labelledby="website-probe-meta-heading">
               <h4 id="website-probe-meta-heading" class="section-label">DNS &amp; Status</h4>
               <dl class="kv drawer-kv">
+                <div><dt>Docroot</dt><dd id="probe-drawer-docroot" class="mono">-</dd></div>
                 <div><dt>Public IP</dt><dd id="probe-drawer-public-ip" class="mono">-</dd></div>
                 <div><dt>Internal IP</dt><dd id="probe-drawer-internal-ip" class="mono">-</dd></div>
                 <div><dt>App Stack</dt><dd id="probe-drawer-stack" class="mono">-</dd></div>

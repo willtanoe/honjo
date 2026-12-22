@@ -307,7 +307,7 @@ describe("Website DNS & HTTP visibility probe", () => {
     const good = body.websites.find((w) => w.domain === "good.example.test");
     const boom = body.websites.find((w) => w.domain === "boom.example.test");
     assert.equal(good?.visibility, "public");
-    assert.equal(boom?.visibility, "error");
+    assert.equal(boom?.visibility, "unpointed");
   });
 
   it("filters scoped operator by allowedDomains in handleListWebsites", async () => {
@@ -492,5 +492,123 @@ describe("Website DNS & HTTP visibility probe", () => {
     assert.equal(body.logs.length, 2);
     assert.equal(body.logs[0]?.status_code, 502);
     assert.equal(body.logs[1]?.status_code, 200);
+  });
+
+  it("treats NXDOMAIN and external DNS timeout as unpointed/fallback instead of error", async () => {
+    const extTimeoutBoth = await probeWebsiteVisibility("timeout-dns.example.test", true, {
+      refresh: true,
+      allowInternalProbe: true,
+      publicDnsLookup: async () => {
+        const err = new Error("queryA ETIMEOUT") as Error & { code?: string };
+        err.code = "ETIMEOUT";
+        throw err;
+      },
+      internalDnsLookup: async () => {
+        const err = new Error("getaddrinfo ENOTFOUND") as Error & { code?: string };
+        err.code = "ENOTFOUND";
+        throw err;
+      },
+      fetchFn: async () => {
+        throw new Error("should not HTTP probe unpointed domain");
+      },
+    });
+    assert.equal(extTimeoutBoth.visibility, "unpointed");
+    assert.equal(extTimeoutBoth.http_status, null);
+
+    const extTimeoutFallbackInternal = await probeWebsiteVisibility("campus.example.test", true, {
+      refresh: true,
+      allowInternalProbe: true,
+      publicDnsLookup: async () => {
+        const err = new Error("DoH unreachable") as Error & { code?: string };
+        err.code = "ETIMEOUT";
+        throw err;
+      },
+      internalDnsLookup: async () => ({ address: "10.252.244.50", family: 4 }),
+      fetchFn: async () => ({ status: 200, headers: { get: () => null } }),
+    });
+    assert.equal(extTimeoutFallbackInternal.visibility, "internal");
+    assert.equal(extTimeoutFallbackInternal.internal_ip, "10.252.244.50");
+    assert.equal(extTimeoutFallbackInternal.http_status, 200);
+  });
+
+  it("probes RFC1918 internal domains in cycle, blocks metadata IPs, and skips unpointed", async () => {
+    const repo = new InMemoryAgentRepository();
+    await repo.recordTelemetry(
+      { nodeId: "webhost-int", certFingerprintSha256: "AA:55" },
+      {
+        schema_version: "1.0.0",
+        collected_at: new Date().toISOString(),
+        agent_version: "0.2.15",
+        os_info: {
+          hostname: "webhost-int",
+          distro: "AlmaLinux",
+          version: "9.4",
+          kernel: "5.14.0",
+          arch: "x86_64",
+          uptime_seconds: 100,
+        },
+        domains: [
+          {
+            domain: "intranet-live.example.test",
+            docroot: "/home/intranet-live.example.test/public_html",
+            web_server: "lsws",
+            runtime_version: "lsphp83",
+            vhost_config_path: "/usr/local/lsws/conf/vhosts/intranet-live.example.test/vhconf.conf",
+          },
+          {
+            domain: "dead-alias.example.test",
+            docroot: "/home/dead-alias.example.test/public_html",
+            web_server: "lsws",
+            runtime_version: "lsphp83",
+            vhost_config_path: "/usr/local/lsws/conf/vhosts/dead-alias.example.test/vhconf.conf",
+          },
+        ],
+        os_packages: [],
+        webroot_deltas: [],
+        persistence: { cron_entries: [], systemd_units: [] },
+        collector_warnings: [],
+      },
+    );
+
+    const summary = await runWebsiteProbeCycle(repo, {
+      publicDnsLookup: async () => {
+        const err = new Error("NXDOMAIN") as Error & { code?: string };
+        err.code = "NXDOMAIN";
+        throw err;
+      },
+      internalDnsLookup: async (domain) => {
+        if (domain === "intranet-live.example.test") {
+          return { address: "10.252.244.77", family: 4 };
+        }
+        const err = new Error("ENOTFOUND") as Error & { code?: string };
+        err.code = "ENOTFOUND";
+        throw err;
+      },
+      fetchFn: async () => ({ status: 200, headers: { get: () => null } }),
+    });
+
+    assert.equal(summary.probed, 2);
+    assert.equal(summary.recorded, 1);
+
+    const statsMap = await repo.getWebsiteProbeStatsMap();
+    assert.equal(statsMap.get("intranet-live.example.test")?.isUp, true);
+    assert.equal(statsMap.get("intranet-live.example.test")?.lastStatusCode, 200);
+    assert.equal(statsMap.get("dead-alias.example.test"), undefined);
+
+    const metaBlocked = await probeWebsiteVisibility("meta-guard.example.test", false, {
+      refresh: true,
+      allowInternalProbe: true,
+      publicDnsLookup: async () => {
+        const err = new Error("NXDOMAIN") as Error & { code?: string };
+        err.code = "NXDOMAIN";
+        throw err;
+      },
+      internalDnsLookup: async () => ({ address: "169.254.169.254", family: 4 }),
+      fetchFn: async () => {
+        throw new Error("SSRF guard: must never probe metadata IP even when allowInternalProbe=true");
+      },
+    });
+    assert.equal(metaBlocked.visibility, "internal");
+    assert.equal(metaBlocked.http_status, null);
   });
 });
