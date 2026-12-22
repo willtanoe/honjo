@@ -434,7 +434,7 @@ describe("Public high-density /status page (websites only)", () => {
         statusCode: 200,
         latencyMs: 20,
         errorMessage: null,
-        publicIp: "93.184.216.55",
+        publicIp: null,
         internalIp: "10.252.244.55",
       },
       new Date("2026-12-22T07:50:00.000Z"),
@@ -466,9 +466,13 @@ describe("Public high-density /status page (websites only)", () => {
       "https://http-only.telkomuniversity.ac.id/",
     ]);
 
+    const stats = (await repo.getWebsiteProbeStatsMap()).get("http-only.telkomuniversity.ac.id");
+    assert.equal(stats?.isUp, true);
+    assert.equal(stats?.lastStatusCode, 301);
     const statusRes = await handleGetPublicStatus(repo);
     const data = statusRes.body as unknown as PublicStatusResponse;
-    assert.equal(data.websites[0]?.status, "operational");
+    // Internal-only domains (no public_ip) must never appear on /api/public/status.
+    assert.equal(data.websites.length, 0);
   });
 
   it("runs HTTPS origin check with 1x same-domain redirect for PRTG-monitored domains while keeping PRTG status", async () => {

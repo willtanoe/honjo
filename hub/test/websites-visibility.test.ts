@@ -1048,4 +1048,75 @@ describe("Website DNS & HTTP visibility probe", () => {
     assert.equal(body.summary.unpointed, 1);
     assert.deepEqual(body.websites.map((w) => w.domain), ["real.example.test"]);
   });
+
+  it("probes public domains strictly via DoH public_ip, treats edge 403 as Up, and keeps persisted public_ip on DoH failure", async () => {
+    const repo = new InMemoryAgentRepository();
+    await repo.recordTelemetry(
+      { nodeId: "webhost-pub", certFingerprintSha256: "e".repeat(64) },
+      {
+        schema_version: "1.0.0",
+        agent_version: "0.2.15",
+        collected_at: "2026-12-22T06:00:00.000Z",
+        os_info: {
+          hostname: "webhost-pub.internal",
+          distro: "Ubuntu",
+          version: "22.04",
+          kernel: "5.15.0",
+          arch: "x86_64",
+          uptime_seconds: 1000,
+        },
+        domains: [
+          {
+            domain: "edge.telkomuniversity.ac.id",
+            docroot: "/home/edge/public_html",
+            web_server: "lsws",
+            runtime_version: "lsphp82",
+            vhost_config_path: "/usr/local/lsws/conf/vhosts/edge/vhconf.conf",
+            is_live: true,
+            php_runtime: "lsphp82",
+            ssl_enabled: true,
+          },
+        ],
+        os_packages: [],
+        webroot_deltas: [],
+        persistence: { cron_entries: [], systemd_units: [] },
+        collector_warnings: [],
+      },
+    );
+
+    await repo.recordWebsiteProbe(
+      {
+        domain: "edge.telkomuniversity.ac.id",
+        isUp: true,
+        statusCode: 200,
+        latencyMs: 50,
+        errorMessage: null,
+        publicIp: "104.26.10.20",
+        internalIp: "10.252.253.22",
+      },
+      new Date("2026-12-22T07:50:00.000Z"),
+    );
+
+    const seenUrls: string[] = [];
+    const res = await runInternalOriginProbeCycle(repo, {
+      delayMs: 0,
+      now: () => Date.parse("2026-12-22T07:55:00.000Z"),
+      publicDnsLookup: async () => {
+        throw new Error("DoH temporary outage");
+      },
+      internalDnsLookup: async () => ({ address: "10.252.253.22", family: 4 }),
+      fetchFn: async (url) => {
+        seenUrls.push(url);
+        return { status: 403, headers: { get: () => null } };
+      },
+    });
+    assert.equal(res.checked, 1);
+    assert.equal(res.recorded, 1);
+    assert.deepEqual(seenUrls, ["https://edge.telkomuniversity.ac.id/"]);
+
+    const stats = (await repo.getWebsiteProbeStatsMap()).get("edge.telkomuniversity.ac.id");
+    assert.equal(stats?.publicIp, "104.26.10.20");
+    assert.equal(stats?.isUp, true);
+    assert.equal(stats?.lastStatusCode, 403);
+  });
 });

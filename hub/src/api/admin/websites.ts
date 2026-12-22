@@ -1114,12 +1114,14 @@ export async function runInternalOriginProbeCycle(
     );
   }
 
-  // Run normalized HTTPS origin check for ALL active domains with a valid RFC1918 internal_ip
-  // (public, public_auth, and internal; both PRTG-monitored and non-PRTG).
-  // Never touches public_ip or Cloudflare.
+  // For public domains (with a verified DoH public_ip or persisted public_ip), ALWAYS probe the
+  // public edge IP over HTTPS (servername=domain, Host=domain, port 443, timeout 5000ms) and NEVER
+  // fall back to split-horizon internal_ip. Use internal_ip ONLY for truly internal-only domains.
   const targets: Array<{
     domain: string;
-    internalIp: string;
+    targetIp: string;
+    isPublicTarget: boolean;
+    internalIp: string | null;
     publicIp: string | null;
     prtg: PrtgDomainUptimeInfo | null;
   }> = [];
@@ -1127,11 +1129,31 @@ export async function runInternalOriginProbeCycle(
     if (isLocalPlaceholderDomain(domain) || !isValidHostname(domain)) continue;
     const stats = statsMap.get(domain);
     const fresh = resolvedIps.get(domain);
+    const persistedPublicIp =
+      stats?.publicIp && !isPrivateIp(stats.publicIp) ? stats.publicIp : null;
+    const publicIp = fresh?.publicIp ?? persistedPublicIp;
     const internalIp = fresh?.internalIp ?? stats?.internalIp ?? null;
-    const publicIp = fresh?.publicIp ?? stats?.publicIp ?? null;
-    if (!internalIp || !isAllowedInternalProbeIp(internalIp)) continue;
     const pd = prtgDomainMap.get(domain) ?? null;
-    targets.push({ domain, internalIp, publicIp, prtg: pd?.monitored ? pd : null });
+
+    if (publicIp && !isPrivateIp(publicIp)) {
+      targets.push({
+        domain,
+        targetIp: publicIp,
+        isPublicTarget: true,
+        internalIp,
+        publicIp,
+        prtg: pd?.monitored ? pd : null,
+      });
+    } else if (internalIp && isAllowedInternalProbeIp(internalIp)) {
+      targets.push({
+        domain,
+        targetIp: internalIp,
+        isPublicTarget: false,
+        internalIp,
+        publicIp: null,
+        prtg: pd?.monitored ? pd : null,
+      });
+    }
   }
   if (targets.length === 0) {
     return { checked: 0, recorded: 0 };
@@ -1149,44 +1171,61 @@ export async function runInternalOriginProbeCycle(
       let latencyMs: number | null = null;
       let errorMessage: string | null = null;
       try {
-        const originOpts = { rejectUnauthorized: false, timeoutMs: ORIGIN_PROBE_TIMEOUT_MS };
         let res: { status: number; redirectTo: string | null };
-        try {
+        const probeOpts = target.isPublicTarget
+          ? { timeoutMs: PROBE_TIMEOUT_MS }
+          : { rejectUnauthorized: false, timeoutMs: ORIGIN_PROBE_TIMEOUT_MS };
+
+        if (target.isPublicTarget) {
+          // Public domains: strictly probe public_ip via HTTPS (port 443, SNI=domain, Host=domain).
           res = await runHttpProbeOnce(
             "https",
             target.domain,
-            target.internalIp,
-            4,
+            target.targetIp,
+            isIP(target.targetIp) === 6 ? 6 : 4,
             options?.fetchFn,
             "/",
-            originOpts,
+            probeOpts,
           );
-        } catch {
-          // Fallback to HTTP port 80 when internal HTTPS fails (ECONNREFUSED, ECONNRESET, ETIMEDOUT, or TLS error).
-          res = await runHttpProbeOnce(
-            "http",
-            target.domain,
-            target.internalIp,
-            4,
-            options?.fetchFn,
-            "/",
-            originOpts,
-          );
+        } else {
+          // Internal-only domains: try HTTPS with TLS tolerance, then fall back to HTTP port 80.
+          try {
+            res = await runHttpProbeOnce(
+              "https",
+              target.domain,
+              target.targetIp,
+              4,
+              options?.fetchFn,
+              "/",
+              probeOpts,
+            );
+          } catch {
+            res = await runHttpProbeOnce(
+              "http",
+              target.domain,
+              target.targetIp,
+              4,
+              options?.fetchFn,
+              "/",
+              probeOpts,
+            );
+          }
         }
-        // Follow at most 2x same-domain redirects against internal_ip so latency reflects actual PHP/app origin.
-        // If following a redirect fails (e.g. HTTPS redirect unreachable), keep the initial 3xx response as Up.
+
+        // Follow at most 2x same-domain redirects strictly pinned to the same targetIp
+        // (never re-resolving via split-horizon System DNS).
         for (let hop = 0; hop < 2 && res.redirectTo; hop++) {
           const next = resolveSameDomainRedirect(target.domain, res.redirectTo);
           if (!next) break;
           try {
             res = await runHttpProbeOnce(
-              next.scheme,
+              target.isPublicTarget ? "https" : next.scheme,
               target.domain,
-              target.internalIp,
-              4,
+              target.targetIp,
+              isIP(target.targetIp) === 6 ? 6 : 4,
               options?.fetchFn,
               next.path,
-              originOpts,
+              probeOpts,
             );
           } catch {
             break;
@@ -1194,9 +1233,12 @@ export async function runInternalOriginProbeCycle(
         }
         latencyMs = Math.max(0, Date.now() - startMs);
         statusCode = res.status;
-        // Origin HTTP < 500 (including 200, 301, 302, 401, 403) means OpenLiteSpeed/PHP responded normally.
-        isUp = res.status >= 100 && res.status < 500;
-        errorMessage = isUp ? null : `Origin HTTP ${res.status}`;
+        // 200-399, 401, and 403 (including Cloudflare/WAF edge 403) count as Up.
+        isUp =
+          (res.status >= 200 && res.status < 400) ||
+          res.status === 401 ||
+          res.status === 403;
+        errorMessage = isUp ? null : `HTTP ${res.status}`;
       } catch (err) {
         isUp = false;
         errorMessage = describeFetchError(err);
