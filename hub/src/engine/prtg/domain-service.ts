@@ -75,18 +75,13 @@ export function stripPrtgHtml(raw: unknown): string {
 export function parsePrtgLastCheckIso(raw: unknown): string | null {
   const cleaned = stripPrtgHtml(raw);
   if (!cleaned) return null;
-  // Format: "22/12/2026 14.20.17 [194 s ago]" or "22/12/2026 14:20:17"
+  // PRTG netmon.telkomuniversity.ac.id reports timestamps in Asia/Jakarta (GMT+7).
   const dmy = /^(\d{1,2})\/(\d{1,2})\/(\d{4})\s+(\d{1,2})[.:](\d{2})[.:](\d{2})/.exec(cleaned);
   if (dmy) {
     const [, dd, mm, yyyy, hh, min, ss] = dmy;
-    const d = new Date(
-      Number(yyyy),
-      Number(mm) - 1,
-      Number(dd),
-      Number(hh),
-      Number(min),
-      Number(ss),
-    );
+    const pad2 = (v: string | undefined): string => String(v ?? "0").padStart(2, "0");
+    const isoJakarta = `${yyyy}-${pad2(mm)}-${pad2(dd)}T${pad2(hh)}:${pad2(min)}:${pad2(ss)}+07:00`;
+    const d = new Date(isoJakarta);
     return Number.isNaN(d.getTime()) ? null : d.toISOString();
   }
   const iso = new Date(cleaned);

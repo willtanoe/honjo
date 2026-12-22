@@ -639,17 +639,26 @@
     return `${Math.round(ms)}ms`;
   }
 
+  const JAKARTA_DT_FORMATTER = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Jakarta",
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+
   function formatCheckDateTime(iso) {
     if (!iso) return null;
     const d = new Date(iso);
     if (Number.isNaN(d.getTime())) return null;
-    const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    const dd = String(d.getDate()).padStart(2, "0");
-    const mon = months[d.getMonth()] || "";
-    const yyyy = d.getFullYear();
-    const hh = String(d.getHours()).padStart(2, "0");
-    const mm = String(d.getMinutes()).padStart(2, "0");
-    return `${dd} ${mon} ${yyyy}, ${hh}:${mm}`;
+    const parts = {};
+    for (const part of JAKARTA_DT_FORMATTER.formatToParts(d)) {
+      parts[part.type] = part.value;
+    }
+    const hh = parts.hour === "24" ? "00" : parts.hour;
+    return `${parts.day} ${parts.month} ${parts.year}, ${hh}:${parts.minute} WIB`;
   }
 
   function closeWebsiteProbeDrawer() {
@@ -5210,16 +5219,7 @@
   const PUBLIC_STATUS_TICKS = 48;
 
   function formatPublicStatusDateTime(iso) {
-    if (!iso) return "-";
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return "-";
-    const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    const day = String(d.getDate()).padStart(2, "0");
-    const mon = months[d.getMonth()] || "Jan";
-    const year = d.getFullYear();
-    const hh = String(d.getHours()).padStart(2, "0");
-    const mm = String(d.getMinutes()).padStart(2, "0");
-    return `${day} ${mon} ${year}, ${hh}:${mm}`;
+    return formatCheckDateTime(iso) || "-";
   }
 
   function statusBadgeMeta(status) {
