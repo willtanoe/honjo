@@ -1059,3 +1059,116 @@ export function renderOperationalConsoleHtml(cspNonce?: string): string {
 </body>
 </html>`;
 }
+
+export function renderPublicStatusHtml(cspNonce?: string): string {
+  const nonceAttr = cspNonce ? ` nonce="${cspNonce.replace(/[^a-zA-Z0-9+/=]/g, "")}"` : "";
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Honjo Status</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/styles.css">
+  <script${nonceAttr}>
+    try {
+      var honjoTheme = localStorage.getItem("honjo-theme");
+      if (honjoTheme === "light" || honjoTheme === "dark") {
+        document.documentElement.setAttribute("data-theme", honjoTheme);
+      }
+    } catch (e) {}
+  </script>
+</head>
+<body data-page="public-status">
+  <div id="public-status-page" class="status-shell">
+    <header class="status-topbar">
+      <div class="status-topbar-inner">
+        <div class="status-brand">
+          <span class="status-brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 4v5c0 4.2-2.8 7.5-7 9-4.2-1.5-7-4.8-7-9V7l7-4z"/><path d="M9.5 12.5l1.8 1.8 3.4-3.6"/></svg>
+          </span>
+          <div>
+            <h1 class="status-brand-title">Honjo Status</h1>
+            <p class="status-brand-subtitle">Live availability &amp; response latency</p>
+          </div>
+        </div>
+        <div class="status-topbar-actions">
+          <span id="status-refresh-meta" class="status-refresh-meta mono">Auto-refresh 60s</span>
+          <button id="btn-status-theme" type="button" class="btn btn-ghost btn-sm" aria-label="Toggle color theme">Theme</button>
+          <button id="btn-status-refresh" type="button" class="btn btn-ghost btn-sm">Refresh</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="status-main">
+      <section id="status-banner" class="status-banner status-banner-operational" aria-live="polite">
+        <div class="status-banner-left">
+          <span id="status-banner-dot" class="status-banner-dot" aria-hidden="true"></span>
+          <div>
+            <h2 id="status-banner-title" class="status-banner-title">Loading status...</h2>
+            <p id="status-banner-sub" class="status-banner-sub">Checking webhosts and public websites.</p>
+          </div>
+        </div>
+        <div id="status-banner-updated" class="status-banner-updated mono">-</div>
+      </section>
+
+      <section class="status-kpi-row" aria-label="Status summary">
+        <div class="status-kpi-card">
+          <span class="status-kpi-label">Webhosts</span>
+          <strong id="status-kpi-webhosts" class="status-kpi-value mono">-</strong>
+        </div>
+        <div class="status-kpi-card">
+          <span class="status-kpi-label">Public Websites</span>
+          <strong id="status-kpi-websites" class="status-kpi-value mono">-</strong>
+        </div>
+        <div class="status-kpi-card">
+          <span class="status-kpi-label">Average Uptime</span>
+          <strong id="status-kpi-uptime" class="status-kpi-value mono">-</strong>
+        </div>
+        <div class="status-kpi-card">
+          <span class="status-kpi-label">Active Issues</span>
+          <strong id="status-kpi-issues" class="status-kpi-value mono">-</strong>
+        </div>
+      </section>
+
+      <section class="status-controls">
+        <div class="status-filter-tabs" role="tablist" aria-label="Monitor filter">
+          <button type="button" class="status-tab is-active" data-status-filter="all" role="tab" aria-selected="true">All</button>
+          <button type="button" class="status-tab" data-status-filter="webhosts" role="tab" aria-selected="false">Webhosts</button>
+          <button type="button" class="status-tab" data-status-filter="websites" role="tab" aria-selected="false">Websites</button>
+          <button type="button" class="status-tab" data-status-filter="issues" role="tab" aria-selected="false">Issues</button>
+        </div>
+        <input id="status-search" type="search" class="status-search-input" placeholder="Search domain or webhost..." aria-label="Search monitors">
+      </section>
+
+      <div id="status-error" class="status-error" role="alert" hidden></div>
+
+      <section id="status-webhosts-section" class="status-group">
+        <div class="status-group-head">
+          <h3 class="status-group-title">Webhosts</h3>
+          <span id="status-webhosts-count" class="status-group-count mono">0</span>
+        </div>
+        <div id="status-webhosts-list" class="status-monitor-list"></div>
+      </section>
+
+      <section id="status-websites-section" class="status-group">
+        <div class="status-group-head">
+          <h3 class="status-group-title">Public Websites</h3>
+          <span id="status-websites-count" class="status-group-count mono">0</span>
+        </div>
+        <div id="status-websites-list" class="status-monitor-list"></div>
+      </section>
+
+      <p id="status-empty" class="status-empty" hidden>No monitors match the current filter.</p>
+    </main>
+
+    <footer class="status-footer">
+      <span>Honjo Status Page</span>
+      <span class="mono">48-tick heartbeat history · Auto-refresh every 60s</span>
+    </footer>
+  </div>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>`;
+}

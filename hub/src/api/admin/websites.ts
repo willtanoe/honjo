@@ -1080,7 +1080,12 @@ export async function runInternalOriginProbeCycle(
                   isUp: pd.state !== "down" && pd.state !== "warning",
                   statusCode: null,
                   latencyMs: pd.response_ms,
-                  errorMessage: null,
+                  errorMessage:
+                    pd.state === "warning"
+                      ? "prtg:warning"
+                      : pd.state === "down"
+                        ? "prtg:down"
+                        : null,
                   publicIp,
                   internalIp,
                 },

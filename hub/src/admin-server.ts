@@ -15,6 +15,7 @@ import {
 } from "./api/admin/auth.ts";
 import type { ReleasesApiOptions } from "./api/admin/releases.ts";
 import { ChatRateLimiter, routeAdminApiRequest } from "./api/admin/router.ts";
+import { handleGetPublicStatus } from "./api/public/status.ts";
 import { createDefaultHubRepository, type HubRepository } from "./db/repository.ts";
 import {
   DEFAULT_MONITORED_SERVICES,
@@ -51,6 +52,7 @@ import {
   getConsoleFaviconSvg,
   getConsoleStylesCss,
   renderOperationalConsoleHtml,
+  renderPublicStatusHtml,
 } from "./web/index.ts";
 
 const MAX_ADMIN_BODY_BYTES = 16 * 1024 * 1024;
@@ -251,6 +253,22 @@ export function createAdminServer(config: AdminServerConfig): HttpServer {
           undefined,
           { secure: isSecure, headOnly },
         );
+        return;
+      }
+      if (isGetOrHead && pathname === "/status") {
+        const cspNonce = randomBytes(16).toString("base64");
+        writeStaticAsset(
+          res,
+          "text/html; charset=utf-8",
+          renderPublicStatusHtml(cspNonce),
+          "no-cache",
+          { secure: isSecure, cspNonce, headOnly },
+        );
+        return;
+      }
+      if (isGetOrHead && pathname === "/api/public/status") {
+        const response = await handleGetPublicStatus(repository);
+        writeJsonWithHeaders(res, response, { secure: isSecure });
         return;
       }
       if (isGetOrHead && pathname === "/favicon.svg") {

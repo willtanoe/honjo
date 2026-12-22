@@ -5207,7 +5207,360 @@
     });
   }
 
+  const PUBLIC_STATUS_TICKS = 48;
+
+  function formatPublicStatusDateTime(iso) {
+    if (!iso) return "-";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "-";
+    const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const day = String(d.getDate()).padStart(2, "0");
+    const mon = months[d.getMonth()] || "Jan";
+    const year = d.getFullYear();
+    const hh = String(d.getHours()).padStart(2, "0");
+    const mm = String(d.getMinutes()).padStart(2, "0");
+    return `${day} ${mon} ${year}, ${hh}:${mm}`;
+  }
+
+  function statusBadgeMeta(status) {
+    if (status === "down") {
+      return { label: "Down", cls: "status-pill-down", dotCls: "status-dot-down" };
+    }
+    if (status === "degraded") {
+      return { label: "Degraded", cls: "status-pill-degraded", dotCls: "status-dot-degraded" };
+    }
+    return { label: "Operational", cls: "status-pill-operational", dotCls: "status-dot-operational" };
+  }
+
+  function buildHeartbeatTimeline(heartbeats) {
+    const wrap = document.createElement("div");
+    wrap.className = "status-heartbeat-bar";
+    wrap.setAttribute("role", "img");
+    wrap.setAttribute("aria-label", "48-tick heartbeat timeline");
+    const points = Array.isArray(heartbeats) ? heartbeats.slice(-PUBLIC_STATUS_TICKS) : [];
+    const padCount = Math.max(0, PUBLIC_STATUS_TICKS - points.length);
+    for (let i = 0; i < padCount; i++) {
+      const tick = document.createElement("span");
+      tick.className = "status-hb-tick status-hb-empty";
+      tick.title = "No data yet";
+      wrap.appendChild(tick);
+    }
+    for (const point of points) {
+      const tick = document.createElement("span");
+      const st = point && point.state === "down" ? "down" : point && point.state === "warning" ? "warning" : "up";
+      tick.className = `status-hb-tick status-hb-${st}`;
+      const latencyText = typeof point?.latency_ms === "number" ? `${point.latency_ms} ms` : "n/a";
+      const stateLabel = st === "up" ? "Up" : st === "warning" ? "Warning" : "Down";
+      tick.title = `${formatPublicStatusDateTime(point?.t)} | ${stateLabel} | ${latencyText}`;
+      wrap.appendChild(tick);
+    }
+    return wrap;
+  }
+
+  function buildLatencySparkline(heartbeats, stats) {
+    const box = document.createElement("div");
+    box.className = "status-sparkline-wrap";
+    const meta = document.createElement("div");
+    meta.className = "status-sparkline-meta mono";
+    const minText = typeof stats?.min_latency_ms === "number" ? `${stats.min_latency_ms}ms` : "-";
+    const avgText = typeof stats?.avg_latency_ms === "number" ? `${stats.avg_latency_ms}ms` : "-";
+    const latestText = typeof stats?.latest_latency_ms === "number" ? `${stats.latest_latency_ms}ms` : "-";
+    meta.textContent = `Latency min ${minText} / avg ${avgText} / latest ${latestText}`;
+    box.appendChild(meta);
+
+    const points = (Array.isArray(heartbeats) ? heartbeats.slice(-PUBLIC_STATUS_TICKS) : [])
+      .map((p, idx) => ({ idx, val: typeof p?.latency_ms === "number" && Number.isFinite(p.latency_ms) ? p.latency_ms : null }))
+      .filter((p) => p.val !== null);
+
+    const svgNS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(svgNS, "svg");
+    svg.setAttribute("viewBox", "0 0 320 44");
+    svg.setAttribute("class", "status-sparkline-svg");
+    svg.setAttribute("preserveAspectRatio", "none");
+    svg.setAttribute("aria-hidden", "true");
+
+    if (points.length === 0) {
+      const line = document.createElementNS(svgNS, "line");
+      line.setAttribute("x1", "0");
+      line.setAttribute("y1", "36");
+      line.setAttribute("x2", "320");
+      line.setAttribute("y2", "36");
+      line.setAttribute("class", "status-sparkline-empty");
+      svg.appendChild(line);
+      box.appendChild(svg);
+      return box;
+    }
+
+    const width = 320;
+    const height = 44;
+    const padY = 4;
+    const maxVal = Math.max(...points.map((p) => p.val), 1);
+    const minVal = Math.min(...points.map((p) => p.val), 0);
+    const span = Math.max(maxVal - minVal, 1);
+    const totalSlots = Math.max(points.length - 1, 1);
+
+    const coords = points.map((p, i) => {
+      const x = points.length === 1 ? width : (i / totalSlots) * width;
+      const y = height - padY - ((p.val - minVal) / span) * (height - padY * 2);
+      return [Number(x.toFixed(1)), Number(y.toFixed(1))];
+    });
+
+    const lineD = coords.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x} ${y}`).join(" ");
+    const last = coords[coords.length - 1];
+    const first = coords[0];
+    const areaD = `${lineD} L${last[0]} ${height} L${first[0]} ${height} Z`;
+
+    const area = document.createElementNS(svgNS, "path");
+    area.setAttribute("d", areaD);
+    area.setAttribute("class", "status-sparkline-area");
+    svg.appendChild(area);
+
+    const path = document.createElementNS(svgNS, "path");
+    path.setAttribute("d", lineD);
+    path.setAttribute("class", "status-sparkline-line");
+    svg.appendChild(path);
+
+    const dot = document.createElementNS(svgNS, "circle");
+    dot.setAttribute("cx", String(last[0]));
+    dot.setAttribute("cy", String(last[1]));
+    dot.setAttribute("r", "2.5");
+    dot.setAttribute("class", "status-sparkline-dot");
+    svg.appendChild(dot);
+
+    box.appendChild(svg);
+    return box;
+  }
+
+  function buildStatusMonitorCard(item, kind) {
+    const card = document.createElement("article");
+    card.className = "status-monitor-card";
+    const meta = statusBadgeMeta(item.status);
+
+    const head = document.createElement("div");
+    head.className = "status-monitor-head";
+
+    const left = document.createElement("div");
+    left.className = "status-monitor-title-wrap";
+    const dot = document.createElement("span");
+    dot.className = `status-dot ${meta.dotCls}`;
+    dot.setAttribute("aria-hidden", "true");
+    left.appendChild(dot);
+
+    const titleBlock = document.createElement("div");
+    const name = document.createElement("div");
+    name.className = "status-monitor-name mono";
+    name.textContent = kind === "webhost" ? item.name : item.domain;
+    titleBlock.appendChild(name);
+
+    const sub = document.createElement("div");
+    sub.className = "status-monitor-sub";
+    if (kind === "webhost") {
+      const count = Number(item.site_count || 0);
+      sub.textContent = `${count} public ${count === 1 ? "site" : "sites"}`;
+    } else {
+      const sourceLabel = item.source === "prtg" ? "PRTG" : "Origin";
+      const visLabel = item.visibility === "public_auth" ? "Public · Auth" : "Public";
+      sub.textContent = `${item.webhost} · ${visLabel} · ${sourceLabel}`;
+    }
+    titleBlock.appendChild(sub);
+    left.appendChild(titleBlock);
+    head.appendChild(left);
+
+    const right = document.createElement("div");
+    right.className = "status-monitor-metrics";
+    const pill = document.createElement("span");
+    pill.className = `status-pill ${meta.cls}`;
+    pill.textContent = meta.label;
+    right.appendChild(pill);
+
+    const uptime = document.createElement("span");
+    uptime.className = "status-metric-uptime mono";
+    uptime.textContent = typeof item.uptime_pct === "number" ? `${item.uptime_pct.toFixed(2)}%` : "-";
+    right.appendChild(uptime);
+
+    const latency = document.createElement("span");
+    latency.className = "status-metric-latency mono";
+    latency.textContent = typeof item.latest_latency_ms === "number" ? `${item.latest_latency_ms}ms` : "-";
+    right.appendChild(latency);
+    head.appendChild(right);
+    card.appendChild(head);
+
+    card.appendChild(buildHeartbeatTimeline(item.heartbeats));
+
+    const timelineLabels = document.createElement("div");
+    timelineLabels.className = "status-hb-legend mono";
+    const oldest = Array.isArray(item.heartbeats) && item.heartbeats.length > 0 ? item.heartbeats[0] : null;
+    const newest = Array.isArray(item.heartbeats) && item.heartbeats.length > 0 ? item.heartbeats[item.heartbeats.length - 1] : null;
+    const leftLabel = document.createElement("span");
+    leftLabel.textContent = oldest ? formatPublicStatusDateTime(oldest.t) : "Waiting for data";
+    const midLabel = document.createElement("span");
+    midLabel.textContent = `${Array.isArray(item.heartbeats) ? item.heartbeats.length : 0}/${PUBLIC_STATUS_TICKS} ticks`;
+    const rightLabel = document.createElement("span");
+    rightLabel.textContent = newest ? formatPublicStatusDateTime(newest.t) : "Now";
+    timelineLabels.appendChild(leftLabel);
+    timelineLabels.appendChild(midLabel);
+    timelineLabels.appendChild(rightLabel);
+    card.appendChild(timelineLabels);
+
+    card.appendChild(buildLatencySparkline(item.heartbeats, item));
+    return card;
+  }
+
+  function initPublicStatusPage() {
+    initTheme();
+    const pubState = {
+      filter: "all",
+      query: "",
+      data: null,
+      loading: false,
+    };
+
+    const banner = el("status-banner");
+    const bannerTitle = el("status-banner-title");
+    const bannerSub = el("status-banner-sub");
+    const bannerUpdated = el("status-banner-updated");
+    const kpiWebhosts = el("status-kpi-webhosts");
+    const kpiWebsites = el("status-kpi-websites");
+    const kpiUptime = el("status-kpi-uptime");
+    const kpiIssues = el("status-kpi-issues");
+    const webhostsSection = el("status-webhosts-section");
+    const websitesSection = el("status-websites-section");
+    const webhostsList = el("status-webhosts-list");
+    const websitesList = el("status-websites-list");
+    const webhostsCount = el("status-webhosts-count");
+    const websitesCount = el("status-websites-count");
+    const emptyEl = el("status-empty");
+    const errorEl = el("status-error");
+    const refreshBtn = el("btn-status-refresh");
+    const themeBtn = el("btn-status-theme");
+    const searchInput = el("status-search");
+    const tabs = Array.from(document.querySelectorAll("[data-status-filter]"));
+
+    function renderPublicStatus() {
+      const data = pubState.data;
+      if (!data) return;
+      const summary = data.summary || {};
+
+      if (banner) {
+        banner.classList.remove(
+          "status-banner-operational",
+          "status-banner-degraded",
+          "status-banner-outage",
+        );
+        const st = data.overall_status === "outage" ? "outage" : data.overall_status === "degraded" ? "degraded" : "operational";
+        banner.classList.add(`status-banner-${st}`);
+      }
+      if (bannerTitle) bannerTitle.textContent = data.overall_label || "All Systems Operational";
+      if (bannerSub) {
+        const issues = Number(summary.degraded_webhosts || 0) + Number(summary.down_webhosts || 0) +
+          Number(summary.degraded_websites || 0) + Number(summary.down_websites || 0);
+        bannerSub.textContent = issues === 0
+          ? `${summary.total_webhosts || 0} webhosts and ${summary.total_websites || 0} public websites reporting normal.`
+          : `${issues} monitor${issues === 1 ? "" : "s"} currently experiencing degradation or downtime.`;
+      }
+      if (bannerUpdated) bannerUpdated.textContent = `Updated ${formatPublicStatusDateTime(data.generated_at)}`;
+      if (kpiWebhosts) kpiWebhosts.textContent = `${summary.operational_webhosts || 0}/${summary.total_webhosts || 0}`;
+      if (kpiWebsites) kpiWebsites.textContent = `${summary.operational_websites || 0}/${summary.total_websites || 0}`;
+      if (kpiUptime) kpiUptime.textContent = typeof summary.avg_uptime_pct === "number" ? `${summary.avg_uptime_pct.toFixed(2)}%` : "-";
+      const totalIssues = Number(summary.degraded_webhosts || 0) + Number(summary.down_webhosts || 0) +
+        Number(summary.degraded_websites || 0) + Number(summary.down_websites || 0);
+      if (kpiIssues) kpiIssues.textContent = String(totalIssues);
+
+      const q = pubState.query.trim().toLowerCase();
+      const filter = pubState.filter;
+      const webhosts = (Array.isArray(data.webhosts) ? data.webhosts : []).filter((item) => {
+        if (filter === "websites") return false;
+        if (filter === "issues" && item.status === "operational") return false;
+        if (q && !String(item.name || "").toLowerCase().includes(q)) return false;
+        return true;
+      });
+      const websites = (Array.isArray(data.websites) ? data.websites : []).filter((item) => {
+        if (filter === "webhosts") return false;
+        if (filter === "issues" && item.status === "operational") return false;
+        if (q && !String(item.domain || "").toLowerCase().includes(q) && !String(item.webhost || "").toLowerCase().includes(q)) {
+          return false;
+        }
+        return true;
+      });
+
+      if (webhostsCount) webhostsCount.textContent = String(webhosts.length);
+      if (websitesCount) websitesCount.textContent = String(websites.length);
+
+      if (webhostsList) {
+        webhostsList.replaceChildren(...webhosts.map((item) => buildStatusMonitorCard(item, "webhost")));
+      }
+      if (websitesList) {
+        websitesList.replaceChildren(...websites.map((item) => buildStatusMonitorCard(item, "website")));
+      }
+      if (webhostsSection) webhostsSection.hidden = webhosts.length === 0;
+      if (websitesSection) websitesSection.hidden = websites.length === 0;
+      if (emptyEl) emptyEl.hidden = webhosts.length > 0 || websites.length > 0;
+    }
+
+    async function loadPublicStatus() {
+      if (pubState.loading) return;
+      pubState.loading = true;
+      if (refreshBtn) refreshBtn.disabled = true;
+      if (errorEl) errorEl.hidden = true;
+      try {
+        const res = await fetch("/api/public/status", {
+          method: "GET",
+          headers: { Accept: "application/json" },
+          cache: "no-store",
+        });
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        pubState.data = await res.json();
+        renderPublicStatus();
+      } catch (err) {
+        if (errorEl) {
+          errorEl.textContent = `Unable to load status feed (${err instanceof Error ? err.message : "network error"}).`;
+          errorEl.hidden = false;
+        }
+      } finally {
+        pubState.loading = false;
+        if (refreshBtn) refreshBtn.disabled = false;
+      }
+    }
+
+    for (const tab of tabs) {
+      tab.addEventListener("click", () => {
+        pubState.filter = tab.getAttribute("data-status-filter") || "all";
+        for (const t of tabs) {
+          const active = t === tab;
+          t.classList.toggle("is-active", active);
+          t.setAttribute("aria-selected", active ? "true" : "false");
+        }
+        renderPublicStatus();
+      });
+    }
+    if (searchInput) {
+      searchInput.addEventListener("input", () => {
+        pubState.query = searchInput.value || "";
+        renderPublicStatus();
+      });
+    }
+    if (refreshBtn) {
+      refreshBtn.addEventListener("click", () => void loadPublicStatus());
+    }
+    if (themeBtn) {
+      themeBtn.addEventListener("click", toggleTheme);
+    }
+
+    void loadPublicStatus();
+    window.setInterval(() => {
+      if (!document.hidden) {
+        void loadPublicStatus();
+      }
+    }, 60_000);
+  }
+
   window.addEventListener("DOMContentLoaded", () => {
+    if (document.body && document.body.dataset && document.body.dataset.page === "public-status") {
+      initPublicStatusPage();
+      return;
+    }
     setupKeyboardA11y();
     el("login-form").addEventListener("submit", (ev) => {
       ev.preventDefault();

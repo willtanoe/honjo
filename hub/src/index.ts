@@ -215,7 +215,17 @@ export {
   HARD_CEILING_AGENT_BODY_BYTES,
 } from "./server.ts";
 export {
+  handleGetPublicStatus,
+  type PublicHeartbeatPoint,
+  type PublicHeartbeatState,
+  type PublicMonitorStatus,
+  type PublicStatusResponse,
+  type PublicWebhostStatus,
+  type PublicWebsiteStatus,
+} from "./api/public/status.ts";
+export {
   getConsoleAppJs,
   getConsoleStylesCss,
   renderOperationalConsoleHtml,
+  renderPublicStatusHtml,
 } from "./web/index.ts";
