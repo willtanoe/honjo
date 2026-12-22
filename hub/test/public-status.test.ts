@@ -1,13 +1,19 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
+import { readFileSync } from "node:fs";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { dirname, resolve } from "node:path";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import { createAdminServer } from "../src/admin-server.ts";
+import { runInternalOriginProbeCycle } from "../src/api/admin/websites.ts";
 import { handleGetPublicStatus, type PublicStatusResponse } from "../src/api/public/status.ts";
 import { InMemoryAgentRepository } from "../src/db/repository.ts";
 import type { LlmProviderClient } from "../src/engine/llm/client.ts";
 import { Ed25519BundleSigner } from "../src/engine/signer/ed25519.ts";
+
+const TEST_DIR = dirname(fileURLToPath(import.meta.url));
 
 function makeSigner(): Ed25519BundleSigner {
   const kp = generateKeyPairSync("ed25519");
@@ -362,5 +368,127 @@ describe("Public high-density /status page (websites only)", () => {
     const warnData = warnRes.body as unknown as PublicStatusResponse;
     assert.equal(warnData.overall_status, "degraded");
     assert.equal(warnData.overall_label, "Partial Degradation");
+  });
+
+  it("runs HTTPS origin check with 1x same-domain redirect for PRTG-monitored domains while keeping PRTG status", async () => {
+    const repo = new InMemoryAgentRepository();
+    await repo.recordTelemetry(
+      { nodeId: "webhost-b", certFingerprintSha256: "c".repeat(64) },
+      {
+        schema_version: "1.0.0",
+        agent_version: "0.2.15",
+        collected_at: "2026-12-22T06:00:00.000Z",
+        os_info: {
+          hostname: "webhost-b.internal",
+          distro: "Ubuntu",
+          version: "22.04",
+          kernel: "5.15.0",
+          arch: "x86_64",
+          uptime_seconds: 1000,
+        },
+        domains: [
+          {
+            domain: "prtg-site.telkomuniversity.ac.id",
+            docroot: "/home/prtg-site/public_html",
+            web_server: "lsws",
+            runtime_version: "lsphp82",
+            vhost_config_path: "/usr/local/lsws/conf/vhosts/prtg-site/vhconf.conf",
+            is_live: true,
+            php_runtime: "lsphp82",
+            ssl_enabled: true,
+          },
+        ],
+        os_packages: [],
+        webroot_deltas: [],
+        persistence: { cron_entries: [], systemd_units: [] },
+        collector_warnings: [],
+      },
+    );
+    await repo.recordWebsiteProbe(
+      {
+        domain: "prtg-site.telkomuniversity.ac.id",
+        isUp: true,
+        statusCode: null,
+        latencyMs: 3052,
+        errorMessage: null,
+        publicIp: "93.184.216.99",
+        internalIp: "10.252.244.99",
+      },
+      new Date("2026-12-22T07:50:00.000Z"),
+    );
+
+    const probedUrls: string[] = [];
+    const cycleRes = await runInternalOriginProbeCycle(repo, {
+      delayMs: 0,
+      now: () => Date.parse("2026-12-22T07:55:00.000Z"),
+      prtgDomainUptimeProvider: {
+        isConfigured: true,
+        getDomainUptimeMap: async () =>
+          new Map([
+            [
+              "prtg-site.telkomuniversity.ac.id",
+              {
+                configured: true,
+                monitored: true,
+                source: "prtg-domain",
+                state: "warning",
+                status_text: "Warning",
+                status_raw: 4,
+                sensor_id: 1234,
+                sensor_name: "HTTP Transaction",
+                sensor_type: "HTTP Transaction",
+                group: "CONTENT",
+                device: "prtg-site.telkomuniversity.ac.id",
+                uptime_pct: 98.5,
+                uptime_raw: "98,5000%",
+                downtime_pct: 1.5,
+                downtime_raw: "1,5000%",
+                response_ms: 4800,
+                lastvalue_raw: "4.800 msec",
+                last_check: "22/12/2026 14.55.00",
+                last_check_iso: "2026-12-22T07:55:00.000Z",
+                message: "Slow response",
+                error: null,
+                fetched_at: "2026-12-22T07:55:00.000Z",
+              },
+            ],
+          ]),
+      },
+      fetchFn: async (url) => {
+        probedUrls.push(url);
+        if (probedUrls.length === 1) {
+          return { status: 301, headers: { get: () => "https://prtg-site.telkomuniversity.ac.id/id/" } };
+        }
+        return { status: 200, headers: { get: () => null } };
+      },
+    });
+
+    assert.equal(cycleRes.checked, 1);
+    assert.equal(cycleRes.recorded, 1);
+    assert.deepEqual(probedUrls, [
+      "https://prtg-site.telkomuniversity.ac.id/",
+      "https://prtg-site.telkomuniversity.ac.id/id/",
+    ]);
+
+    const statusRes = await handleGetPublicStatus(repo);
+    const data = statusRes.body as unknown as PublicStatusResponse;
+    const site = data.websites[0]!;
+    // PRTG warning state is preserved even though origin returned 200,
+    // while latency reflects the fast normalized origin check (not 4800ms).
+    assert.equal(site.status, "degraded");
+    assert.ok(site.latest_latency_ms !== null && site.latest_latency_ms < 1000);
+  });
+
+  it("formats latency values under 1000ms as ms and >= 1000ms as seconds in app.js", () => {
+    const appJs = readFileSync(resolve(TEST_DIR, "../src/web/app.js"), "utf8");
+    const match = /function formatLatencyDuration\(ms\)\s*\{[\s\S]*?\n  \}/.exec(appJs);
+    assert.ok(match, "formatLatencyDuration helper must exist in app.js");
+    // Evaluate pure formatter helper in isolation.
+    const formatLatencyDuration = new Function(`return (${match[0]})`)() as (ms: number | null) => string;
+    assert.equal(formatLatencyDuration(null), "-");
+    assert.equal(formatLatencyDuration(85), "85ms");
+    assert.equal(formatLatencyDuration(999), "999ms");
+    assert.equal(formatLatencyDuration(1450), "1.5s");
+    assert.equal(formatLatencyDuration(3052), "3.1s");
   });
 });

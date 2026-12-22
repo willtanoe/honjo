@@ -522,11 +522,34 @@ const PROBE_USER_AGENT =
   "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const PROBE_ACCEPT_HEADER = "text/html,application/xhtml+xml,*/*;q=0.8";
 
+function resolveSameDomainRedirect(
+  domain: string,
+  location: string,
+): { readonly scheme: "http" | "https"; readonly path: string } | null {
+  try {
+    const parsed = new URL(location, `https://${domain}/`);
+    if (parsed.hostname.toLowerCase() !== domain.toLowerCase()) {
+      return null;
+    }
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return null;
+    }
+    const path = `${parsed.pathname || "/"}${parsed.search}`;
+    return {
+      scheme: parsed.protocol === "http:" ? "http" : "https",
+      path: path.startsWith("/") ? path : `/${path}`,
+    };
+  } catch {
+    return null;
+  }
+}
+
 function pinnedHttpProbeOnce(
   scheme: "http" | "https",
   domain: string,
   pinnedIp: string,
   family: number,
+  path: string = "/",
 ): Promise<{ status: number; redirectTo: string | null }> {
   return new Promise((resolvePromise, rejectPromise) => {
     const reqFn = scheme === "https" ? httpsRequest : httpRequest;
@@ -535,7 +558,7 @@ function pinnedHttpProbeOnce(
       {
         host: pinnedIp,
         port,
-        path: "/",
+        path,
         method: "GET",
         family: family === 6 ? 6 : 4,
         headers: {
@@ -580,11 +603,12 @@ async function runHttpProbeOnce(
   pinnedIp: string,
   family: number,
   fetchFn?: ProbeFetchFn,
+  path: string = "/",
 ): Promise<{ status: number; redirectTo: string | null }> {
   if (!fetchFn) {
-    return pinnedHttpProbeOnce(scheme, domain, pinnedIp, family);
+    return pinnedHttpProbeOnce(scheme, domain, pinnedIp, family, path);
   }
-  const url = `${scheme}://${domain}`;
+  const url = `${scheme}://${domain}${path}`;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
   let res: { status: number; headers: { get(name: string): string | null } };
@@ -1071,27 +1095,6 @@ export async function runInternalOriginProbeCycle(
           const internalIp = internalIpRecord?.address ?? null;
           if (publicIp || internalIp) {
             resolvedIps.set(domain, { publicIp, internalIp });
-            const pd = prtgDomainMap.get(domain);
-            // Persist DNS IPs for PRTG-monitored domains without running an HTTP probe.
-            if (pd?.monitored && repository.recordWebsiteProbe) {
-              await repository.recordWebsiteProbe(
-                {
-                  domain,
-                  isUp: pd.state !== "down" && pd.state !== "warning",
-                  statusCode: null,
-                  latencyMs: pd.response_ms,
-                  errorMessage:
-                    pd.state === "warning"
-                      ? "prtg:warning"
-                      : pd.state === "down"
-                        ? "prtg:down"
-                        : null,
-                  publicIp,
-                  internalIp,
-                },
-                checkedAt,
-              );
-            }
           }
         } catch {
           // Keep domain unpointed if both DoH and System DNS fail.
@@ -1101,19 +1104,24 @@ export async function runInternalOriginProbeCycle(
     );
   }
 
-  // Tier 2 targets ONLY: not monitored in PRTG, NOT unpointed, and has a valid RFC1918 internal_ip.
+  // Run normalized HTTPS origin check for ALL active domains with a valid RFC1918 internal_ip
+  // (public, public_auth, and internal; both PRTG-monitored and non-PRTG).
   // Never touches public_ip or Cloudflare.
-  const targets: Array<{ domain: string; internalIp: string; publicIp: string | null }> = [];
+  const targets: Array<{
+    domain: string;
+    internalIp: string;
+    publicIp: string | null;
+    prtg: PrtgDomainUptimeInfo | null;
+  }> = [];
   for (const domain of domainKeys) {
     if (isLocalPlaceholderDomain(domain) || !isValidHostname(domain)) continue;
-    const pd = prtgDomainMap.get(domain);
-    if (pd?.monitored) continue;
     const stats = statsMap.get(domain);
     const fresh = resolvedIps.get(domain);
     const internalIp = fresh?.internalIp ?? stats?.internalIp ?? null;
     const publicIp = fresh?.publicIp ?? stats?.publicIp ?? null;
     if (!internalIp || !isAllowedInternalProbeIp(internalIp)) continue;
-    targets.push({ domain, internalIp, publicIp });
+    const pd = prtgDomainMap.get(domain) ?? null;
+    targets.push({ domain, internalIp, publicIp, prtg: pd?.monitored ? pd : null });
   }
   if (targets.length === 0) {
     return { checked: 0, recorded: 0 };
@@ -1131,13 +1139,41 @@ export async function runInternalOriginProbeCycle(
       let latencyMs: number | null = null;
       let errorMessage: string | null = null;
       try {
-        const res = await runHttpProbeOnce(
-          "http",
-          target.domain,
-          target.internalIp,
-          4,
-          options?.fetchFn,
-        );
+        let res: { status: number; redirectTo: string | null };
+        try {
+          res = await runHttpProbeOnce(
+            "https",
+            target.domain,
+            target.internalIp,
+            4,
+            options?.fetchFn,
+            "/",
+          );
+        } catch {
+          // Fallback to HTTP only when HTTPS fails at socket/TLS level.
+          res = await runHttpProbeOnce(
+            "http",
+            target.domain,
+            target.internalIp,
+            4,
+            options?.fetchFn,
+            "/",
+          );
+        }
+        // Follow at most 1x same-domain redirect so latency reflects actual HTTPS + PHP/app origin.
+        if (res.redirectTo) {
+          const next = resolveSameDomainRedirect(target.domain, res.redirectTo);
+          if (next) {
+            res = await runHttpProbeOnce(
+              next.scheme,
+              target.domain,
+              target.internalIp,
+              4,
+              options?.fetchFn,
+              next.path,
+            );
+          }
+        }
         latencyMs = Math.max(0, Date.now() - startMs);
         statusCode = res.status;
         // Origin HTTP < 500 (including 200, 301, 302, 401, 403) means OpenLiteSpeed/PHP responded normally.
@@ -1147,14 +1183,29 @@ export async function runInternalOriginProbeCycle(
         isUp = false;
         errorMessage = describeFetchError(err);
       }
+
+      // When a domain is monitored in PRTG PROBE_DC, PRTG stays authoritative for Up/Warning/Down
+      // status & uptime %, while latencyMs uses the normalized HTTPS Origin Check measurement.
+      const finalIsUp = target.prtg
+        ? target.prtg.state !== "down" && target.prtg.state !== "warning"
+        : isUp;
+      const finalErrorMessage = target.prtg
+        ? target.prtg.state === "warning"
+          ? "prtg:warning"
+          : target.prtg.state === "down"
+            ? "prtg:down"
+            : null
+        : errorMessage;
+      const finalLatencyMs = latencyMs ?? target.prtg?.response_ms ?? null;
+
       if (repository.recordWebsiteProbe) {
         await repository.recordWebsiteProbe(
           {
             domain: target.domain,
-            isUp,
+            isUp: finalIsUp,
             statusCode,
-            latencyMs,
-            errorMessage,
+            latencyMs: finalLatencyMs,
+            errorMessage: finalErrorMessage,
             publicIp: target.publicIp,
             internalIp: target.internalIp,
           },

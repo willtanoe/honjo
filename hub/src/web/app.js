@@ -5220,6 +5220,12 @@
   const PUBLIC_STATUS_MINI_TICKS = 30;
   const CAMPUS_ROOT_SUFFIX = ".telkomuniversity.ac.id";
 
+  function formatLatencyDuration(ms) {
+    if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return "-";
+    if (ms < 1000) return `${Math.round(ms)}ms`;
+    return `${(Math.round(ms / 100) / 10).toFixed(1)}s`;
+  }
+
   function formatPublicStatusDateTime(iso) {
     return formatCheckDateTime(iso) || "-";
   }
@@ -5272,7 +5278,7 @@
       const rawState = point ? point.status : "";
       const st = rawState === "down" ? "down" : rawState === "warning" ? "warning" : "up";
       tick.className = `status-mini-tick status-hb-${st}`;
-      const latencyText = typeof point?.latency_ms === "number" ? `${point.latency_ms} ms` : "n/a";
+      const latencyText = typeof point?.latency_ms === "number" ? formatLatencyDuration(point.latency_ms) : "n/a";
       const stateLabel = st === "up" ? "Up" : st === "warning" ? "Warning" : "Down";
       const ts = point ? point.timestamp : null;
       tick.title = `${formatPublicStatusDateTime(ts)} | ${stateLabel} | ${latencyText}`;
@@ -5348,9 +5354,9 @@
     const statsRow = document.createElement("div");
     statsRow.className = "status-detail-stats mono";
     const pairs = [
-      ["Min", typeof stats?.min_latency_ms === "number" ? `${stats.min_latency_ms}ms` : "-"],
-      ["Avg", typeof stats?.avg_latency_ms === "number" ? `${stats.avg_latency_ms}ms` : "-"],
-      ["Latest", typeof stats?.latest_latency_ms === "number" ? `${stats.latest_latency_ms}ms` : "-"],
+      ["Min", formatLatencyDuration(stats?.min_latency_ms)],
+      ["Avg", formatLatencyDuration(stats?.avg_latency_ms)],
+      ["Latest", formatLatencyDuration(stats?.latest_latency_ms)],
       ["Uptime", typeof stats?.uptime_pct === "number" ? `${stats.uptime_pct.toFixed(2)}%` : "-"],
       ["Last Checked", formatPublicStatusDateTime(stats?.last_checked_at)],
     ];
@@ -5406,7 +5412,7 @@
       metric.textContent = "Down";
     } else {
       const upStr = typeof item.uptime_pct === "number" ? `${item.uptime_pct.toFixed(1)}%` : "-";
-      const latStr = typeof item.latest_latency_ms === "number" ? `${item.latest_latency_ms}ms` : "-";
+      const latStr = formatLatencyDuration(item.latest_latency_ms);
       metric.textContent = `${upStr} · ${latStr}`;
     }
     row.appendChild(metric);
