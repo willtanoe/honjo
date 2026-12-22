@@ -1339,7 +1339,7 @@ export async function handleListWebsites(
       }
       return probe;
     });
-    if (staleEntries.length > 0 && process.env["NODE_ENV"] !== "test") {
+    if (staleEntries.length > 0 && process.env["NODE_ENV"] !== "test" && process.env["HONJO_ENABLE_LEGACY_HTTP_PROBE"] === "true") {
       scheduleBackgroundWebsiteRefresh(staleEntries, options);
     }
   }
@@ -1348,12 +1348,13 @@ export async function handleListWebsites(
     const stats = statsMap.get(entry.domain.trim().toLowerCase()) ?? null;
     const summary = mapStatsToSummary(stats);
     const prtgUptime = prtgMap.get(entry.node_id) ?? makeUnconfiguredPrtgUptime();
-    const liveProbeFailed =
-      (typeof probe.http_status === "number" && probe.http_status >= 500) ||
-      (probe.http_status === null &&
-        (probe.visibility === "public" || probe.visibility === "internal") &&
-        /timed out|failed|refused|reset|error|econn|tls/i.test(probe.visibility_reason));
-    const httpError = summary.is_up === false || liveProbeFailed || probe.visibility === "error";
+    const isPrtgDown =
+      prtgUptime.status === "error" ||
+      (prtgUptime.status === "ok" &&
+        typeof prtgUptime.sensor_status === "string" &&
+        /\bdown\b/i.test(prtgUptime.sensor_status));
+    // Uptime error state is sourced exclusively from PRTG (never legacy HTTP 520 probe stats).
+    const httpError = isPrtgDown;
     return {
       ...entry,
       ...probe,

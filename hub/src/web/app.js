@@ -810,13 +810,22 @@
       typeof sum.internal === "number" ? sum.internal : countOf((w) => w.visibility === "internal");
     const unpointedTotal =
       typeof sum.unpointed === "number" ? sum.unpointed : countOf((w) => w.visibility === "unpointed");
-    const isSiteError = (w) =>
-      Boolean(w.http_error) ||
-      w.is_up === false ||
-      (typeof w.http_status === "number" && w.http_status >= 500) ||
-      w.visibility === "error";
-    const errorTotal =
-      typeof sum.error === "number" ? sum.error : countOf(isSiteError);
+    const isSiteError = (w) => {
+      const prtg = w && w.prtg_uptime && typeof w.prtg_uptime === "object" ? w.prtg_uptime : null;
+      if (prtg) {
+        if (prtg.status === "error") return true;
+        if (
+          prtg.status === "ok" &&
+          typeof prtg.sensor_status === "string" &&
+          /\bdown\b/i.test(prtg.sensor_status)
+        ) {
+          return true;
+        }
+        return false;
+      }
+      return Boolean(w && w.http_error);
+    };
+    const errorTotal = countOf(isSiteError);
 
     const filterBtns = [
       ["website-filter-all", "all", `All (${sum.total ?? state.websites.length})`],
@@ -958,35 +967,11 @@
       if (w.public_ip) tipParts.push(`Public IP: ${w.public_ip}`);
       if (w.internal_ip) tipParts.push(`Internal IP: ${w.internal_ip}`);
       if (!w.public_ip && !w.internal_ip && w.resolved_ip) tipParts.push(`IP: ${w.resolved_ip}`);
-      if (typeof w.http_status === "number") tipParts.push(`HTTP ${w.http_status}`);
-      if (w.visibility_reason) tipParts.push(w.visibility_reason);
       if (tipParts.length > 0) {
         badge.title = tipParts.join(" | ");
       }
       badge.style.marginLeft = "8px";
       siteTd.append(link, badge);
-      if (isSiteError(w)) {
-        const errBadge = document.createElement("span");
-        errBadge.className = "pill vis-pill vis-error mono";
-        errBadge.style.marginLeft = "6px";
-        const errCode = typeof w.last_status_code === "number"
-          ? w.last_status_code
-          : typeof w.http_status === "number"
-            ? w.http_status
-            : null;
-        if (errCode !== null && errCode >= 400) {
-          errBadge.textContent = `HTTP ${errCode}`;
-        } else if (
-          (w.last_down_reason && /timed out/i.test(w.last_down_reason)) ||
-          (w.visibility_reason && /timed out/i.test(w.visibility_reason))
-        ) {
-          errBadge.textContent = "Timeout";
-        } else {
-          errBadge.textContent = "HTTP Error";
-        }
-        errBadge.title = w.last_down_reason || w.visibility_reason || "HTTP probe error";
-        siteTd.appendChild(errBadge);
-      }
       const stack = w.stack && typeof w.stack === "object" ? w.stack : null;
       if (stack && stack.framework && stack.framework !== "unknown") {
         const fwLabels = {
@@ -4716,13 +4701,22 @@
     }
     if (websitesData && Array.isArray(websitesData.websites)) {
       for (const w of websitesData.websites) {
-        if (w.http_error || w.is_up === false || w.visibility === "error") {
+        const prtg = w && w.prtg_uptime && typeof w.prtg_uptime === "object" ? w.prtg_uptime : null;
+        const isPrtgDown =
+          Boolean(prtg && prtg.status === "error") ||
+          Boolean(
+            prtg &&
+              prtg.status === "ok" &&
+              typeof prtg.sensor_status === "string" &&
+              /\bdown\b/i.test(prtg.sensor_status),
+          );
+        if (isPrtgDown) {
           attentionItems.push({
             priority: 3,
             badge: "Site Error",
             badgeClass: "pill status-pill-danger mono",
             title: w.domain,
-            detail: `${w.node_id}${w.visibility_reason ? ` · ${w.visibility_reason}` : ""}`,
+            detail: `${w.node_id}${prtg && prtg.error ? ` · ${prtg.error}` : prtg && prtg.sensor_status ? ` · PRTG ${prtg.sensor_status}` : ""}`,
             actionLabel: "Inspect",
             onAction: () => {
               state.websiteFilterWebhost = w.node_id;

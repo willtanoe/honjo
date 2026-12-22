@@ -325,10 +325,12 @@ async function main(): Promise<void> {
   const probeIntervalSecs = Number.isFinite(rawProbeInterval) && rawProbeInterval >= 10
     ? rawProbeInterval
     : 60;
+  const legacyProbeEnabled =
+    (process.env["HONJO_ENABLE_LEGACY_HTTP_PROBE"] ?? "").trim().toLowerCase() === "true";
   let probeTimer: NodeJS.Timeout | null = null;
   let probeInitialTimer: NodeJS.Timeout | null = null;
   let probeInFlight = false;
-  if (process.env["NODE_ENV"] !== "test") {
+  if (process.env["NODE_ENV"] !== "test" && legacyProbeEnabled) {
     const runScheduledProbe = (): void => {
       if (probeInFlight) return;
       probeInFlight = true;
@@ -347,7 +349,7 @@ async function main(): Promise<void> {
     probeInitialTimer.unref();
     probeTimer = setInterval(runScheduledProbe, probeIntervalSecs * 1000);
     probeTimer.unref();
-    console.log(`[honjo-hub] Website uptime probe scheduler enabled (interval=${probeIntervalSecs}s)`);
+    console.log(`[honjo-hub] Legacy website HTTP probe scheduler enabled (interval=${probeIntervalSecs}s)`);
   }
 
   let shuttingDown = false;

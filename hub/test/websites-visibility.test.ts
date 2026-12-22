@@ -727,7 +727,7 @@ describe("Website DNS & HTTP visibility probe", () => {
     assert.ok(appJs.includes('viewEl.classList.remove("is-loading")'));
   });
 
-  it("keeps Public DNS badge intact when HTTP probe is down while counting it under error", async () => {
+  it("ignores legacy HTTP 520 probe errors when PRTG reports host Up and removes errBadge", async () => {
     const repo = new InMemoryAgentRepository();
     await repo.recordTelemetry(
       { nodeId: "webhost-dns", certFingerprintSha256: "DD:44" },
@@ -763,17 +763,48 @@ describe("Website DNS & HTTP visibility probe", () => {
       publicDnsLookup: async () => ({ address: "93.184.216.34", family: 4 }),
       internalDnsLookup: async () => ({ address: "10.252.244.10", family: 4 }),
       fetchFn: async () => ({ status: 520, headers: { get: () => null } }),
+      prtgUptimeProvider: {
+        isConfigured: true,
+        async getHostUptimeMap() {
+          return new Map([
+            [
+              "webhost-dns",
+              {
+                source: "prtg" as const,
+                configured: true,
+                status: "ok" as const,
+                mapped: true,
+                prtg_host: "WEBHOST-DNS",
+                sensor_id: 1001,
+                sensor_name: "System Uptime",
+                sensor_status: "Up",
+                uptime_pct: 99.98,
+                uptime_raw: "99.98%",
+                downtime_pct: 0.02,
+                downtime_raw: "0.02%",
+                uptime_duration: "45 d 2 h",
+                match_method: "catalog_name",
+                fetched_at: new Date().toISOString(),
+                error: null,
+              },
+            ],
+          ]);
+        },
+      },
     });
     assert.equal(res.statusCode, 200);
     const body = res.body as {
       summary: { public: number; error: number; internal: number };
-      websites: Array<{ visibility: string; http_status: number | null; http_error: boolean }>;
+      websites: Array<{ visibility: string; http_error: boolean }>;
     };
     assert.equal(body.summary.public, 1);
-    assert.equal(body.summary.error, 1);
+    assert.equal(body.summary.error, 0);
     assert.equal(body.summary.internal, 0);
     assert.equal(body.websites[0]?.visibility, "public");
-    assert.equal(body.websites[0]?.http_status, 520);
-    assert.equal(body.websites[0]?.http_error, true);
+    assert.equal(body.websites[0]?.http_error, false);
+
+    const testDir = dirname(fileURLToPath(import.meta.url));
+    const appJs = readFileSync(resolve(testDir, "../src/web/app.js"), "utf8");
+    assert.equal(appJs.includes("errBadge.textContent"), false);
   });
 });
