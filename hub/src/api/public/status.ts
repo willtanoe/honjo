@@ -12,6 +12,7 @@ export interface PublicHeartbeatPoint {
   readonly timestamp: string;
   readonly status: PublicHeartbeatState;
   readonly latency_ms: number | null;
+  readonly error_label: string | null;
 }
 
 export interface PublicWebsiteStatus {
@@ -24,6 +25,7 @@ export interface PublicWebsiteStatus {
   readonly avg_latency_ms: number | null;
   readonly last_checked_at: string | null;
   readonly source: "prtg" | "origin";
+  readonly error_label: string | null;
   readonly heartbeats: readonly PublicHeartbeatPoint[];
 }
 
@@ -90,6 +92,25 @@ function inferHeartbeatState(log: WebsiteProbeLogRecord): PublicHeartbeatState {
   if (log.isUp) return "up";
   if (log.errorMessage === "prtg:warning") return "warning";
   return "down";
+}
+
+function sanitizePublicErrorLabel(
+  status: PublicHeartbeatState | PublicMonitorStatus,
+  statusCode: number | null,
+  rawMessage: string | null,
+): string | null {
+  if (status === "up" || status === "operational") return null;
+  if (status === "warning" || status === "degraded" || rawMessage === "prtg:warning") {
+    return "Warning";
+  }
+  const msg = (rawMessage ?? "").trim();
+  if (/timeout|timed\s*out|etimedout|abort/i.test(msg)) {
+    return "Timeout";
+  }
+  if ((statusCode !== null && statusCode >= 500) || /\bHTTP\s+5\d\d\b/i.test(msg)) {
+    return "HTTP 5xx";
+  }
+  return "Connection Error";
 }
 
 function inferWebsiteStatus(
@@ -229,20 +250,34 @@ export async function handleGetPublicStatus(
         .sort((a, b) => a.checkedAt.getTime() - b.checkedAt.getTime())
         .slice(-MAX_HEARTBEAT_POINTS);
 
-      const heartbeats: PublicHeartbeatPoint[] = sortedLogs.map((log) => ({
-        timestamp: log.checkedAt.toISOString(),
-        status: inferHeartbeatState(log),
-        latency_ms:
-          typeof log.latencyMs === "number" && Number.isFinite(log.latencyMs) && log.latencyMs >= 0
-            ? Math.round(log.latencyMs)
-            : null,
-      }));
+      const heartbeats: PublicHeartbeatPoint[] = sortedLogs.map((log) => {
+        const beatStatus = inferHeartbeatState(log);
+        return {
+          timestamp: log.checkedAt.toISOString(),
+          status: beatStatus,
+          latency_ms:
+            beatStatus === "down"
+              ? null
+              : typeof log.latencyMs === "number" &&
+                  Number.isFinite(log.latencyMs) &&
+                  log.latencyMs >= 0
+                ? Math.round(log.latencyMs)
+                : null,
+          error_label: sanitizePublicErrorLabel(beatStatus, log.statusCode, log.errorMessage),
+        };
+      });
 
       const latestBeat = heartbeats.length > 0 ? heartbeats[heartbeats.length - 1]! : null;
-      const latency = computeLatencyStats(heartbeats, stats.lastLatencyMs);
+      const latency = computeLatencyStats(
+        heartbeats,
+        latestBeat?.status === "down" ? null : stats.lastLatencyMs,
+      );
       const visibility: "public" | "public_auth" =
         stats.lastStatusCode === 401 || stats.lastStatusCode === 403 ? "public_auth" : "public";
       const status = inferWebsiteStatus(stats, latestBeat);
+      const errorLabel =
+        latestBeat?.error_label ??
+        sanitizePublicErrorLabel(status, stats.lastStatusCode, stats.lastDownReason);
       const uptimePct =
         stats.totalChecks > 0
           ? roundPct((stats.okChecks / stats.totalChecks) * 100)
@@ -257,11 +292,12 @@ export async function handleGetPublicStatus(
         visibility,
         status,
         uptime_pct: uptimePct,
-        latest_latency_ms: latency.latest_latency_ms,
+        latest_latency_ms: status === "down" ? null : latency.latest_latency_ms,
         min_latency_ms: latency.min_latency_ms,
         avg_latency_ms: latency.avg_latency_ms,
         last_checked_at: latestBeat?.timestamp ?? stats.lastCheckedAt?.toISOString() ?? null,
         source: inferSource(stats, sortedLogs),
+        error_label: errorLabel,
         heartbeats,
       };
     }),

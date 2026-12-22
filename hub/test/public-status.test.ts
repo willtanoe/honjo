@@ -717,4 +717,116 @@ describe("Public high-density /status page (websites only)", () => {
       }
     }
   });
+
+  it("retries public probes once on transient timeout, sanitizes error_label, and exposes segmented down ticks", async () => {
+    const repo = new InMemoryAgentRepository();
+    await repo.recordTelemetry(
+      { nodeId: "webhost-retry", certFingerprintSha256: "1".repeat(64) },
+      {
+        schema_version: "1.0.0",
+        agent_version: "0.2.15",
+        collected_at: "2026-12-22T06:00:00.000Z",
+        os_info: {
+          hostname: "webhost-retry.internal",
+          distro: "Ubuntu",
+          version: "22.04",
+          kernel: "5.15.0",
+          arch: "x86_64",
+          uptime_seconds: 1000,
+        },
+        domains: [
+          {
+            domain: "flaky.telkomuniversity.ac.id",
+            docroot: "/home/flaky/public_html",
+            web_server: "lsws",
+            runtime_version: "lsphp82",
+            vhost_config_path: "/usr/local/lsws/conf/vhosts/flaky/vhconf.conf",
+            is_live: true,
+            php_runtime: "lsphp82",
+            ssl_enabled: true,
+          },
+        ],
+        os_packages: [],
+        webroot_deltas: [],
+        persistence: { cron_entries: [], systemd_units: [] },
+        collector_warnings: [],
+      },
+    );
+
+    await repo.recordWebsiteProbe(
+      {
+        domain: "flaky.telkomuniversity.ac.id",
+        isUp: true,
+        statusCode: 200,
+        latencyMs: 210,
+        errorMessage: null,
+        publicIp: "104.26.9.9",
+        internalIp: "10.252.253.9",
+      },
+      new Date("2026-12-22T07:50:00.000Z"),
+    );
+
+    // 1st attempt times out, 2nd attempt succeeds -> domain stays Up.
+    let attempts = 0;
+    const retryRes = await runInternalOriginProbeCycle(repo, {
+      delayMs: 0,
+      retryDelayMs: 0,
+      now: () => Date.parse("2026-12-22T07:51:00.000Z"),
+      fetchFn: async () => {
+        attempts += 1;
+        if (attempts === 1) {
+          const err = new Error("HTTP probe timed out (8s)");
+          err.name = "TimeoutError";
+          throw err;
+        }
+        return { status: 200, headers: { get: () => null } };
+      },
+    });
+    assert.equal(attempts, 2);
+    assert.equal(retryRes.recorded, 1);
+
+    // Record a timeout failure containing an internal IP to confirm sanitization.
+    await repo.recordWebsiteProbe(
+      {
+        domain: "flaky.telkomuniversity.ac.id",
+        isUp: false,
+        statusCode: null,
+        latencyMs: null,
+        errorMessage: "connect ETIMEDOUT 10.252.253.9:443",
+        publicIp: "104.26.9.9",
+        internalIp: "10.252.253.9",
+      },
+      new Date("2026-12-22T07:52:00.000Z"),
+    );
+
+    // Record a recovery point so heartbeats have up -> up -> down -> up (gap for segmented SVG).
+    await repo.recordWebsiteProbe(
+      {
+        domain: "flaky.telkomuniversity.ac.id",
+        isUp: true,
+        statusCode: 200,
+        latencyMs: 180,
+        errorMessage: null,
+        publicIp: "104.26.9.9",
+        internalIp: "10.252.253.9",
+      },
+      new Date("2026-12-22T07:53:00.000Z"),
+    );
+
+    const statusRes = await handleGetPublicStatus(repo);
+    const raw = JSON.stringify(statusRes.body);
+    assert.doesNotMatch(raw, /10\.252\.253\.9/);
+
+    const data = statusRes.body as unknown as PublicStatusResponse;
+    const site = data.websites[0]!;
+    assert.equal(site.heartbeats.length, 4);
+    assert.equal(site.heartbeats[0]?.status, "up");
+    assert.equal(site.heartbeats[0]?.error_label, null);
+    assert.equal(site.heartbeats[1]?.status, "up");
+    assert.equal(site.heartbeats[2]?.status, "down");
+    assert.equal(site.heartbeats[2]?.latency_ms, null);
+    assert.equal(site.heartbeats[2]?.error_label, "Timeout");
+    assert.equal(site.heartbeats[3]?.status, "up");
+    assert.equal(site.heartbeats[3]?.latency_ms, 180);
+  });
 });

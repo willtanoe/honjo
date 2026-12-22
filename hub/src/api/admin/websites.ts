@@ -101,9 +101,23 @@ export interface ListWebsitesOptions {
 const VISIBILITY_CACHE_TTL_MS = 10 * 60 * 1000;
 const MAX_VISIBILITY_CACHE_SIZE = 10_000;
 const DEFAULT_PROBE_CONCURRENCY = 2;
-const DEFAULT_PROBE_DELAY_MS = 200;
-const PROBE_TIMEOUT_MS = 5000;
+const DEFAULT_PROBE_DELAY_MS = 350;
+const PROBE_TIMEOUT_MS = 8000;
+const PROBE_RETRY_DELAY_MS = 500;
 const DOH_TIMEOUT_MS = 3000;
+
+function isTransientProbeError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const name = typeof (err as { name?: unknown }).name === "string" ? (err as { name: string }).name : "";
+  const code = typeof (err as { code?: unknown }).code === "string" ? (err as { code: string }).code : "";
+  const message =
+    typeof (err as { message?: unknown }).message === "string" ? (err as { message: string }).message : "";
+  if (name === "TimeoutError" || name === "AbortError") return true;
+  if (code === "ECONNRESET" || code === "ETIMEDOUT" || code === "UND_ERR_CONNECT_TIMEOUT") {
+    return true;
+  }
+  return /timeout|timed out|ECONNRESET|ETIMEDOUT/i.test(message);
+}
 
 function getConfiguredProbeConcurrency(): number {
   const raw = Number.parseInt(process.env["HONJO_SITE_PROBE_CONCURRENCY"] ?? "", 10);
@@ -1042,6 +1056,7 @@ export async function runInternalOriginProbeCycle(
     readonly now?: () => number;
     readonly concurrency?: number;
     readonly delayMs?: number;
+    readonly retryDelayMs?: number;
     readonly prtgDomainUptimeProvider?: PrtgDomainUptimeProvider;
   },
 ): Promise<{ readonly checked: number; readonly recorded: number }> {
@@ -1177,16 +1192,30 @@ export async function runInternalOriginProbeCycle(
           : { rejectUnauthorized: false, timeoutMs: ORIGIN_PROBE_TIMEOUT_MS };
 
         if (target.isPublicTarget) {
-          // Public domains: strictly probe public_ip via HTTPS (port 443, SNI=domain, Host=domain).
-          res = await runHttpProbeOnce(
-            "https",
-            target.domain,
-            target.targetIp,
-            isIP(target.targetIp) === 6 ? 6 : 4,
-            options?.fetchFn,
-            "/",
-            probeOpts,
-          );
+          // Public domains: strictly probe public_ip via HTTPS (port 443, SNI=domain, Host=domain, 8s timeout).
+          // Perform 1x automatic retry after 500ms on transient network/timeout errors.
+          const retryDelayMs = options?.retryDelayMs ?? PROBE_RETRY_DELAY_MS;
+          const attemptPublic = () =>
+            runHttpProbeOnce(
+              "https",
+              target.domain,
+              target.targetIp,
+              isIP(target.targetIp) === 6 ? 6 : 4,
+              options?.fetchFn,
+              "/",
+              probeOpts,
+            );
+          try {
+            res = await attemptPublic();
+          } catch (firstErr) {
+            if (!isTransientProbeError(firstErr)) {
+              throw firstErr;
+            }
+            if (retryDelayMs > 0) {
+              await new Promise((resolvePromise) => setTimeout(resolvePromise, retryDelayMs));
+            }
+            res = await attemptPublic();
+          }
         } else {
           // Internal-only domains: try HTTPS with TLS tolerance, then fall back to HTTP port 80.
           try {

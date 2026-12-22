@@ -5278,10 +5278,14 @@
       const rawState = point ? point.status : "";
       const st = rawState === "down" ? "down" : rawState === "warning" ? "warning" : "up";
       tick.className = `status-mini-tick status-hb-${st}`;
-      const latencyText = typeof point?.latency_ms === "number" ? formatLatencyDuration(point.latency_ms) : "n/a";
+      const latencyText = st === "down"
+        ? (point?.error_label || "Failed")
+        : typeof point?.latency_ms === "number"
+          ? formatLatencyDuration(point.latency_ms)
+          : "n/a";
       const stateLabel = st === "up" ? "Up" : st === "warning" ? "Warning" : "Down";
       const ts = point ? point.timestamp : null;
-      tick.title = `${formatPublicStatusDateTime(ts)} | ${stateLabel} | ${latencyText}`;
+      tick.title = `${formatPublicStatusDateTime(ts)} · ${stateLabel} (${latencyText})`;
       wrap.appendChild(tick);
     }
     return wrap;
@@ -5291,83 +5295,185 @@
     const box = document.createElement("div");
     box.className = "status-sparkline-wrap";
 
-    const points = (Array.isArray(heartbeats) ? heartbeats.slice(-PUBLIC_STATUS_TICKS) : [])
-      .map((p, idx) => ({ idx, val: typeof p?.latency_ms === "number" && Number.isFinite(p.latency_ms) ? p.latency_ms : null }))
-      .filter((p) => p.val !== null);
+    const rawPoints = Array.isArray(heartbeats) ? heartbeats.slice(-PUBLIC_STATUS_TICKS) : [];
+    const upValues = rawPoints
+      .filter((p) => p && p.status !== "down" && typeof p.latency_ms === "number" && Number.isFinite(p.latency_ms))
+      .map((p) => p.latency_ms);
+    const maxVal = upValues.length > 0 ? Math.max(...upValues, 50) : 1000;
+    const width = 360;
+    const height = 76;
+    const padTop = 8;
+    const padBottom = 8;
+    const plotH = height - padTop - padBottom;
+
+    const chartRow = document.createElement("div");
+    chartRow.className = "status-sparkline-chart-row";
+
+    const yAxis = document.createElement("div");
+    yAxis.className = "status-sparkline-yaxis mono";
+    const yMax = document.createElement("span");
+    yMax.textContent = upValues.length > 0 ? formatLatencyDuration(maxVal) : "-";
+    const yMin = document.createElement("span");
+    yMin.textContent = "0ms";
+    yAxis.appendChild(yMax);
+    yAxis.appendChild(yMin);
+    chartRow.appendChild(yAxis);
 
     const svgNS = "http://www.w3.org/2000/svg";
     const svg = document.createElementNS(svgNS, "svg");
-    svg.setAttribute("viewBox", "0 0 360 64");
+    svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
     svg.setAttribute("class", "status-sparkline-svg");
     svg.setAttribute("preserveAspectRatio", "none");
-    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("role", "img");
+    svg.setAttribute("aria-label", "Response latency history chart");
 
-    if (points.length === 0) {
-      const line = document.createElementNS(svgNS, "line");
-      line.setAttribute("x1", "0");
-      line.setAttribute("y1", "48");
-      line.setAttribute("x2", "360");
-      line.setAttribute("y2", "48");
-      line.setAttribute("class", "status-sparkline-empty");
-      svg.appendChild(line);
-      box.appendChild(svg);
-    } else {
-      const width = 360;
-      const height = 64;
-      const padY = 6;
-      const maxVal = Math.max(...points.map((p) => p.val), 1);
-      const minVal = Math.min(...points.map((p) => p.val), 0);
-      const span = Math.max(maxVal - minVal, 1);
-      const totalSlots = Math.max(points.length - 1, 1);
-
-      const coords = points.map((p, i) => {
-        const x = points.length === 1 ? width : (i / totalSlots) * width;
-        const y = height - padY - ((p.val - minVal) / span) * (height - padY * 2);
-        return [Number(x.toFixed(1)), Number(y.toFixed(1))];
-      });
-
-      const lineD = coords.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x} ${y}`).join(" ");
-      const last = coords[coords.length - 1];
-      const first = coords[0];
-      const areaD = `${lineD} L${last[0]} ${height} L${first[0]} ${height} Z`;
-
-      const area = document.createElementNS(svgNS, "path");
-      area.setAttribute("d", areaD);
-      area.setAttribute("class", "status-sparkline-area");
-      svg.appendChild(area);
-
-      const path = document.createElementNS(svgNS, "path");
-      path.setAttribute("d", lineD);
-      path.setAttribute("class", "status-sparkline-line");
-      svg.appendChild(path);
-
-      const dot = document.createElementNS(svgNS, "circle");
-      dot.setAttribute("cx", String(last[0]));
-      dot.setAttribute("cy", String(last[1]));
-      dot.setAttribute("r", "3");
-      dot.setAttribute("class", "status-sparkline-dot");
-      svg.appendChild(dot);
-
-      box.appendChild(svg);
+    // 3 thin horizontal grid lines (0%, 50%, 100%).
+    for (const frac of [0, 0.5, 1]) {
+      const gy = Number((padTop + frac * plotH).toFixed(1));
+      const gLine = document.createElementNS(svgNS, "line");
+      gLine.setAttribute("x1", "0");
+      gLine.setAttribute("y1", String(gy));
+      gLine.setAttribute("x2", String(width));
+      gLine.setAttribute("y2", String(gy));
+      gLine.setAttribute("class", "status-sparkline-grid");
+      svg.appendChild(gLine);
     }
+
+    if (rawPoints.length === 0) {
+      const emptyLine = document.createElementNS(svgNS, "line");
+      emptyLine.setAttribute("x1", "0");
+      emptyLine.setAttribute("y1", String(height - padBottom));
+      emptyLine.setAttribute("x2", String(width));
+      emptyLine.setAttribute("y2", String(height - padBottom));
+      emptyLine.setAttribute("class", "status-sparkline-empty");
+      svg.appendChild(emptyLine);
+    } else {
+      const denom = Math.max(rawPoints.length - 1, 1);
+      const xAt = (i) => (rawPoints.length === 1 ? width : Number(((i / denom) * width).toFixed(1)));
+      const yAt = (val) => Number((height - padBottom - (Math.min(val, maxVal) / Math.max(maxVal, 1)) * plotH).toFixed(1));
+
+      // Split into contiguous green segments so down ticks NEVER draw a false green bridge.
+      const segments = [];
+      let currentSeg = [];
+      for (let i = 0; i < rawPoints.length; i++) {
+        const p = rawPoints[i];
+        const isValidUp = p && p.status !== "down" && typeof p.latency_ms === "number" && Number.isFinite(p.latency_ms);
+        if (isValidUp) {
+          currentSeg.push({ x: xAt(i), y: yAt(p.latency_ms), p });
+        } else {
+          if (currentSeg.length > 0) {
+            segments.push(currentSeg);
+            currentSeg = [];
+          }
+        }
+      }
+      if (currentSeg.length > 0) segments.push(currentSeg);
+
+      for (const seg of segments) {
+        if (seg.length >= 2) {
+          const lineD = seg.map((pt, idx) => `${idx === 0 ? "M" : "L"}${pt.x} ${pt.y}`).join(" ");
+          const first = seg[0];
+          const last = seg[seg.length - 1];
+          const areaD = `${lineD} L${last.x} ${height - padBottom} L${first.x} ${height - padBottom} Z`;
+
+          const area = document.createElementNS(svgNS, "path");
+          area.setAttribute("d", areaD);
+          area.setAttribute("class", "status-sparkline-area");
+          svg.appendChild(area);
+
+          const path = document.createElementNS(svgNS, "path");
+          path.setAttribute("d", lineD);
+          path.setAttribute("class", "status-sparkline-line");
+          svg.appendChild(path);
+        } else if (seg.length === 1) {
+          const only = seg[0];
+          const dot = document.createElementNS(svgNS, "circle");
+          dot.setAttribute("cx", String(only.x));
+          dot.setAttribute("cy", String(only.y));
+          dot.setAttribute("r", "2.5");
+          dot.setAttribute("class", "status-sparkline-dot");
+          svg.appendChild(dot);
+        }
+      }
+
+      // Draw thin red vertical bars + dots for down ticks and hover tooltips for every point.
+      for (let i = 0; i < rawPoints.length; i++) {
+        const p = rawPoints[i];
+        const x = xAt(i);
+        if (!p) continue;
+        if (p.status === "down") {
+          const bar = document.createElementNS(svgNS, "line");
+          bar.setAttribute("x1", String(x));
+          bar.setAttribute("y1", String(padTop));
+          bar.setAttribute("x2", String(x));
+          bar.setAttribute("y2", String(height - padBottom));
+          bar.setAttribute("class", "status-sparkline-down-bar");
+          const barTitle = document.createElementNS(svgNS, "title");
+          barTitle.textContent = `${formatPublicStatusDateTime(p.timestamp)} · Down (${p.error_label || "Failed"})`;
+          bar.appendChild(barTitle);
+          svg.appendChild(bar);
+
+          const dDot = document.createElementNS(svgNS, "circle");
+          dDot.setAttribute("cx", String(x));
+          dDot.setAttribute("cy", String(padTop + 2));
+          dDot.setAttribute("r", "2.5");
+          dDot.setAttribute("class", "status-sparkline-down-dot");
+          const dTitle = document.createElementNS(svgNS, "title");
+          dTitle.textContent = barTitle.textContent;
+          dDot.appendChild(dTitle);
+          svg.appendChild(dDot);
+        } else if (typeof p.latency_ms === "number" && Number.isFinite(p.latency_ms)) {
+          const hit = document.createElementNS(svgNS, "circle");
+          hit.setAttribute("cx", String(x));
+          hit.setAttribute("cy", String(yAt(p.latency_ms)));
+          hit.setAttribute("r", "4");
+          hit.setAttribute("class", "status-sparkline-hit");
+          const label = p.status === "warning" ? "Warning" : "Up";
+          const tip = document.createElementNS(svgNS, "title");
+          tip.textContent = `${formatPublicStatusDateTime(p.timestamp)} · ${label} (${formatLatencyDuration(p.latency_ms)})`;
+          hit.appendChild(tip);
+          svg.appendChild(hit);
+        }
+      }
+    }
+
+    chartRow.appendChild(svg);
+    box.appendChild(chartRow);
+
+    if (rawPoints.length > 0) {
+      const rangeRow = document.createElement("div");
+      rangeRow.className = "status-sparkline-range mono";
+      const leftTs = document.createElement("span");
+      leftTs.textContent = formatPublicStatusDateTime(rawPoints[0]?.timestamp);
+      const rightTs = document.createElement("span");
+      rightTs.textContent = formatPublicStatusDateTime(rawPoints[rawPoints.length - 1]?.timestamp);
+      rangeRow.appendChild(leftTs);
+      rangeRow.appendChild(rightTs);
+      box.appendChild(rangeRow);
+    }
+
+    const isDown = stats?.status === "down";
+    const latestValue = isDown
+      ? (stats?.error_label || "Failed")
+      : formatLatencyDuration(stats?.latest_latency_ms);
 
     const statsRow = document.createElement("div");
     statsRow.className = "status-detail-stats mono";
     const pairs = [
-      ["Min", formatLatencyDuration(stats?.min_latency_ms)],
-      ["Avg", formatLatencyDuration(stats?.avg_latency_ms)],
-      ["Latest", formatLatencyDuration(stats?.latest_latency_ms)],
-      ["Uptime", typeof stats?.uptime_pct === "number" ? `${stats.uptime_pct.toFixed(2)}%` : "-"],
-      ["Last Checked", formatPublicStatusDateTime(stats?.last_checked_at)],
+      ["Min", formatLatencyDuration(stats?.min_latency_ms), false],
+      ["Avg", formatLatencyDuration(stats?.avg_latency_ms), false],
+      ["Latest", latestValue, isDown],
+      ["Uptime", typeof stats?.uptime_pct === "number" ? `${stats.uptime_pct.toFixed(2)}%` : "-", false],
+      ["Last Checked", formatPublicStatusDateTime(stats?.last_checked_at), false],
     ];
-    for (const [k, v] of pairs) {
+    for (const [k, v, danger] of pairs) {
       const chip = document.createElement("div");
       chip.className = "status-detail-stat";
       const lbl = document.createElement("span");
       lbl.className = "status-detail-stat-label";
       lbl.textContent = k;
       const val = document.createElement("strong");
-      val.className = "status-detail-stat-val";
+      val.className = danger ? "status-detail-stat-val status-detail-stat-val-down" : "status-detail-stat-val";
       val.textContent = v;
       chip.appendChild(lbl);
       chip.appendChild(val);
@@ -5409,7 +5515,7 @@
       ? "status-compact-metric status-compact-metric-down mono"
       : "status-compact-metric mono";
     if (item.status === "down") {
-      metric.textContent = "Down";
+      metric.textContent = item.error_label || "Down";
     } else {
       const upStr = typeof item.uptime_pct === "number" ? `${item.uptime_pct.toFixed(1)}%` : "-";
       const latStr = formatLatencyDuration(item.latest_latency_ms);
