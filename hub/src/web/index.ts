@@ -7,9 +7,12 @@ const STYLES_CSS = readFileSync(resolve(WEB_DIR, "styles.css"), "utf8");
 const APP_JS = readFileSync(resolve(WEB_DIR, "app.js"), "utf8");
 
 const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
-  <rect x="1.5" y="1.5" width="29" height="29" rx="7" fill="#0f172a" stroke="#334155" stroke-width="1.5"/>
-  <path d="M9.5 8.5h3.5v6h6v-6h3.5v15h-3.5v-6h-6v6H9.5z" fill="#f8fafc"/>
-  <circle cx="24.5" cy="7.5" r="3" fill="#10b981"/>
+  <rect x="1" y="1" width="30" height="30" rx="8" fill="#0b0f14"/>
+  <rect x="1" y="1" width="30" height="30" rx="8" fill="#10b981" fill-opacity="0.12" stroke="#10b981" stroke-opacity="0.35" stroke-width="1"/>
+  <g transform="translate(5.2 5.2) scale(0.9)" fill="none" stroke="#34d399" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 3l7 4v5c0 4.2-2.8 7.5-7 9-4.2-1.5-7-4.8-7-9V7l7-4z"/>
+    <path d="M9.5 12.5l1.8 1.8 3.4-3.6"/>
+  </g>
 </svg>
 `;
 

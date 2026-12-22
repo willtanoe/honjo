@@ -300,7 +300,7 @@ describe("Phase 8: standalone admin session auth", () => {
     assert.equal(favicon.statusCode, 200);
     assert.match(String(favicon.headers["content-type"] ?? ""), /^image\/svg\+xml/);
     assert.equal(favicon.headers["cache-control"], "public, max-age=86400");
-    assert.match(favicon.text, /<svg[\s\S]*#0f172a[\s\S]*#f8fafc[\s\S]*#10b981[\s\S]*<\/svg>/);
+    assert.match(favicon.text, /<svg[\s\S]*#0b0f14[\s\S]*#10b981[\s\S]*#34d399[\s\S]*M12 3l7 4v5c0 4\.2[\s\S]*<\/svg>/);
 
     const js = await callAdmin(server, "GET", "/app.js");
     assert.match(js.text, /\/api\/admin\/auth\/me/);
