@@ -591,6 +591,64 @@
     });
   }
 
+  function formatPrtgUptimePct(pct) {
+    if (typeof pct !== "number" || !Number.isFinite(pct)) return "-";
+    if (Math.abs(pct - Math.round(pct)) < 0.005) {
+      return `${Math.round(pct)}%`;
+    }
+    return `${pct.toFixed(2).replace(/0$/, "")}%`;
+  }
+
+  function formatPrtgUptimeSummaryText(prtg) {
+    if (!prtg || prtg.status === "unconfigured") {
+      return "PRTG not configured";
+    }
+    if (prtg.status === "unmapped") {
+      return "Unmapped (host not matched in PRTG)";
+    }
+    if (prtg.status === "error") {
+      return prtg.error ? `PRTG Error (${prtg.error})` : "PRTG Error";
+    }
+    if (typeof prtg.uptime_pct === "number") {
+      const pct = formatPrtgUptimePct(prtg.uptime_pct);
+      return prtg.sensor_status ? `${pct} (${prtg.sensor_status})` : pct;
+    }
+    return "Unmapped";
+  }
+
+  function formatPrtgHostText(prtg) {
+    if (!prtg || prtg.status === "unconfigured") return "-";
+    if (prtg.status === "unmapped") return "Not matched in PRTG";
+    const parts = [];
+    if (prtg.prtg_host) parts.push(prtg.prtg_host);
+    if (typeof prtg.sensor_id === "number") parts.push(`#${prtg.sensor_id}`);
+    if (prtg.sensor_name) parts.push(prtg.sensor_name);
+    return parts.length > 0 ? parts.join(" · ") : "-";
+  }
+
+  function formatHttpProbeStatusText(site) {
+    if (!site) return "-";
+    if (site.visibility === "unpointed") return "Unpointed";
+    const code = typeof site.last_status_code === "number"
+      ? site.last_status_code
+      : typeof site.http_status === "number"
+        ? site.http_status
+        : null;
+    const lat = typeof site.last_latency_ms === "number"
+      ? site.last_latency_ms
+      : typeof site.latency_ms === "number"
+        ? site.latency_ms
+        : null;
+    if (site.is_up === false || site.http_error) {
+      if (code !== null) return `Down (HTTP ${code})`;
+      return site.last_down_reason || site.visibility_reason || "Down";
+    }
+    if (code !== null) {
+      return lat !== null ? `Up (HTTP ${code} · ${lat}ms)` : `Up (HTTP ${code})`;
+    }
+    return site.total_checks > 0 ? "Up" : "Pending";
+  }
+
   function closeWebsiteProbeDrawer() {
     const backdrop = el("website-probe-drawer");
     if (backdrop) backdrop.hidden = true;
@@ -609,22 +667,34 @@
       const node = el(id);
       if (node) node.textContent = text;
     };
+    const applyPrtgFields = (prtg) => {
+      setField("probe-drawer-uptime", formatPrtgUptimeSummaryText(prtg));
+      setField("probe-drawer-prtg-host", formatPrtgHostText(prtg));
+      setField(
+        "probe-drawer-prtg-downtime",
+        prtg && prtg.downtime_raw
+          ? prtg.downtime_raw
+          : prtg && typeof prtg.downtime_pct === "number"
+            ? `${prtg.downtime_pct}%`
+            : "-",
+      );
+      setField(
+        "probe-drawer-prtg-duration",
+        prtg && prtg.uptime_duration ? prtg.uptime_duration : "-",
+      );
+    };
     const stackLabel =
       site.stack && site.stack.framework && site.stack.framework !== "unknown"
         ? (site.stack.framework_version
             ? `${site.stack.framework} ${site.stack.framework_version}`
             : site.stack.framework)
         : "-";
+    applyPrtgFields(site.prtg_uptime);
     setField("probe-drawer-docroot", site.docroot || "-");
     setField("probe-drawer-public-ip", site.public_ip || "-");
     setField("probe-drawer-internal-ip", site.internal_ip || "-");
     setField("probe-drawer-stack", stackLabel);
-    setField(
-      "probe-drawer-uptime",
-      typeof site.uptime_pct === "number"
-        ? `${site.uptime_pct.toFixed(1)}% (${site.ok_checks || 0}/${site.total_checks || 0})`
-        : "Pending",
-    );
+    setField("probe-drawer-http-status", formatHttpProbeStatusText(site));
     setField("probe-drawer-last-checked", formatProbeTimestamp(site.last_checked_at));
     setField("probe-drawer-status-since", formatProbeTimestamp(site.status_since));
     setField(
@@ -648,14 +718,12 @@
 
     try {
       const data = await apiCall(`/api/admin/websites/${encodeURIComponent(site.domain)}/probes`);
+      if (data.prtg_uptime) {
+        applyPrtgFields(data.prtg_uptime);
+      }
       setField("probe-drawer-public-ip", data.public_ip || site.public_ip || "-");
       setField("probe-drawer-internal-ip", data.internal_ip || site.internal_ip || "-");
-      if (typeof data.uptime_pct === "number") {
-        setField(
-          "probe-drawer-uptime",
-          `${data.uptime_pct.toFixed(1)}% (${data.ok_checks || 0}/${data.total_checks || 0})`,
-        );
-      }
+      setField("probe-drawer-http-status", formatHttpProbeStatusText({ ...site, ...data }));
       setField("probe-drawer-last-checked", formatProbeTimestamp(data.last_checked_at));
       setField("probe-drawer-status-since", formatProbeTimestamp(data.status_since));
       setField(
@@ -897,6 +965,28 @@
       }
       badge.style.marginLeft = "8px";
       siteTd.append(link, badge);
+      if (isSiteError(w)) {
+        const errBadge = document.createElement("span");
+        errBadge.className = "pill vis-pill vis-error mono";
+        errBadge.style.marginLeft = "6px";
+        const errCode = typeof w.last_status_code === "number"
+          ? w.last_status_code
+          : typeof w.http_status === "number"
+            ? w.http_status
+            : null;
+        if (errCode !== null && errCode >= 400) {
+          errBadge.textContent = `HTTP ${errCode}`;
+        } else if (
+          (w.last_down_reason && /timed out/i.test(w.last_down_reason)) ||
+          (w.visibility_reason && /timed out/i.test(w.visibility_reason))
+        ) {
+          errBadge.textContent = "Timeout";
+        } else {
+          errBadge.textContent = "HTTP Error";
+        }
+        errBadge.title = w.last_down_reason || w.visibility_reason || "HTTP probe error";
+        siteTd.appendChild(errBadge);
+      }
       const stack = w.stack && typeof w.stack === "object" ? w.stack : null;
       if (stack && stack.framework && stack.framework !== "unknown") {
         const fwLabels = {
@@ -969,42 +1059,77 @@
       const uptimeBtn = document.createElement("button");
       uptimeBtn.type = "button";
       uptimeBtn.className = "uptime-cell-btn";
-      uptimeBtn.title = "View Docroot, DNS & uptime probe history";
+      const prtg = w.prtg_uptime && typeof w.prtg_uptime === "object" ? w.prtg_uptime : null;
+      const prtgTipParts = ["View PRTG host uptime, Docroot, DNS & HTTP probe history"];
+      if (prtg && prtg.prtg_host) {
+        prtgTipParts.push(`PRTG Host: ${prtg.prtg_host}`);
+      }
+      if (prtg && typeof prtg.sensor_id === "number") {
+        prtgTipParts.push(`Sensor #${prtg.sensor_id}${prtg.sensor_name ? ` (${prtg.sensor_name})` : ""}`);
+      }
+      if (prtg && prtg.match_method) {
+        prtgTipParts.push(`Match: ${prtg.match_method}`);
+      }
+      if (prtg && prtg.error) {
+        prtgTipParts.push(`Error: ${prtg.error}`);
+      }
+      uptimeBtn.title = prtgTipParts.join(" | ");
+
       const upPill = document.createElement("span");
-      if (vis === "unpointed") {
-        upPill.className = "pill vis-pill vis-unpointed mono";
-        upPill.textContent = "Unpointed";
-      } else if (w.total_checks > 0 && w.is_up === true) {
-        upPill.className = "pill pill-ok mono";
-        const pct = typeof w.uptime_pct === "number" ? `${w.uptime_pct.toFixed(1)}%` : "Up";
-        const lat = typeof w.last_latency_ms === "number" ? `${w.last_latency_ms}ms` : "-";
-        upPill.textContent = `${pct} · ${lat}`;
-      } else if (w.total_checks > 0 && w.is_up === false) {
+      if (prtg && prtg.status === "ok" && typeof prtg.uptime_pct === "number") {
+        const isSensorDown = Boolean(prtg.sensor_status && /down/i.test(prtg.sensor_status));
+        if (isSensorDown || prtg.uptime_pct < 95) {
+          upPill.className = "pill vis-pill vis-error mono";
+        } else if (prtg.uptime_pct < 99.5) {
+          upPill.className = "pill pill-warning mono";
+        } else {
+          upPill.className = "pill pill-ok mono";
+        }
+        const pctText = formatPrtgUptimePct(prtg.uptime_pct);
+        upPill.textContent = isSensorDown ? `${pctText} · ${prtg.sensor_status}` : pctText;
+      } else if (prtg && prtg.status === "error") {
         upPill.className = "pill vis-pill vis-error mono";
-        upPill.textContent =
-          typeof w.last_status_code === "number"
-            ? `Down (${w.last_status_code})`
-            : (w.last_down_reason && w.last_down_reason.toLowerCase().includes("timed out")
-                ? "Timeout"
-                : "Down");
+        upPill.textContent = "PRTG Error";
+      } else if (prtg && prtg.status === "unconfigured") {
+        upPill.className = "pill vis-pill vis-unpointed mono";
+        upPill.textContent = "PRTG Off";
       } else {
-        upPill.className = "pill mono";
-        upPill.textContent = "Pending";
+        upPill.className = "pill vis-pill vis-unpointed mono";
+        upPill.textContent = "Unmapped";
       }
       uptimeBtn.appendChild(upPill);
-      if (vis !== "unpointed") {
-        if (w.last_checked_at) {
-          const chkLine = document.createElement("div");
-          chkLine.className = "uptime-meta mono";
-          chkLine.textContent = `Checked: ${formatProbeTimestamp(w.last_checked_at)}`;
-          uptimeBtn.appendChild(chkLine);
+
+      if (prtg && prtg.status === "ok") {
+        const hostLine = document.createElement("div");
+        hostLine.className = "uptime-meta mono";
+        hostLine.textContent = `PRTG · ${prtg.prtg_host || w.node_id}`;
+        uptimeBtn.appendChild(hostLine);
+        if (prtg.uptime_duration) {
+          const durLine = document.createElement("div");
+          durLine.className = "uptime-meta mono";
+          durLine.textContent = `Up ${prtg.uptime_duration}`;
+          uptimeBtn.appendChild(durLine);
+        } else if (typeof prtg.downtime_pct === "number" && prtg.downtime_pct > 0 && prtg.downtime_raw) {
+          const downLine = document.createElement("div");
+          downLine.className = "uptime-meta mono";
+          downLine.textContent = `Downtime ${prtg.downtime_raw}`;
+          uptimeBtn.appendChild(downLine);
         }
-        if (w.status_since) {
-          const sinceLine = document.createElement("div");
-          sinceLine.className = "uptime-meta mono";
-          sinceLine.textContent = `${w.is_up === false ? "Down" : "Up"} since ${formatProbeTimestamp(w.status_since)}`;
-          uptimeBtn.appendChild(sinceLine);
-        }
+      } else if (prtg && prtg.status === "error") {
+        const errLine = document.createElement("div");
+        errLine.className = "uptime-meta mono";
+        errLine.textContent = prtg.prtg_host ? `PRTG · ${prtg.prtg_host}` : "PRTG fetch failed";
+        uptimeBtn.appendChild(errLine);
+      } else if (prtg && prtg.status === "unconfigured") {
+        const cfgLine = document.createElement("div");
+        cfgLine.className = "uptime-meta mono";
+        cfgLine.textContent = "PRTG not configured";
+        uptimeBtn.appendChild(cfgLine);
+      } else {
+        const unmLine = document.createElement("div");
+        unmLine.className = "uptime-meta mono";
+        unmLine.textContent = "Host not matched in PRTG";
+        uptimeBtn.appendChild(unmLine);
       }
       uptimeBtn.addEventListener("click", () => {
         void openWebsiteProbeDrawer(w);

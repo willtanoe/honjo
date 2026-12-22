@@ -337,7 +337,9 @@ export async function routeAdminApiRequest(
     if (domain === null) {
       return { statusCode: 400, body: { error: "invalid_path_encoding" } };
     }
-    return handleGetWebsiteProbes(deps.repository, domain, admin);
+    return handleGetWebsiteProbes(deps.repository, domain, admin, {
+      refresh: url.searchParams.get("refresh") === "1",
+    });
   }
 
   const itopAssetMatch = ITOP_ASSET_NODE_REGEX.exec(pathname);
