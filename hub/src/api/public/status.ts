@@ -159,15 +159,43 @@ function inferSource(
   return "origin";
 }
 
+function parseExcludedDomains(raw: string | undefined): readonly string[] {
+  if (!raw || raw.trim().length === 0) {
+    return [];
+  }
+  return raw
+    .split(",")
+    .map((entry) => entry.trim().toLowerCase().replace(/\.$/, ""))
+    .filter((entry) => entry.length > 0);
+}
+
+function isExcludedDomain(domain: string, patterns: readonly string[]): boolean {
+  if (patterns.length === 0) return false;
+  for (const pattern of patterns) {
+    if (pattern.startsWith("*.")) {
+      const suffix = pattern.slice(1); // includes leading dot, e.g. ".staging.telkomuniversity.ac.id"
+      if (suffix.length > 1 && domain.endsWith(suffix) && domain.length > suffix.length) {
+        return true;
+      }
+    } else if (domain === pattern) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export async function handleGetPublicStatus(
   repository: HubRepository,
-  options?: { readonly now?: Date },
+  options?: { readonly now?: Date; readonly excludeDomains?: string },
 ): Promise<{
   readonly statusCode: number;
   readonly body: Record<string, unknown>;
   readonly headers: Record<string, string>;
 }> {
   const now = options?.now ?? new Date();
+  const excludedPatterns = parseExcludedDomains(
+    options?.excludeDomains ?? process.env["HONJO_STATUS_EXCLUDE_DOMAINS"],
+  );
   const [assetNodes, statsMap] = await Promise.all([
     repository.listAssetNodes(),
     repository.getWebsiteProbeStatsMap
@@ -182,6 +210,7 @@ export async function handleGetPublicStatus(
     for (const d of asset.domains) {
       const domain = d.domain.trim().toLowerCase().replace(/\.$/, "");
       if (!domain || isLocalPlaceholderDomain(domain) || seenDomains.has(domain)) continue;
+      if (isExcludedDomain(domain, excludedPatterns)) continue;
       const stats = statsMap.get(domain);
       // Public status page strictly exposes only domains with a verified public IP.
       // Internal-only, unpointed, localhost, and webhost metadata are never returned.

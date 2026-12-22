@@ -596,4 +596,125 @@ describe("Public high-density /status page (websites only)", () => {
     assert.equal(formatLatencyDuration(1450), "1.5s");
     assert.equal(formatLatencyDuration(3052), "3.1s");
   });
+
+  it("excludes exact and wildcard domains listed in HONJO_STATUS_EXCLUDE_DOMAINS from /api/public/status and summary", async () => {
+    const repo = new InMemoryAgentRepository();
+    await repo.recordTelemetry(
+      { nodeId: "webhost-excl", certFingerprintSha256: "f".repeat(64) },
+      {
+        schema_version: "1.0.0",
+        agent_version: "0.2.15",
+        collected_at: "2026-12-22T06:00:00.000Z",
+        os_info: {
+          hostname: "webhost-excl.internal",
+          distro: "Ubuntu",
+          version: "22.04",
+          kernel: "5.15.0",
+          arch: "x86_64",
+          uptime_seconds: 1000,
+        },
+        domains: [
+          {
+            domain: "prod.telkomuniversity.ac.id",
+            docroot: "/home/prod/public_html",
+            web_server: "lsws",
+            runtime_version: "lsphp82",
+            vhost_config_path: "/usr/local/lsws/conf/vhosts/prod/vhconf.conf",
+            is_live: true,
+            php_runtime: "lsphp82",
+            ssl_enabled: true,
+          },
+          {
+            domain: "bobbyganteng.telkomuniversity.ac.id",
+            docroot: "/home/bobby/public_html",
+            web_server: "lsws",
+            runtime_version: "lsphp82",
+            vhost_config_path: "/usr/local/lsws/conf/vhosts/bobby/vhconf.conf",
+            is_live: true,
+            php_runtime: "lsphp82",
+            ssl_enabled: true,
+          },
+          {
+            domain: "beta.staging.telkomuniversity.ac.id",
+            docroot: "/home/beta/public_html",
+            web_server: "lsws",
+            runtime_version: "lsphp82",
+            vhost_config_path: "/usr/local/lsws/conf/vhosts/beta/vhconf.conf",
+            is_live: true,
+            php_runtime: "lsphp82",
+            ssl_enabled: true,
+          },
+        ],
+        os_packages: [],
+        webroot_deltas: [],
+        persistence: { cron_entries: [], systemd_units: [] },
+        collector_warnings: [],
+      },
+    );
+
+    const ts = new Date("2026-12-22T07:00:00.000Z");
+    await repo.recordWebsiteProbe(
+      {
+        domain: "prod.telkomuniversity.ac.id",
+        isUp: true,
+        statusCode: 200,
+        latencyMs: 42,
+        errorMessage: null,
+        publicIp: "104.26.1.1",
+        internalIp: "10.0.0.1",
+      },
+      ts,
+    );
+    await repo.recordWebsiteProbe(
+      {
+        domain: "bobbyganteng.telkomuniversity.ac.id",
+        isUp: false,
+        statusCode: 500,
+        latencyMs: null,
+        errorMessage: "HTTP 500",
+        publicIp: "104.26.1.2",
+        internalIp: "10.0.0.2",
+      },
+      ts,
+    );
+    await repo.recordWebsiteProbe(
+      {
+        domain: "beta.staging.telkomuniversity.ac.id",
+        isUp: false,
+        statusCode: 502,
+        latencyMs: null,
+        errorMessage: "HTTP 502",
+        publicIp: "104.26.1.3",
+        internalIp: "10.0.0.3",
+      },
+      ts,
+    );
+
+    const prev = process.env["HONJO_STATUS_EXCLUDE_DOMAINS"];
+    process.env["HONJO_STATUS_EXCLUDE_DOMAINS"] =
+      " BobbyGanteng.telkomuniversity.ac.id. , *.staging.telkomuniversity.ac.id ";
+    try {
+      const res = await handleGetPublicStatus(repo);
+      const data = res.body as unknown as PublicStatusResponse;
+      assert.deepEqual(
+        data.websites.map((w) => w.domain),
+        ["prod.telkomuniversity.ac.id"],
+      );
+      assert.equal(data.overall_status, "operational");
+      assert.equal(data.overall_label, "All Websites Operational");
+      assert.deepEqual(data.summary, {
+        total: 1,
+        operational: 1,
+        degraded: 0,
+        down: 0,
+        avg_uptime_pct: 100,
+      });
+    } finally {
+      if (prev === undefined) {
+        delete process.env["HONJO_STATUS_EXCLUDE_DOMAINS"];
+      } else {
+        process.env["HONJO_STATUS_EXCLUDE_DOMAINS"] = prev;
+      }
+    }
+  });
 });
