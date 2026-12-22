@@ -384,7 +384,17 @@ describe("Website DNS & HTTP visibility probe", () => {
     assert.equal(split.visibility, "public");
     assert.equal(split.public_ip, "93.184.216.34");
     assert.equal(split.internal_ip, "10.252.244.10");
-    assert.equal(split.resolved_ip, "93.184.216.34");
+    assert.equal(split.resolved_ip, "10.252.244.10");
+
+    const splitPreferPublic = await probeWebsiteVisibility("portal-pub.example.test", true, {
+      refresh: true,
+      preferInternal: false,
+      publicDnsLookup: async () => ({ address: "93.184.216.34", family: 4 }),
+      internalDnsLookup: async () => ({ address: "10.252.244.10", family: 4 }),
+      fetchFn: async () => ({ status: 200, headers: { get: () => null } }),
+    });
+    assert.equal(splitPreferPublic.visibility, "public");
+    assert.equal(splitPreferPublic.resolved_ip, "93.184.216.34");
 
     const internalOnly = await probeWebsiteVisibility("intranet.example.test", false, {
       refresh: true,
@@ -571,6 +581,7 @@ describe("Website DNS & HTTP visibility probe", () => {
     );
 
     const summary = await runWebsiteProbeCycle(repo, {
+      delayMs: 0,
       publicDnsLookup: async () => {
         const err = new Error("NXDOMAIN") as Error & { code?: string };
         err.code = "NXDOMAIN";
@@ -612,41 +623,25 @@ describe("Website DNS & HTTP visibility probe", () => {
     assert.equal(metaBlocked.http_status, null);
   });
 
-  it("falls back from HEAD (520/405) to lightweight GET and records site as Up", async () => {
-    const methods520: string[] = [];
-    const res520 = await probeWebsiteVisibility("cf-waf.example.test", true, {
+  it("uses a single lightweight GET request with browser headers", async () => {
+    const calls: Array<{ method: string | undefined; headers: Record<string, string> | undefined }> = [];
+    const res = await probeWebsiteVisibility("single-get.example.test", true, {
       refresh: true,
       publicDnsLookup: async () => ({ address: "104.21.10.20", family: 4 }),
       internalDnsLookup: async () => ({ address: "104.21.10.20", family: 4 }),
       fetchFn: async (_url, init) => {
-        methods520.push(init.method ?? "GET");
-        if (init.method === "HEAD") {
-          return { status: 520, headers: { get: () => null } };
-        }
+        calls.push({
+          method: init.method,
+          headers: init.headers as Record<string, string> | undefined,
+        });
         return { status: 200, headers: { get: () => null } };
       },
     });
-    assert.deepEqual(methods520, ["HEAD", "GET"]);
-    assert.equal(res520.visibility, "public");
-    assert.equal(res520.http_status, 200);
-    assert.equal(typeof res520.latency_ms, "number");
-
-    const methods405: string[] = [];
-    const res405 = await probeWebsiteVisibility("wp-nohead.example.test", true, {
-      refresh: true,
-      publicDnsLookup: async () => ({ address: "93.184.216.34", family: 4 }),
-      internalDnsLookup: async () => ({ address: "93.184.216.34", family: 4 }),
-      fetchFn: async (_url, init) => {
-        methods405.push(init.method ?? "GET");
-        if (init.method === "HEAD") {
-          return { status: 405, headers: { get: () => null } };
-        }
-        return { status: 200, headers: { get: () => null } };
-      },
-    });
-    assert.deepEqual(methods405, ["HEAD", "GET"]);
-    assert.equal(res405.visibility, "public");
-    assert.equal(res405.http_status, 200);
-    assert.equal(typeof res405.latency_ms, "number");
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]?.method, "GET");
+    assert.match(calls[0]?.headers?.["User-Agent"] ?? "", /Chrome\/131/);
+    assert.equal(res.visibility, "public");
+    assert.equal(res.http_status, 200);
+    assert.equal(typeof res.latency_ms, "number");
   });
 });

@@ -70,14 +70,40 @@ export interface ListWebsitesOptions {
   readonly fetchFn?: ProbeFetchFn;
   readonly now?: () => number;
   readonly concurrency?: number;
+  readonly delayMs?: number;
   readonly allowInternalProbe?: boolean;
+  readonly preferInternal?: boolean;
 }
 
 const VISIBILITY_CACHE_TTL_MS = 10 * 60 * 1000;
 const MAX_VISIBILITY_CACHE_SIZE = 10_000;
-const DEFAULT_PROBE_CONCURRENCY = 8;
+const DEFAULT_PROBE_CONCURRENCY = 2;
+const DEFAULT_PROBE_DELAY_MS = 200;
 const PROBE_TIMEOUT_MS = 5000;
 const DOH_TIMEOUT_MS = 2500;
+
+function getConfiguredProbeConcurrency(): number {
+  const raw = Number.parseInt(process.env["HONJO_SITE_PROBE_CONCURRENCY"] ?? "", 10);
+  if (Number.isFinite(raw) && raw >= 1 && raw <= 16) {
+    return raw;
+  }
+  return DEFAULT_PROBE_CONCURRENCY;
+}
+
+function getConfiguredProbeDelayMs(): number {
+  const raw = Number.parseInt(process.env["HONJO_SITE_PROBE_DELAY_MS"] ?? "", 10);
+  if (Number.isFinite(raw) && raw >= 0 && raw <= 5000) {
+    return raw;
+  }
+  return DEFAULT_PROBE_DELAY_MS;
+}
+
+function shouldPreferInternalIp(override?: boolean): boolean {
+  if (typeof override === "boolean") {
+    return override;
+  }
+  return (process.env["HONJO_SITE_PROBE_PREFER_INTERNAL"] ?? "").trim().toLowerCase() !== "false";
+}
 const DEFAULT_PUBLIC_DOH_URLS = [
   "https://dns.google/resolve",
   "https://1.1.1.1/dns-query",
@@ -455,29 +481,15 @@ function isNotFoundDnsError(err: unknown): boolean {
   return code === "ENOTFOUND" || code === "ENODATA" || code === "NXDOMAIN" || code === "SERVFAIL";
 }
 
-const PROBE_USER_AGENT = "Mozilla/5.0 (compatible; HonjoSiteMonitor/1.0)";
+const PROBE_USER_AGENT =
+  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const PROBE_ACCEPT_HEADER = "text/html,application/xhtml+xml,*/*;q=0.8";
-
-function shouldRetryWithGet(status: number): boolean {
-  return status === 520 || status === 405 || status === 400;
-}
-
-function isHeadRetryableError(err: unknown): boolean {
-  if (!(err instanceof Error)) return false;
-  const code = (err as { code?: string }).code;
-  if (code === "ECONNRESET" || code === "EPIPE" || code === "EPROTO") {
-    return true;
-  }
-  const msg = err.message.toLowerCase();
-  return msg.includes("socket hang up") || msg.includes("connection reset");
-}
 
 function pinnedHttpProbeOnce(
   scheme: "http" | "https",
   domain: string,
   pinnedIp: string,
   family: number,
-  method: "HEAD" | "GET",
 ): Promise<{ status: number; redirectTo: string | null }> {
   return new Promise((resolvePromise, rejectPromise) => {
     const reqFn = scheme === "https" ? httpsRequest : httpRequest;
@@ -487,7 +499,7 @@ function pinnedHttpProbeOnce(
         host: pinnedIp,
         port,
         path: "/",
-        method,
+        method: "GET",
         family: family === 6 ? 6 : 4,
         headers: {
           Host: domain,
@@ -533,52 +545,25 @@ async function runHttpProbeOnce(
   fetchFn?: ProbeFetchFn,
 ): Promise<{ status: number; redirectTo: string | null }> {
   if (!fetchFn) {
-    try {
-      const headRes = await pinnedHttpProbeOnce(scheme, domain, pinnedIp, family, "HEAD");
-      if (shouldRetryWithGet(headRes.status)) {
-        return await pinnedHttpProbeOnce(scheme, domain, pinnedIp, family, "GET");
-      }
-      return headRes;
-    } catch (err) {
-      if (isHeadRetryableError(err)) {
-        return pinnedHttpProbeOnce(scheme, domain, pinnedIp, family, "GET");
-      }
-      throw err;
-    }
+    return pinnedHttpProbeOnce(scheme, domain, pinnedIp, family);
   }
   const url = `${scheme}://${domain}`;
-  const reqHeaders = {
-    "User-Agent": PROBE_USER_AGENT,
-    Accept: PROBE_ACCEPT_HEADER,
-  };
-  let headRes: { status: number; headers: { get(name: string): string | null } } | null = null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
+  let res: { status: number; headers: { get(name: string): string | null } };
   try {
-    headRes = await fetchFn(url, {
-      method: "HEAD",
+    res = await fetchFn(url, {
+      method: "GET",
       redirect: "manual",
-      headers: reqHeaders,
-      signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+      headers: {
+        "User-Agent": PROBE_USER_AGENT,
+        Accept: PROBE_ACCEPT_HEADER,
+      },
+      signal: controller.signal,
     });
-  } catch (err) {
-    if (!isHeadRetryableError(err)) {
-      throw err;
-    }
-  }
-  let res = headRes;
-  if (!res || shouldRetryWithGet(res.status)) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
-    try {
-      res = await fetchFn(url, {
-        method: "GET",
-        redirect: "manual",
-        headers: reqHeaders,
-        signal: controller.signal,
-      });
-    } finally {
-      clearTimeout(timer);
-      controller.abort();
-    }
+  } finally {
+    clearTimeout(timer);
+    controller.abort();
   }
   const location = res.headers.get("location");
   const isRedirect =
@@ -620,6 +605,7 @@ export async function probeWebsiteVisibility(
     | "fetchFn"
     | "now"
     | "allowInternalProbe"
+    | "preferInternal"
   >,
 ): Promise<WebsiteVisibilityProbe> {
   const key = domain.trim().toLowerCase();
@@ -695,7 +681,14 @@ export async function probeWebsiteVisibility(
   }
 
   const isInternalOnly = !publicIpRecord && Boolean(internalIpRecord);
-  const target = (publicIpRecord ?? internalIpRecord)!;
+  const preferInternal = shouldPreferInternalIp(options?.preferInternal);
+  // Avoid Hairpin NAT through external WAFs when split-horizon DNS provides an RFC1918 internal IP.
+  const canUseInternal =
+    Boolean(internalIpRecord) &&
+    isAllowedInternalProbeIp(internalIpRecord!.address) &&
+    (isInternalOnly ? Boolean(options?.allowInternalProbe) : options?.allowInternalProbe !== false);
+  const target =
+    preferInternal && canUseInternal ? internalIpRecord! : (publicIpRecord ?? internalIpRecord)!;
   const resolvedIp = target.address;
 
   // SSRF guard: never probe loopback/link-local/cloud-metadata IPs; only probe RFC1918
@@ -823,6 +816,7 @@ async function mapWithConcurrency<T, R>(
   items: readonly T[],
   limit: number,
   fn: (item: T) => Promise<R>,
+  delayMs: number = 0,
 ): Promise<R[]> {
   const results = new Array<R>(items.length);
   let cursor = 0;
@@ -832,6 +826,9 @@ async function mapWithConcurrency<T, R>(
       const idx = cursor;
       cursor += 1;
       results[idx] = await fn(items[idx]!);
+      if (delayMs > 0 && cursor < items.length) {
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
     }
   });
   await Promise.all(workers);
@@ -899,9 +896,11 @@ export async function runWebsiteProbeCycle(
   let recorded = 0;
   const nowMs = (options?.now ?? Date.now)();
   const checkedAt = new Date(nowMs);
+  const concurrency = options?.concurrency ?? getConfiguredProbeConcurrency();
+  const delayMs = options?.delayMs ?? getConfiguredProbeDelayMs();
   await mapWithConcurrency(
     targets,
-    options?.concurrency ?? DEFAULT_PROBE_CONCURRENCY,
+    concurrency,
     async (target) => {
       try {
         const probe = await probeWebsiteVisibility(target.domain, target.sslEnabled, {
@@ -930,6 +929,7 @@ export async function runWebsiteProbeCycle(
         // Isolate per-domain failures so one unreachable site does not stop the cycle.
       }
     },
+    delayMs,
   );
   return { probed: targets.length, recorded };
 }
