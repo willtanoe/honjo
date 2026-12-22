@@ -578,12 +578,15 @@ export function renderOperationalConsoleHtml(cspNonce?: string): string {
           </div>
           <div class="drawer-body">
             <section class="drawer-section" aria-labelledby="website-probe-prtg-heading">
-              <h4 id="website-probe-prtg-heading" class="section-label">PRTG Host Uptime</h4>
+              <h4 id="website-probe-prtg-heading" class="section-label">PRTG Domain Sensor</h4>
               <dl class="kv drawer-kv">
-                <div><dt>Host Uptime</dt><dd id="probe-drawer-uptime" class="mono">-</dd></div>
-                <div><dt>PRTG Host</dt><dd id="probe-drawer-prtg-host" class="mono">-</dd></div>
+                <div><dt>Status</dt><dd id="probe-drawer-prtg-status" class="mono">-</dd></div>
+                <div><dt>Uptime</dt><dd id="probe-drawer-uptime" class="mono">-</dd></div>
                 <div><dt>Downtime</dt><dd id="probe-drawer-prtg-downtime" class="mono">-</dd></div>
-                <div><dt>Uptime Duration</dt><dd id="probe-drawer-prtg-duration" class="mono">-</dd></div>
+                <div><dt>Response Time</dt><dd id="probe-drawer-prtg-response" class="mono">-</dd></div>
+                <div><dt>Sensor</dt><dd id="probe-drawer-prtg-sensor" class="mono">-</dd></div>
+                <div><dt>Group / Device</dt><dd id="probe-drawer-prtg-group" class="mono">-</dd></div>
+                <div><dt>Last Check</dt><dd id="probe-drawer-prtg-lastcheck" class="mono">-</dd></div>
               </dl>
             </section>
             <section class="drawer-section" aria-labelledby="website-probe-meta-heading">

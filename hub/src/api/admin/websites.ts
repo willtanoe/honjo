@@ -9,6 +9,12 @@ import type {
   WebsiteProbeStatsRecord,
 } from "../../db/repository.ts";
 import {
+  getDefaultPrtgDomainService,
+  makeUnconfiguredDomainUptime,
+  type PrtgDomainUptimeInfo,
+  type PrtgDomainUptimeProvider,
+} from "../../engine/prtg/domain-service.ts";
+import {
   getDefaultPrtgUptimeService,
   makeUnconfiguredPrtgUptime,
   type PrtgHostCandidate,
@@ -66,9 +72,10 @@ export interface WebsiteInventoryEntry extends WebsiteVisibilityProbe, WebsiteUp
   readonly cert_file: string | null;
   readonly stack: WebsiteAppStackInfo | null;
   readonly http_error: boolean;
-  readonly uptime_source: "prtg";
+  readonly uptime_source: "prtg" | "prtg-domain";
   readonly probe_uptime_pct: number | null;
   readonly prtg_uptime: PrtgHostUptimeInfo;
+  readonly prtg_domain: PrtgDomainUptimeInfo;
 }
 
 export type DnsLookupFn = (domain: string) => Promise<{ address: string; family: number }>;
@@ -88,6 +95,7 @@ export interface ListWebsitesOptions {
   readonly delayMs?: number;
   readonly allowInternalProbe?: boolean;
   readonly prtgUptimeProvider?: PrtgUptimeProvider;
+  readonly prtgDomainUptimeProvider?: PrtgDomainUptimeProvider;
 }
 
 const VISIBILITY_CACHE_TTL_MS = 10 * 60 * 1000;
@@ -1059,6 +1067,7 @@ export async function handleGetWebsiteProbes(
     readonly refresh?: boolean;
     readonly now?: () => number;
     readonly prtgUptimeProvider?: PrtgUptimeProvider;
+    readonly prtgDomainUptimeProvider?: PrtgDomainUptimeProvider;
   },
 ): Promise<AdminHttpResponse> {
   const domain = rawDomain.trim().toLowerCase();
@@ -1096,19 +1105,29 @@ export async function handleGetWebsiteProbes(
     return { statusCode: 403, body: { error: "forbidden" } };
   }
 
-  const prtgProvider = options?.prtgUptimeProvider ?? getDefaultPrtgUptimeService();
-  const [statsMap, prtgMap] = await Promise.all([
+  const prtgDomainProvider = options?.prtgDomainUptimeProvider ?? getDefaultPrtgDomainService();
+  const prtgProvider = options?.prtgUptimeProvider ?? null;
+  const [statsMap, prtgDomainMap, prtgMap] = await Promise.all([
     repository.getWebsiteProbeStatsMap
       ? repository.getWebsiteProbeStatsMap([domain]).catch(() => new Map<string, WebsiteProbeStatsRecord>())
       : Promise.resolve(new Map<string, WebsiteProbeStatsRecord>()),
-    prtgProvider
-      .getHostUptimeMap([buildPrtgHostCandidate(matchedAsset)], {
+    prtgDomainProvider
+      .getDomainUptimeMap([domain], {
         ...(options?.refresh !== undefined ? { refresh: options.refresh } : {}),
         ...(options?.now ? { now: options.now } : {}),
       })
-      .catch(() => new Map<string, PrtgHostUptimeInfo>()),
+      .catch(() => new Map<string, PrtgDomainUptimeInfo>()),
+    prtgProvider
+      ? prtgProvider
+          .getHostUptimeMap([buildPrtgHostCandidate(matchedAsset)], {
+            ...(options?.refresh !== undefined ? { refresh: options.refresh } : {}),
+            ...(options?.now ? { now: options.now } : {}),
+          })
+          .catch(() => new Map<string, PrtgHostUptimeInfo>())
+      : Promise.resolve(new Map<string, PrtgHostUptimeInfo>()),
   ]);
   const stats = statsMap.get(domain) ?? null;
+  const prtgDomain = prtgDomainMap.get(domain) ?? makeUnconfiguredDomainUptime();
   const prtgUptime = prtgMap.get(matchedNodeId) ?? makeUnconfiguredPrtgUptime();
   const dnsStatus: WebsiteVisibility = stats?.publicIp
     ? stats.lastStatusCode === 401 || stats.lastStatusCode === 403
@@ -1127,8 +1146,9 @@ export async function handleGetWebsiteProbes(
       dns_status: dnsStatus,
       public_ip: stats?.publicIp ?? null,
       internal_ip: stats?.internalIp ?? null,
-      uptime_pct: prtgUptime.uptime_pct,
-      uptime_source: "prtg",
+      uptime_pct: prtgDomain.monitored ? prtgDomain.uptime_pct : prtgUptime.uptime_pct,
+      uptime_source: "prtg-domain",
+      prtg_domain: prtgDomain,
       prtg_uptime: prtgUptime,
     },
   };
@@ -1148,6 +1168,7 @@ export async function handleListWebsites(
     | "uptime_source"
     | "probe_uptime_pct"
     | "prtg_uptime"
+    | "prtg_domain"
   >[] = [];
   const webhostCounts = new Map<string, number>();
   const hostCandidates: PrtgHostCandidate[] = [];
@@ -1281,20 +1302,29 @@ export async function handleListWebsites(
   const concurrency = options?.concurrency ?? getConfiguredProbeConcurrency();
   const fallbackProbedAt = new Date(nowMs).toISOString();
   const domainKeys = baseEntries.map((e) => e.domain.trim().toLowerCase());
-  const prtgProvider = options?.prtgUptimeProvider ?? getDefaultPrtgUptimeService();
-  const [statsMap, prtgMap] = await Promise.all([
+  const prtgDomainProvider = options?.prtgDomainUptimeProvider ?? getDefaultPrtgDomainService();
+  const prtgProvider = options?.prtgUptimeProvider ?? null;
+  const [statsMap, prtgDomainMap, prtgMap] = await Promise.all([
     repository.getWebsiteProbeStatsMap
       ? repository.getWebsiteProbeStatsMap(domainKeys).catch(
           // Fail-soft when WebsiteProbeStats table is empty or not migrated yet.
           () => new Map<string, WebsiteProbeStatsRecord>(),
         )
       : Promise.resolve(new Map<string, WebsiteProbeStatsRecord>()),
-    prtgProvider
-      .getHostUptimeMap(hostCandidates, {
+    prtgDomainProvider
+      .getDomainUptimeMap(domainKeys, {
         ...(options?.refresh !== undefined ? { refresh: options.refresh } : {}),
         ...(options?.now ? { now: options.now } : {}),
       })
-      .catch(() => new Map<string, PrtgHostUptimeInfo>()),
+      .catch(() => new Map<string, PrtgDomainUptimeInfo>()),
+    prtgProvider
+      ? prtgProvider
+          .getHostUptimeMap(hostCandidates, {
+            ...(options?.refresh !== undefined ? { refresh: options.refresh } : {}),
+            ...(options?.now ? { now: options.now } : {}),
+          })
+          .catch(() => new Map<string, PrtgHostUptimeInfo>())
+      : Promise.resolve(new Map<string, PrtgHostUptimeInfo>()),
   ]);
 
   const hasCustomProbeHooks = Boolean(
@@ -1340,23 +1370,30 @@ export async function handleListWebsites(
     const probe = probes[idx]!;
     const stats = statsMap.get(entry.domain.trim().toLowerCase()) ?? null;
     const summary = mapStatsToSummary(stats);
+    const prtgDomain =
+      prtgDomainMap.get(entry.domain.trim().toLowerCase()) ?? makeUnconfiguredDomainUptime();
     const prtgUptime = prtgMap.get(entry.node_id) ?? makeUnconfiguredPrtgUptime();
-    const isPrtgDown =
-      prtgUptime.status === "error" ||
-      (prtgUptime.status === "ok" &&
-        typeof prtgUptime.sensor_status === "string" &&
-        /\bdown\b/i.test(prtgUptime.sensor_status));
-    // Uptime error state is sourced exclusively from PRTG (never legacy HTTP 520 probe stats).
-    const httpError = isPrtgDown;
+    const isPrtgDomainError =
+      prtgDomain.state === "down" || prtgDomain.state === "warning";
+    const isLegacyHostDown =
+      !prtgDomain.monitored &&
+      prtgProvider !== null &&
+      (prtgUptime.status === "error" ||
+        (prtgUptime.status === "ok" &&
+          typeof prtgUptime.sensor_status === "string" &&
+          /\bdown\b/i.test(prtgUptime.sensor_status)));
+    // Error count comes strictly from per-domain PRTG sensors (never legacy HTTP 520 or host uptime).
+    const httpError = isPrtgDomainError || isLegacyHostDown;
     return {
       ...entry,
       ...probe,
       public_ip: probe.public_ip ?? stats?.publicIp ?? null,
       internal_ip: probe.internal_ip ?? stats?.internalIp ?? null,
       ...summary,
-      uptime_pct: prtgUptime.uptime_pct,
+      uptime_pct: prtgDomain.configured ? prtgDomain.uptime_pct : prtgUptime.uptime_pct,
       probe_uptime_pct: summary.uptime_pct,
-      uptime_source: "prtg",
+      uptime_source: prtgProvider && !prtgDomain.configured ? "prtg" : "prtg-domain",
+      prtg_domain: prtgDomain,
       prtg_uptime: prtgUptime,
       http_error: httpError,
     };
@@ -1400,7 +1437,7 @@ export async function handleListWebsites(
         error: errorCount,
       },
       prtg: {
-        configured: prtgProvider.isConfigured,
+        configured: prtgDomainProvider.isConfigured || Boolean(prtgProvider?.isConfigured),
         mapped_hosts: mappedHosts,
         unmapped_hosts: unmappedHosts,
         total_hosts: hostCandidates.length,

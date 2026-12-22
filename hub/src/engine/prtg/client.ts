@@ -54,6 +54,53 @@ export interface PrtgDeviceRow {
   readonly group: string;
 }
 
+export interface PrtgProbeSensorRow {
+  readonly objid: number;
+  readonly sensor: string;
+  readonly type: string;
+  readonly status: string;
+  readonly status_raw: number | null;
+  readonly uptime: string;
+  readonly downtime: string;
+  readonly lastvalue: string;
+  readonly group: string;
+  readonly device: string;
+  readonly host: string;
+  readonly lastcheck: string;
+}
+
+export function parsePrtgResponseMs(raw: unknown): number | null {
+  if (typeof raw === "number") {
+    return Number.isFinite(raw) && raw >= 0 ? Math.round(raw) : null;
+  }
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === "-") return null;
+  const match = /^([\d.,]+)\s*(msec|ms|sec|s)?/i.exec(trimmed);
+  if (!match?.[1]) return null;
+  let numStr = match[1];
+  const unit = (match[2] ?? "ms").toLowerCase();
+  // PRTG European formatting: "5.677 msec" (dot = thousands) vs "5,67 sec" (comma = decimal)
+  if (numStr.includes(",") && numStr.includes(".")) {
+    numStr = numStr.replace(/\./g, "").replace(",", ".");
+  } else if (numStr.includes(",")) {
+    numStr = numStr.replace(",", ".");
+  } else if (numStr.includes(".")) {
+    if (unit === "msec" || unit === "ms") {
+      // Single dot with 3 trailing digits in msec context is a thousands separator (e.g. "5.677 msec").
+      if (/^\d{1,3}(\.\d{3})+$/.test(numStr)) {
+        numStr = numStr.replace(/\./g, "");
+      }
+    }
+  }
+  const value = Number.parseFloat(numStr);
+  if (!Number.isFinite(value) || value < 0) return null;
+  if (unit === "sec" || unit === "s") {
+    return Math.round(value * 1000);
+  }
+  return Math.round(value);
+}
+
 export interface PrtgSensorRow {
   readonly objid: number;
   readonly sensor: string;
@@ -336,6 +383,72 @@ export class PrtgApiClient {
       if (Number.isInteger(objid) && objid > 0 && (device || host)) {
         out.push({ objid, device, host, group });
       }
+    }
+    return out;
+  }
+
+  public async listProbeDevices(probe: string = "PROBE_DC"): Promise<PrtgDeviceRow[]> {
+    const payload = await this.getJson("/api/table.json", {
+      content: "devices",
+      filter_probe: probe,
+      columns: "objid,device,host,group,probe",
+      count: 5000,
+    });
+    const rawList = payload["devices"];
+    if (!Array.isArray(rawList)) {
+      return [];
+    }
+    const out: PrtgDeviceRow[] = [];
+    for (const item of rawList) {
+      if (!item || typeof item !== "object") continue;
+      const rec = item as Record<string, unknown>;
+      const objid = Number(rec["objid"]);
+      const device = typeof rec["device"] === "string" ? rec["device"].trim() : "";
+      const host = typeof rec["host"] === "string" ? rec["host"].trim() : "";
+      const group = typeof rec["group"] === "string" ? rec["group"].trim() : "";
+      if (Number.isInteger(objid) && objid > 0 && (device || host)) {
+        out.push({ objid, device, host, group });
+      }
+    }
+    return out;
+  }
+
+  public async listProbeSensors(probe: string = "PROBE_DC"): Promise<PrtgProbeSensorRow[]> {
+    const payload = await this.getJson("/api/table.json", {
+      content: "sensors",
+      filter_probe: probe,
+      columns: "objid,sensor,type,status,status_raw,uptime,downtime,lastvalue,group,device,host,lastcheck",
+      count: 5000,
+    });
+    const rawList = payload["sensors"];
+    if (!Array.isArray(rawList)) {
+      return [];
+    }
+    const out: PrtgProbeSensorRow[] = [];
+    for (const item of rawList) {
+      if (!item || typeof item !== "object") continue;
+      const rec = item as Record<string, unknown>;
+      const objid = Number(rec["objid"]);
+      if (!Number.isInteger(objid) || objid <= 0) continue;
+      const rawStatusNum = rec["status_raw"];
+      const statusRaw =
+        rawStatusNum !== undefined && rawStatusNum !== null && Number.isFinite(Number(rawStatusNum))
+          ? Number(rawStatusNum)
+          : null;
+      out.push({
+        objid,
+        sensor: typeof rec["sensor"] === "string" ? rec["sensor"].trim() : "",
+        type: typeof rec["type"] === "string" ? rec["type"].trim() : "",
+        status: typeof rec["status"] === "string" ? rec["status"].trim() : "",
+        status_raw: statusRaw,
+        uptime: typeof rec["uptime"] === "string" ? rec["uptime"].trim() : "",
+        downtime: typeof rec["downtime"] === "string" ? rec["downtime"].trim() : "",
+        lastvalue: typeof rec["lastvalue"] === "string" ? rec["lastvalue"].trim() : "",
+        group: typeof rec["group"] === "string" ? rec["group"].trim() : "",
+        device: typeof rec["device"] === "string" ? rec["device"].trim() : "",
+        host: typeof rec["host"] === "string" ? rec["host"].trim() : "",
+        lastcheck: typeof rec["lastcheck"] === "string" ? rec["lastcheck"].trim() : "",
+      });
     }
     return out;
   }

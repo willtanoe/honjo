@@ -411,10 +411,13 @@ describe("PRTG host-matched website uptime", () => {
     const appJs = readFileSync(resolve(testDir, "../src/web/app.js"), "utf8");
 
     for (const id of [
+      "probe-drawer-prtg-status",
       "probe-drawer-uptime",
-      "probe-drawer-prtg-host",
       "probe-drawer-prtg-downtime",
-      "probe-drawer-prtg-duration",
+      "probe-drawer-prtg-response",
+      "probe-drawer-prtg-sensor",
+      "probe-drawer-prtg-group",
+      "probe-drawer-prtg-lastcheck",
       "probe-drawer-dns-status",
     ]) {
       assert.ok(indexTs.includes(`id="${id}"`), `index.ts missing id="${id}"`);

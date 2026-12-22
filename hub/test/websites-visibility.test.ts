@@ -484,7 +484,7 @@ describe("Website DNS & HTTP visibility probe", () => {
     assert.equal(body.dns_status, "public");
     assert.equal(body.public_ip, "93.184.216.34");
     assert.equal(body.internal_ip, "10.252.244.30");
-    assert.equal(body.uptime_source, "prtg");
+    assert.equal(body.uptime_source, "prtg-domain");
     assert.equal(body.logs, undefined);
     assert.equal(body.last_checked_at, undefined);
     assert.equal(body.status_since, undefined);
