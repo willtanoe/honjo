@@ -39,6 +39,7 @@ export interface PrtgDomainUptimeInfo {
   readonly response_ms: number | null;
   readonly lastvalue_raw: string | null;
   readonly last_check: string | null;
+  readonly last_check_iso: string | null;
   readonly fetched_at: string | null;
   readonly error: string | null;
 }
@@ -69,6 +70,27 @@ export function stripPrtgHtml(raw: unknown): string {
     .replace(/&gt;/gi, ">")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+export function parsePrtgLastCheckIso(raw: unknown): string | null {
+  const cleaned = stripPrtgHtml(raw);
+  if (!cleaned) return null;
+  // Format: "22/12/2026 14.20.17 [194 s ago]" or "22/12/2026 14:20:17"
+  const dmy = /^(\d{1,2})\/(\d{1,2})\/(\d{4})\s+(\d{1,2})[.:](\d{2})[.:](\d{2})/.exec(cleaned);
+  if (dmy) {
+    const [, dd, mm, yyyy, hh, min, ss] = dmy;
+    const d = new Date(
+      Number(yyyy),
+      Number(mm) - 1,
+      Number(dd),
+      Number(hh),
+      Number(min),
+      Number(ss),
+    );
+    return Number.isNaN(d.getTime()) ? null : d.toISOString();
+  }
+  const iso = new Date(cleaned);
+  return Number.isNaN(iso.getTime()) ? null : iso.toISOString();
 }
 
 export function normalizeDomainTarget(raw: unknown): string | null {
@@ -141,6 +163,7 @@ export function makeUnconfiguredDomainUptime(): PrtgDomainUptimeInfo {
     response_ms: null,
     lastvalue_raw: null,
     last_check: null,
+    last_check_iso: null,
     fetched_at: null,
     error: null,
   };
@@ -166,6 +189,7 @@ export function makeUnmonitoredDomainUptime(fetchedAt: string): PrtgDomainUptime
     response_ms: null,
     lastvalue_raw: null,
     last_check: null,
+    last_check_iso: null,
     fetched_at: fetchedAt,
     error: null,
   };
@@ -234,6 +258,7 @@ export function buildDomainSensorIndex(
       response_ms: parsePrtgResponseMs(sensor.lastvalue),
       lastvalue_raw: sensor.lastvalue || null,
       last_check: stripPrtgHtml(sensor.lastcheck) || null,
+      last_check_iso: parsePrtgLastCheckIso(sensor.lastcheck),
       fetched_at: fetchedAt,
       error: null,
     };

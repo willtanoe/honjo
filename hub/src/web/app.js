@@ -639,9 +639,40 @@
     return `${Math.round(ms)}ms`;
   }
 
+  function formatCheckDateTime(iso) {
+    if (!iso) return null;
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return null;
+    const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const dd = String(d.getDate()).padStart(2, "0");
+    const mon = months[d.getMonth()] || "";
+    const yyyy = d.getFullYear();
+    const hh = String(d.getHours()).padStart(2, "0");
+    const mm = String(d.getMinutes()).padStart(2, "0");
+    return `${dd} ${mon} ${yyyy}, ${hh}:${mm}`;
+  }
+
   function closeWebsiteProbeDrawer() {
     const backdrop = el("website-probe-drawer");
     if (backdrop) backdrop.hidden = true;
+  }
+
+  function appendDrawerKvRow(dl, label, valueText, badgeClass) {
+    const row = document.createElement("div");
+    const dt = document.createElement("dt");
+    dt.textContent = label;
+    const dd = document.createElement("dd");
+    dd.className = "mono";
+    if (badgeClass) {
+      const pill = document.createElement("span");
+      pill.className = badgeClass;
+      pill.textContent = valueText;
+      dd.appendChild(pill);
+    } else {
+      dd.textContent = valueText;
+    }
+    row.append(dt, dd);
+    dl.appendChild(row);
   }
 
   async function openWebsiteProbeDrawer(site) {
@@ -650,97 +681,175 @@
     backdrop.hidden = false;
     const titleEl = el("website-probe-drawer-title");
     const subEl = el("website-probe-drawer-sub");
-    const dnsLabel = formatDnsStatusLabel(site.visibility);
+    const sslLabel = site.ssl_enabled ? "HTTPS" : "HTTP";
+    const renderSub = (dnsStatus) => {
+      const dnsLabel = formatDnsStatusLabel(dnsStatus);
+      const parts = [site.node_id, dnsLabel];
+      if (site.php_runtime) parts.push(site.php_runtime);
+      parts.push(sslLabel);
+      if (subEl) subEl.textContent = parts.join(" · ");
+    };
     if (titleEl) titleEl.textContent = site.domain;
-    if (subEl) subEl.textContent = `${site.node_id} · ${dnsLabel}`;
+    renderSub(site.visibility);
 
     const setField = (id, text) => {
       const node = el(id);
       if (node) node.textContent = text;
     };
-    const applyPrtgDomainFields = (pd) => {
-      if (!pd || pd.state === "unconfigured") {
-        setField("probe-drawer-prtg-status", "PRTG not configured");
-        setField("probe-drawer-uptime", "-");
-        setField("probe-drawer-prtg-downtime", "-");
-        setField("probe-drawer-prtg-response", "-");
-        setField("probe-drawer-prtg-sensor", "-");
-        setField("probe-drawer-prtg-group", "-");
-        setField("probe-drawer-prtg-lastcheck", "-");
+
+    const renderUptimeMonitoringSection = (src) => {
+      const dl = el("probe-drawer-uptime-dl");
+      if (!dl) return;
+      dl.textContent = "";
+      const pd = src.prtg_domain && typeof src.prtg_domain === "object" ? src.prtg_domain : null;
+      const dnsVis = src.dns_status || src.visibility || "unpointed";
+
+      if (pd && pd.monitored) {
+        const sid = typeof pd.sensor_id === "number" ? ` (#${pd.sensor_id})` : "";
+        appendDrawerKvRow(dl, "Source", `PRTG PROBE_DC${sid}`);
+        const stLabel =
+          pd.state === "down"
+            ? "Down"
+            : pd.state === "warning"
+              ? "Warning"
+              : pd.state === "paused"
+                ? "Paused"
+                : "Up";
+        const stCls =
+          pd.state === "down"
+            ? "pill vis-pill vis-error mono"
+            : pd.state === "warning"
+              ? "pill pill-warning mono"
+              : pd.state === "paused"
+                ? "pill vis-pill vis-unpointed mono"
+                : "pill pill-ok mono";
+        appendDrawerKvRow(dl, "Status", stLabel, stCls);
+        const upStr = typeof pd.uptime_pct === "number" ? `${pd.uptime_pct.toFixed(2)}%` : null;
+        const dnStr = typeof pd.downtime_pct === "number" ? `${pd.downtime_pct.toFixed(2)}%` : null;
+        if (upStr && dnStr) {
+          appendDrawerKvRow(dl, "Uptime / Downtime", `${upStr} / ${dnStr}`);
+        } else if (upStr) {
+          appendDrawerKvRow(dl, "Uptime", upStr);
+        }
+        const rtStr = formatResponseTimeMs(pd.response_ms);
+        if (rtStr) {
+          appendDrawerKvRow(dl, "Response Time", rtStr);
+        }
+        const grpParts = [];
+        if (pd.group) grpParts.push(pd.group);
+        if (pd.device) grpParts.push(pd.device);
+        if (grpParts.length > 0) {
+          appendDrawerKvRow(dl, "Group / Device", grpParts.join(" / "));
+        }
+        const checkedStr = formatCheckDateTime(pd.last_check_iso || pd.fetched_at) || pd.last_check;
+        if (checkedStr) {
+          appendDrawerKvRow(dl, "Last Check", checkedStr);
+        }
         return;
       }
-      if (pd.state === "unmonitored" || !pd.monitored) {
-        setField(
-          "probe-drawer-prtg-status",
-          pd.state === "error" && pd.error
-            ? `PRTG Error (${pd.error})`
-            : "Domain belum terdaftar pada PRTG PROBE_DC",
+
+      if (src.uptime_source === "origin" && src.internal_ip) {
+        appendDrawerKvRow(dl, "Source", "Origin Vhost Check (Not in PRTG PROBE_DC)");
+        const totalChecks = Number(src.total_checks || 0);
+        const okChecks = Number(src.ok_checks || 0);
+        if (totalChecks > 0) {
+          const code = typeof src.last_status_code === "number" ? `HTTP ${src.last_status_code}` : null;
+          if (src.is_up === false) {
+            appendDrawerKvRow(
+              dl,
+              "Status",
+              code ? `Down (${code})` : "Down",
+              "pill vis-pill vis-error mono",
+            );
+          } else {
+            appendDrawerKvRow(
+              dl,
+              "Status",
+              code ? `Up (${code})` : "Up",
+              "pill pill-ok mono",
+            );
+          }
+          const pct =
+            typeof src.probe_uptime_pct === "number"
+              ? `${src.probe_uptime_pct.toFixed(2)}%`
+              : typeof src.uptime_pct === "number"
+                ? `${src.uptime_pct.toFixed(2)}%`
+                : null;
+          if (pct) {
+            appendDrawerKvRow(dl, "Uptime", `${pct} (${okChecks} / ${totalChecks} checks)`);
+          }
+          const rtStr = formatResponseTimeMs(src.last_latency_ms);
+          if (rtStr) {
+            appendDrawerKvRow(dl, "Response Time", rtStr);
+          }
+        } else {
+          appendDrawerKvRow(dl, "Status", "Checking...", "pill vis-pill vis-unpointed mono");
+        }
+        appendDrawerKvRow(dl, "Origin Target", `http://${src.internal_ip}/ (Host: ${site.domain})`);
+        const checkedStr = formatCheckDateTime(src.last_checked_at);
+        if (checkedStr) {
+          appendDrawerKvRow(dl, "Last Check", checkedStr);
+        }
+        return;
+      }
+
+      if (dnsVis === "unpointed" || src.uptime_source === "unpointed") {
+        appendDrawerKvRow(
+          dl,
+          "Status",
+          "Unpointed - No public or internal DNS record found",
         );
-        setField("probe-drawer-uptime", "-");
-        setField("probe-drawer-prtg-downtime", "-");
-        setField("probe-drawer-prtg-response", "-");
-        setField("probe-drawer-prtg-sensor", "-");
-        setField("probe-drawer-prtg-group", "-");
-        setField("probe-drawer-prtg-lastcheck", "-");
         return;
       }
-      setField("probe-drawer-prtg-status", pd.status_text || pd.state || "-");
-      setField(
-        "probe-drawer-uptime",
-        typeof pd.uptime_pct === "number" ? `${pd.uptime_pct.toFixed(2)}%` : "-",
-      );
-      setField(
-        "probe-drawer-prtg-downtime",
-        typeof pd.downtime_pct === "number" ? `${pd.downtime_pct.toFixed(2)}%` : "-",
-      );
-      setField(
-        "probe-drawer-prtg-response",
-        formatResponseTimeMs(pd.response_ms) || pd.lastvalue_raw || "-",
-      );
-      const sensorParts = [];
-      if (typeof pd.sensor_id === "number") sensorParts.push(`#${pd.sensor_id}`);
-      if (pd.sensor_type) sensorParts.push(pd.sensor_type);
-      setField(
-        "probe-drawer-prtg-sensor",
-        sensorParts.length > 0 ? sensorParts.join(" · ") : "-",
-      );
-      const grpParts = [];
-      if (pd.group) grpParts.push(pd.group);
-      if (pd.device) grpParts.push(pd.device);
-      setField(
-        "probe-drawer-prtg-group",
-        grpParts.length > 0 ? grpParts.join(" / ") : "-",
-      );
-      setField("probe-drawer-prtg-lastcheck", pd.last_check || "-");
+
+      if (pd && pd.state === "unconfigured") {
+        appendDrawerKvRow(dl, "Status", "PRTG not configured");
+      } else if (pd && pd.state === "error" && pd.error) {
+        appendDrawerKvRow(dl, "Status", `PRTG Error (${pd.error})`, "pill vis-pill vis-error mono");
+      } else {
+        appendDrawerKvRow(dl, "Status", "Not monitored in PRTG PROBE_DC");
+      }
     };
+
     const stackLabel =
       site.stack && site.stack.framework && site.stack.framework !== "unknown"
         ? (site.stack.framework_version
             ? `${site.stack.framework} ${site.stack.framework_version}`
             : site.stack.framework)
-        : "-";
-    applyPrtgDomainFields(site.prtg_domain);
-    setField("probe-drawer-docroot", site.docroot || "-");
-    setField("probe-drawer-dns-status", dnsLabel);
-    setField("probe-drawer-public-ip", site.public_ip || "-");
-    setField("probe-drawer-internal-ip", site.internal_ip || "-");
+        : "Custom / Static PHP";
+    renderUptimeMonitoringSection(site);
+    const docEl = el("probe-drawer-docroot");
+    if (docEl) {
+      docEl.textContent = site.docroot || "-";
+      if (site.docroot) docEl.title = site.docroot;
+    }
+    setField("probe-drawer-dns-status", formatDnsStatusLabel(site.visibility));
+    setField("probe-drawer-public-ip", site.public_ip || "None");
+    setField("probe-drawer-internal-ip", site.internal_ip || "None");
+    setField(
+      "probe-drawer-runtime-ssl",
+      `${site.php_runtime || "Unknown PHP"} · ${sslLabel}`,
+    );
     setField("probe-drawer-stack", stackLabel);
 
     try {
       const data = await apiCall(`/api/admin/websites/${encodeURIComponent(site.domain)}/probes`);
-      if (data.prtg_domain) {
-        applyPrtgDomainFields(data.prtg_domain);
-      }
+      const merged = { ...site, ...data };
+      renderUptimeMonitoringSection(merged);
       if (data.docroot) {
-        setField("probe-drawer-docroot", data.docroot);
+        if (docEl) {
+          docEl.textContent = data.docroot;
+          docEl.title = data.docroot;
+        }
       }
       if (data.dns_status) {
+        renderSub(data.dns_status);
         setField("probe-drawer-dns-status", formatDnsStatusLabel(data.dns_status));
       }
-      setField("probe-drawer-public-ip", data.public_ip || site.public_ip || "-");
-      setField("probe-drawer-internal-ip", data.internal_ip || site.internal_ip || "-");
+      setField("probe-drawer-public-ip", merged.public_ip || "None");
+      setField("probe-drawer-internal-ip", merged.internal_ip || "None");
     } catch {
-      // Keep already-rendered PRTG and DNS details from the table row.
+      // Keep already-rendered details from the table row.
     }
   }
 
@@ -880,6 +989,8 @@
       const tr = document.createElement("tr");
 
       const siteTd = document.createElement("td");
+      const siteStack = document.createElement("div");
+      siteStack.className = "website-cell-stack";
       const validHost = /^[a-zA-Z0-9.-]+$/.test(String(w.domain || "")) && !String(w.domain || "").includes("..");
       const scheme = w.ssl_enabled ? "https" : "http";
       const link = document.createElement(validHost ? "a" : "span");
@@ -888,7 +999,7 @@
         link.target = "_blank";
         link.rel = "noopener noreferrer";
       }
-      link.className = "mono";
+      link.className = "mono website-domain-link";
       link.textContent = w.domain;
       // Keep DNS pointing badge independent from HTTP uptime errors.
       const vis =
@@ -914,6 +1025,8 @@
         internal: "pill vis-pill vis-internal",
         unpointed: "pill vis-pill vis-unpointed",
       };
+      const badgeRow = document.createElement("div");
+      badgeRow.className = "website-badge-row";
       const badge = document.createElement("span");
       badge.className = visClassMap[vis] || "pill vis-pill";
       badge.textContent = visLabelMap[vis] || vis;
@@ -924,8 +1037,7 @@
       if (tipParts.length > 0) {
         badge.title = tipParts.join(" | ");
       }
-      badge.style.marginLeft = "8px";
-      siteTd.append(link, badge);
+      badgeRow.appendChild(badge);
       const stack = w.stack && typeof w.stack === "object" ? w.stack : null;
       if (stack && stack.framework && stack.framework !== "unknown") {
         const fwLabels = {
@@ -946,30 +1058,29 @@
           nginx: "Nginx",
           apache: "Apache",
         };
-        const stackRow = document.createElement("div");
-        stackRow.className = "website-stack-row";
         const fwBadge = document.createElement("span");
         fwBadge.className = "pill website-stack-badge mono";
         const fwName = fwLabels[stack.framework] || stack.framework;
         fwBadge.textContent = stack.framework_version
           ? `${fwName} ${stack.framework_version}`
           : fwName;
-        stackRow.appendChild(fwBadge);
+        badgeRow.appendChild(fwBadge);
         const wsLabel = wsLabels[stack.webserver];
         if (wsLabel) {
           const wsBadge = document.createElement("span");
           wsBadge.className = "pill website-ws-badge mono";
           wsBadge.textContent = wsLabel;
-          stackRow.appendChild(wsBadge);
+          badgeRow.appendChild(wsBadge);
         }
-        siteTd.appendChild(stackRow);
       }
+      siteStack.append(link, badgeRow);
       if (w.is_live === false && w.live_reason) {
         const sub = document.createElement("div");
         sub.className = "view-sub";
         sub.textContent = w.live_reason;
-        siteTd.appendChild(sub);
+        siteStack.appendChild(sub);
       }
+      siteTd.appendChild(siteStack);
       tr.appendChild(siteTd);
 
       const whTd = document.createElement("td");
@@ -999,49 +1110,40 @@
       uptimeBtn.type = "button";
       uptimeBtn.className = "uptime-cell-btn";
       const pd = w.prtg_domain && typeof w.prtg_domain === "object" ? w.prtg_domain : null;
-      const prtgTipParts = ["View PRTG domain sensor, DNS & vhost details"];
-      if (pd && typeof pd.sensor_id === "number") {
-        prtgTipParts.push(`Sensor #${pd.sensor_id}${pd.sensor_type ? ` (${pd.sensor_type})` : ""}`);
-      }
-      if (pd && pd.group) {
-        prtgTipParts.push(`Group: ${pd.group}`);
-      }
-      if (pd && pd.error) {
-        prtgTipParts.push(`Error: ${pd.error}`);
-      }
-      uptimeBtn.title = prtgTipParts.join(" | ");
+      uptimeBtn.title = "View domain uptime & diagnostics";
 
-      const upPill = document.createElement("span");
       if (pd && pd.monitored) {
+        const mainRow = document.createElement("div");
+        mainRow.className = "uptime-main-row mono";
+        const dot = document.createElement("span");
+        dot.className =
+          pd.state === "down"
+            ? "uptime-dot uptime-dot-down"
+            : pd.state === "warning"
+              ? "uptime-dot uptime-dot-warn"
+              : pd.state === "paused"
+                ? "uptime-dot uptime-dot-paused"
+                : "uptime-dot uptime-dot-up";
         const pctText =
           typeof pd.uptime_pct === "number" ? `${pd.uptime_pct.toFixed(2)}%` : (pd.uptime_raw || "-");
         const rtText = formatResponseTimeMs(pd.response_ms);
-        const mainText = rtText ? `${pctText} · ${rtText}` : pctText;
-        if (pd.state === "down") {
-          upPill.className = "pill vis-pill vis-error mono";
-          upPill.textContent = `Down · ${mainText}`;
-        } else if (pd.state === "warning") {
-          upPill.className = "pill pill-warning mono";
-          upPill.textContent = `Warning · ${mainText}`;
-        } else if (pd.state === "paused") {
-          upPill.className = "pill vis-pill vis-unpointed mono";
-          upPill.textContent = `Paused · ${mainText}`;
-        } else {
-          upPill.className = "pill pill-ok mono";
-          upPill.textContent = mainText;
-        }
-        uptimeBtn.appendChild(upPill);
+        const txt = document.createElement("span");
+        txt.textContent = rtText ? `${pctText} · ${rtText}` : pctText;
+        mainRow.append(dot, txt);
+        uptimeBtn.appendChild(mainRow);
 
         const subLine = document.createElement("div");
         subLine.className = "uptime-meta mono";
-        const metaParts = ["PRTG"];
-        if (typeof pd.sensor_id === "number") metaParts.push(`#${pd.sensor_id}`);
-        if (pd.group) metaParts.push(pd.group);
-        subLine.textContent = metaParts.join(" · ");
+        const ts = formatCheckDateTime(pd.last_check_iso || pd.fetched_at);
+        subLine.textContent = ts ? `PRTG · ${ts}` : `PRTG${pd.sensor_id ? ` · #${pd.sensor_id}` : ""}`;
         uptimeBtn.appendChild(subLine);
       } else if (w.uptime_source === "origin" && w.internal_ip) {
         const totalChecks = Number(w.total_checks || 0);
         if (totalChecks > 0) {
+          const mainRow = document.createElement("div");
+          mainRow.className = "uptime-main-row mono";
+          const dot = document.createElement("span");
+          dot.className = w.is_up === false ? "uptime-dot uptime-dot-down" : "uptime-dot uptime-dot-up";
           const pctText =
             typeof w.probe_uptime_pct === "number"
               ? `${w.probe_uptime_pct.toFixed(2)}%`
@@ -1049,44 +1151,41 @@
                 ? `${w.uptime_pct.toFixed(2)}%`
                 : "-";
           const rtText = formatResponseTimeMs(w.last_latency_ms);
-          const mainText = rtText ? `${pctText} · ${rtText}` : pctText;
-          if (w.is_up === false) {
-            upPill.className = "pill vis-pill vis-error mono";
-            upPill.textContent = `Down · ${mainText}`;
-          } else {
-            upPill.className = "pill pill-ok mono";
-            upPill.textContent = mainText;
-          }
-          uptimeBtn.appendChild(upPill);
+          const txt = document.createElement("span");
+          txt.textContent = rtText ? `${pctText} · ${rtText}` : pctText;
+          mainRow.append(dot, txt);
+          uptimeBtn.appendChild(mainRow);
+
           const subLine = document.createElement("div");
           subLine.className = "uptime-meta mono";
-          subLine.textContent = `Origin · ${w.internal_ip}`;
+          const ts = formatCheckDateTime(w.last_checked_at);
+          subLine.textContent = ts ? `Origin · ${ts}` : `Origin · ${w.internal_ip}`;
           uptimeBtn.appendChild(subLine);
         } else {
-          upPill.className = "pill vis-pill vis-unpointed mono";
-          upPill.textContent = "Checking...";
-          uptimeBtn.appendChild(upPill);
-          const subLine = document.createElement("div");
-          subLine.className = "uptime-meta mono";
-          subLine.textContent = "Origin · Checking...";
-          uptimeBtn.appendChild(subLine);
+          const dash = document.createElement("span");
+          dash.className = "uptime-dash mono";
+          dash.textContent = "Checking...";
+          uptimeBtn.appendChild(dash);
         }
       } else if (vis === "unpointed" || w.uptime_source === "unpointed") {
-        upPill.className = "pill vis-pill vis-unpointed mono";
-        upPill.textContent = "Unpointed · No DNS";
-        uptimeBtn.appendChild(upPill);
-      } else if (pd && pd.state === "unconfigured") {
-        upPill.className = "pill vis-pill vis-unpointed mono";
-        upPill.textContent = "PRTG Off";
-        uptimeBtn.appendChild(upPill);
+        const dash = document.createElement("span");
+        dash.className = "uptime-dash mono";
+        dash.textContent = "-";
+        uptimeBtn.appendChild(dash);
       } else if (pd && pd.state === "error") {
-        upPill.className = "pill vis-pill vis-error mono";
-        upPill.textContent = "PRTG Error";
-        uptimeBtn.appendChild(upPill);
+        const mainRow = document.createElement("div");
+        mainRow.className = "uptime-main-row mono";
+        const dot = document.createElement("span");
+        dot.className = "uptime-dot uptime-dot-down";
+        const txt = document.createElement("span");
+        txt.textContent = "PRTG Error";
+        mainRow.append(dot, txt);
+        uptimeBtn.appendChild(mainRow);
       } else {
-        upPill.className = "pill vis-pill vis-unpointed mono";
-        upPill.textContent = "Not in PRTG";
-        uptimeBtn.appendChild(upPill);
+        const dash = document.createElement("span");
+        dash.className = "uptime-dash mono";
+        dash.textContent = "-";
+        uptimeBtn.appendChild(dash);
       }
       uptimeBtn.addEventListener("click", () => {
         void openWebsiteProbeDrawer(w);
@@ -1095,6 +1194,7 @@
       tr.appendChild(uptimeTd);
 
       const actTd = document.createElement("td");
+      actTd.className = "col-actions-right";
       const diagBtn = document.createElement("button");
       diagBtn.type = "button";
       diagBtn.className = "btn btn-ghost btn-sm";

@@ -1312,6 +1312,7 @@ export async function handleGetWebsiteProbes(
       : Promise.resolve(new Map<string, PrtgHostUptimeInfo>()),
   ]);
   const stats = statsMap.get(domain) ?? null;
+  const summary = mapStatsToSummary(stats);
   const prtgDomain = prtgDomainMap.get(domain) ?? makeUnconfiguredDomainUptime();
   const prtgUptime = prtgMap.get(matchedNodeId) ?? makeUnconfiguredPrtgUptime();
   const dnsStatus: WebsiteVisibility = stats?.publicIp
@@ -1321,6 +1322,17 @@ export async function handleGetWebsiteProbes(
     : stats?.internalIp
       ? "internal"
       : "unpointed";
+  const isOriginEligible =
+    !prtgDomain.monitored &&
+    dnsStatus !== "unpointed" &&
+    Boolean(stats?.internalIp && isAllowedInternalProbeIp(stats.internalIp));
+  const uptimeSource: WebsiteInventoryEntry["uptime_source"] = prtgDomain.monitored
+    ? "prtg-domain"
+    : isOriginEligible
+      ? "origin"
+      : dnsStatus === "unpointed"
+        ? "unpointed"
+        : "prtg-domain";
 
   return {
     statusCode: 200,
@@ -1331,8 +1343,20 @@ export async function handleGetWebsiteProbes(
       dns_status: dnsStatus,
       public_ip: stats?.publicIp ?? null,
       internal_ip: stats?.internalIp ?? null,
-      uptime_pct: prtgDomain.monitored ? prtgDomain.uptime_pct : prtgUptime.uptime_pct,
-      uptime_source: "prtg-domain",
+      uptime_pct: prtgDomain.monitored
+        ? prtgDomain.uptime_pct
+        : isOriginEligible
+          ? summary.uptime_pct
+          : prtgUptime.uptime_pct,
+      uptime_source: uptimeSource,
+      total_checks: summary.total_checks,
+      ok_checks: summary.ok_checks,
+      is_up: summary.is_up,
+      last_status_code: summary.last_status_code,
+      last_latency_ms: summary.last_latency_ms,
+      last_checked_at: prtgDomain.monitored
+        ? (prtgDomain.last_check_iso ?? prtgDomain.fetched_at)
+        : summary.last_checked_at,
       prtg_domain: prtgDomain,
       prtg_uptime: prtgUptime,
     },
@@ -1370,6 +1394,9 @@ export async function handleListWebsites(
     let visibleCount = 0;
 
     for (const d of asset.domains) {
+      if (isLocalPlaceholderDomain(d.domain)) {
+        continue;
+      }
       if (restrictByScope && identity && !canAccessDomain(identity, nodeId, d.domain)) {
         continue;
       }

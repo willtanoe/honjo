@@ -521,7 +521,7 @@ export function renderOperationalConsoleHtml(cspNonce?: string): string {
         <div class="health-head">
           <div>
             <h2 id="heading-website" class="view-title">Website</h2>
-            <p class="view-sub">All discovered domains, active PHP runtimes, SSL state, DNS visibility, and PRTG host uptime across webhosts</p>
+            <p class="view-sub">Discovered domains, PHP runtimes, SSL status, Dual-DNS visibility, and domain uptime across webhosts.</p>
           </div>
           <div class="health-head-actions">
             <button id="btn-website-refresh" type="button" class="btn btn-ghost btn-sm">Refresh</button>
@@ -548,7 +548,15 @@ export function renderOperationalConsoleHtml(cspNonce?: string): string {
         </div>
 
         <div class="table-wrap">
-          <table class="data-table">
+          <table class="data-table website-table">
+            <colgroup>
+              <col style="width:34%">
+              <col style="width:18%">
+              <col style="width:11%">
+              <col style="width:9%">
+              <col style="width:18%">
+              <col style="width:10%">
+            </colgroup>
             <thead>
               <tr>
                 <th>WEBSITE</th>
@@ -556,7 +564,7 @@ export function renderOperationalConsoleHtml(cspNonce?: string): string {
                 <th>PHP</th>
                 <th>SSL</th>
                 <th>UPTIME</th>
-                <th>ACTIONS</th>
+                <th class="col-actions-right">ACTIONS</th>
               </tr>
             </thead>
             <tbody id="website-tbody"></tbody>
@@ -568,7 +576,7 @@ export function renderOperationalConsoleHtml(cspNonce?: string): string {
         <aside class="drawer-panel" role="dialog" aria-modal="true" aria-labelledby="website-probe-drawer-title">
           <div class="drawer-head">
             <div>
-              <div class="section-label">Host Uptime &amp; DNS</div>
+              <div class="section-label">Domain Uptime &amp; Diagnostics</div>
               <h3 id="website-probe-drawer-title" class="drawer-title mono">-</h3>
               <div id="website-probe-drawer-sub" class="drawer-sub mono"></div>
             </div>
@@ -578,24 +586,17 @@ export function renderOperationalConsoleHtml(cspNonce?: string): string {
           </div>
           <div class="drawer-body">
             <section class="drawer-section" aria-labelledby="website-probe-prtg-heading">
-              <h4 id="website-probe-prtg-heading" class="section-label">PRTG Domain Sensor</h4>
-              <dl class="kv drawer-kv">
-                <div><dt>Status</dt><dd id="probe-drawer-prtg-status" class="mono">-</dd></div>
-                <div><dt>Uptime</dt><dd id="probe-drawer-uptime" class="mono">-</dd></div>
-                <div><dt>Downtime</dt><dd id="probe-drawer-prtg-downtime" class="mono">-</dd></div>
-                <div><dt>Response Time</dt><dd id="probe-drawer-prtg-response" class="mono">-</dd></div>
-                <div><dt>Sensor</dt><dd id="probe-drawer-prtg-sensor" class="mono">-</dd></div>
-                <div><dt>Group / Device</dt><dd id="probe-drawer-prtg-group" class="mono">-</dd></div>
-                <div><dt>Last Check</dt><dd id="probe-drawer-prtg-lastcheck" class="mono">-</dd></div>
-              </dl>
+              <h4 id="website-probe-prtg-heading" class="section-label">Uptime Monitoring</h4>
+              <dl id="probe-drawer-uptime-dl" class="kv drawer-kv"></dl>
             </section>
             <section class="drawer-section" aria-labelledby="website-probe-meta-heading">
               <h4 id="website-probe-meta-heading" class="section-label">DNS &amp; Vhost Details</h4>
               <dl class="kv drawer-kv">
-                <div><dt>Docroot</dt><dd id="probe-drawer-docroot" class="mono">-</dd></div>
-                <div><dt>DNS Status</dt><dd id="probe-drawer-dns-status" class="mono">-</dd></div>
-                <div><dt>Public IP</dt><dd id="probe-drawer-public-ip" class="mono">-</dd></div>
-                <div><dt>Internal IP</dt><dd id="probe-drawer-internal-ip" class="mono">-</dd></div>
+                <div><dt>Docroot</dt><dd id="probe-drawer-docroot" class="mono drawer-docroot">-</dd></div>
+                <div><dt>DNS Visibility</dt><dd id="probe-drawer-dns-status" class="mono">-</dd></div>
+                <div><dt>Public IP (Edge)</dt><dd id="probe-drawer-public-ip" class="mono">-</dd></div>
+                <div><dt>Internal IP (Origin)</dt><dd id="probe-drawer-internal-ip" class="mono">-</dd></div>
+                <div><dt>Runtime &amp; SSL</dt><dd id="probe-drawer-runtime-ssl" class="mono">-</dd></div>
                 <div><dt>App Stack</dt><dd id="probe-drawer-stack" class="mono">-</dd></div>
               </dl>
             </section>

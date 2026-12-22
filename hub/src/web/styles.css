@@ -3872,3 +3872,88 @@ textarea:disabled {
   line-height: 1.25;
   color: var(--text-muted, #6b7280);
 }
+
+.website-table {
+  table-layout: fixed;
+  width: 100%;
+}
+
+.website-table th,
+.website-table td {
+  vertical-align: middle;
+}
+
+.website-table .col-actions-right,
+.website-table td.col-actions-right {
+  text-align: right;
+}
+
+.website-cell-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  min-width: 0;
+}
+
+.website-domain-link {
+  color: inherit;
+  text-decoration: none;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.website-domain-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.website-badge-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.uptime-main-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.uptime-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  display: inline-block;
+}
+
+.uptime-dot-up {
+  background: #10b981;
+}
+
+.uptime-dot-warn {
+  background: #f59e0b;
+}
+
+.uptime-dot-down {
+  background: #ef4444;
+}
+
+.uptime-dot-paused {
+  background: #64748b;
+}
+
+.uptime-dash {
+  color: var(--text-muted, #6b7280);
+  font-size: 13px;
+}
+
+.drawer-docroot {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}

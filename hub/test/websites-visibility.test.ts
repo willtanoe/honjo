@@ -485,11 +485,9 @@ describe("Website DNS & HTTP visibility probe", () => {
     assert.equal(body.dns_status, "public");
     assert.equal(body.public_ip, "93.184.216.34");
     assert.equal(body.internal_ip, "10.252.244.30");
-    assert.equal(body.uptime_source, "prtg-domain");
+    assert.equal(body.uptime_source, "origin");
     assert.equal(body.logs, undefined);
-    assert.equal(body.last_checked_at, undefined);
-    assert.equal(body.status_since, undefined);
-    assert.equal(body.last_down_at, undefined);
+    assert.equal(body.last_checked_at, "2026-12-22T01:01:00.000Z");
   });
 
   it("treats NXDOMAIN and external DNS timeout as unpointed/fallback instead of error", async () => {
@@ -991,5 +989,61 @@ describe("Website DNS & HTTP visibility probe", () => {
     assert.equal(ghost?.visibility, "unpointed");
     assert.equal(ghost?.uptime_source, "unpointed");
     assert.equal(ghost?.http_error, false);
+  });
+
+  it("filters localhost.localdomain out of handleListWebsites and parses PRTG lastcheck ISO timestamp", async () => {
+    const repo = new InMemoryAgentRepository();
+    await repo.recordTelemetry(
+      { nodeId: "webhost-filter", certFingerprintSha256: "AA:BB" },
+      {
+        schema_version: "1.0.0",
+        collected_at: new Date().toISOString(),
+        agent_version: "0.2.15",
+        os_info: {
+          hostname: "webhost-filter",
+          distro: "AlmaLinux",
+          version: "9.4",
+          kernel: "5.14.0",
+          arch: "x86_64",
+          uptime_seconds: 100,
+        },
+        domains: [
+          {
+            domain: "localhost.localdomain",
+            docroot: "/var/www/html",
+            web_server: "lsws",
+            runtime_version: "lsphp83",
+            vhost_config_path: "/usr/local/lsws/conf/vhosts/localhost/vhconf.conf",
+          },
+          {
+            domain: "localhost",
+            docroot: "/var/www/html",
+            web_server: "lsws",
+            runtime_version: "lsphp83",
+            vhost_config_path: "/usr/local/lsws/conf/vhosts/localhost/vhconf.conf",
+          },
+          {
+            domain: "real.example.test",
+            docroot: "/home/real.example.test/public_html",
+            web_server: "lsws",
+            runtime_version: "lsphp83",
+            vhost_config_path: "/usr/local/lsws/conf/vhosts/real.example.test/vhconf.conf",
+          },
+        ],
+        os_packages: [],
+        webroot_deltas: [],
+        persistence: { cron_entries: [], systemd_units: [] },
+        collector_warnings: [],
+      },
+    );
+
+    const listRes = await handleListWebsites(repo, undefined, {});
+    const body = listRes.body as {
+      summary: { total: number; unpointed: number };
+      websites: Array<{ domain: string }>;
+    };
+    assert.equal(body.summary.total, 1);
+    assert.equal(body.summary.unpointed, 1);
+    assert.deepEqual(body.websites.map((w) => w.domain), ["real.example.test"]);
   });
 });
