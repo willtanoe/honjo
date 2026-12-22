@@ -72,7 +72,6 @@ export interface ListWebsitesOptions {
   readonly concurrency?: number;
   readonly delayMs?: number;
   readonly allowInternalProbe?: boolean;
-  readonly preferInternal?: boolean;
 }
 
 const VISIBILITY_CACHE_TTL_MS = 10 * 60 * 1000;
@@ -98,12 +97,6 @@ function getConfiguredProbeDelayMs(): number {
   return DEFAULT_PROBE_DELAY_MS;
 }
 
-function shouldPreferInternalIp(override?: boolean): boolean {
-  if (typeof override === "boolean") {
-    return override;
-  }
-  return (process.env["HONJO_SITE_PROBE_PREFER_INTERNAL"] ?? "").trim().toLowerCase() !== "false";
-}
 const DEFAULT_PUBLIC_DOH_URLS = [
   "https://dns.google/resolve",
   "https://1.1.1.1/dns-query",
@@ -605,7 +598,6 @@ export async function probeWebsiteVisibility(
     | "fetchFn"
     | "now"
     | "allowInternalProbe"
-    | "preferInternal"
   >,
 ): Promise<WebsiteVisibilityProbe> {
   const key = domain.trim().toLowerCase();
@@ -681,14 +673,9 @@ export async function probeWebsiteVisibility(
   }
 
   const isInternalOnly = !publicIpRecord && Boolean(internalIpRecord);
-  const preferInternal = shouldPreferInternalIp(options?.preferInternal);
-  // Avoid Hairpin NAT through external WAFs when split-horizon DNS provides an RFC1918 internal IP.
-  const canUseInternal =
-    Boolean(internalIpRecord) &&
-    isAllowedInternalProbeIp(internalIpRecord!.address) &&
-    (isInternalOnly ? Boolean(options?.allowInternalProbe) : options?.allowInternalProbe !== false);
-  const target =
-    preferInternal && canUseInternal ? internalIpRecord! : (publicIpRecord ?? internalIpRecord)!;
+  // Always probe public domains via public_ip (with TLS SNI & Host header); use internal_ip
+  // strictly for internal-only domains that have no public DNS record.
+  const target = (publicIpRecord ?? internalIpRecord)!;
   const resolvedIp = target.address;
 
   // SSRF guard: never probe loopback/link-local/cloud-metadata IPs; only probe RFC1918
@@ -934,7 +921,7 @@ function buildProbeFromCacheOrStats(
       fromCache: false,
       probe: {
         visibility,
-        resolved_ip: stats.internalIp ?? stats.publicIp ?? null,
+        resolved_ip: stats.publicIp ?? stats.internalIp ?? null,
         public_ip: stats.publicIp ?? null,
         internal_ip: stats.internalIp ?? null,
         http_status: stats.lastStatusCode ?? null,

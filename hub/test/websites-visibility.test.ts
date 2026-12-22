@@ -387,17 +387,7 @@ describe("Website DNS & HTTP visibility probe", () => {
     assert.equal(split.visibility, "public");
     assert.equal(split.public_ip, "93.184.216.34");
     assert.equal(split.internal_ip, "10.252.244.10");
-    assert.equal(split.resolved_ip, "10.252.244.10");
-
-    const splitPreferPublic = await probeWebsiteVisibility("portal-pub.example.test", true, {
-      refresh: true,
-      preferInternal: false,
-      publicDnsLookup: async () => ({ address: "93.184.216.34", family: 4 }),
-      internalDnsLookup: async () => ({ address: "10.252.244.10", family: 4 }),
-      fetchFn: async () => ({ status: 200, headers: { get: () => null } }),
-    });
-    assert.equal(splitPreferPublic.visibility, "public");
-    assert.equal(splitPreferPublic.resolved_ip, "93.184.216.34");
+    assert.equal(split.resolved_ip, "93.184.216.34");
 
     const internalOnly = await probeWebsiteVisibility("intranet.example.test", false, {
       refresh: true,
