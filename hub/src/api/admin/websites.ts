@@ -103,7 +103,7 @@ const MAX_VISIBILITY_CACHE_SIZE = 10_000;
 const DEFAULT_PROBE_CONCURRENCY = 2;
 const DEFAULT_PROBE_DELAY_MS = 200;
 const PROBE_TIMEOUT_MS = 5000;
-const DOH_TIMEOUT_MS = 2500;
+const DOH_TIMEOUT_MS = 3000;
 
 function getConfiguredProbeConcurrency(): number {
   const raw = Number.parseInt(process.env["HONJO_SITE_PROBE_CONCURRENCY"] ?? "", 10);
@@ -122,8 +122,8 @@ function getConfiguredProbeDelayMs(): number {
 }
 
 const DEFAULT_PUBLIC_DOH_URLS = [
+  "https://cloudflare-dns.com/dns-query",
   "https://dns.google/resolve",
-  "https://1.1.1.1/dns-query",
 ] as const;
 
 export function parsePublicDohUrls(raw?: string): string[] {
@@ -384,9 +384,16 @@ async function resolveViaSystemDns(
 async function queryDohEndpoint(
   baseUrl: string,
   domain: string,
+  depth: number = 0,
+  visited: Set<string> = new Set(),
 ): Promise<Array<{ address: string; family: number }>> {
+  const clean = domain.trim().toLowerCase().replace(/\.+$/, "");
+  if (depth > 5 || visited.has(clean)) {
+    return [];
+  }
+  visited.add(clean);
   const sep = baseUrl.includes("?") ? "&" : "?";
-  const url = `${baseUrl}${sep}name=${encodeURIComponent(domain)}&type=A`;
+  const url = `${baseUrl}${sep}name=${encodeURIComponent(clean)}&type=A`;
   const res = await fetch(url, {
     method: "GET",
     headers: { Accept: "application/dns-json" },
@@ -400,17 +407,30 @@ async function queryDohEndpoint(
     Answer?: Array<{ type?: number; data?: string }>;
   };
   if (payload.Status === 3) {
-    const err = new Error(`NXDOMAIN for ${domain}`) as Error & { code?: string };
+    const err = new Error(`NXDOMAIN for ${clean}`) as Error & { code?: string };
     err.code = "NXDOMAIN";
     throw err;
   }
   const records: Array<{ address: string; family: number }> = [];
+  const cnames: string[] = [];
   for (const ans of payload.Answer ?? []) {
     if (typeof ans.data !== "string") continue;
-    if (ans.type === 1 && isIP(ans.data) === 4) {
-      records.push({ address: ans.data, family: 4 });
-    } else if (ans.type === 28 && isIP(ans.data) === 6) {
-      records.push({ address: ans.data, family: 6 });
+    const val = ans.data.trim().replace(/\.+$/, "");
+    if (ans.type === 1 && isIP(val) === 4) {
+      records.push({ address: val, family: 4 });
+    } else if (ans.type === 28 && isIP(val) === 6) {
+      records.push({ address: val, family: 6 });
+    } else if (ans.type === 5 && isValidHostname(val)) {
+      cnames.push(val);
+    }
+  }
+  if (records.length > 0) {
+    return records;
+  }
+  for (const cname of cnames) {
+    const followed = await queryDohEndpoint(baseUrl, cname, depth + 1, visited);
+    if (followed.length > 0) {
+      return followed;
     }
   }
   return records;
@@ -983,6 +1003,8 @@ export async function runInternalOriginProbeCycle(
   repository: HubRepository,
   options?: {
     readonly fetchFn?: ProbeFetchFn;
+    readonly publicDnsLookup?: DnsLookupFn;
+    readonly internalDnsLookup?: DnsLookupFn;
     readonly now?: () => number;
     readonly concurrency?: number;
     readonly delayMs?: number;
@@ -1014,25 +1036,85 @@ export async function runInternalOriginProbeCycle(
       .catch(() => new Map<string, PrtgDomainUptimeInfo>()),
   ]);
 
+  const nowMs = (options?.now ?? Date.now)();
+  const checkedAt = new Date(nowMs);
+  const concurrency = options?.concurrency ?? getConfiguredProbeConcurrency();
+  const delayMs = options?.delayMs ?? getConfiguredProbeDelayMs();
+
+  // Resolve Dual-DNS (DoH + System DNS) for any domain missing persisted IPs so classification
+  // survives restarts and never falls back to false "Unpointed".
+  const resolvedIps = new Map<string, { publicIp: string | null; internalIp: string | null }>();
+  const missingDnsDomains = domainKeys.filter((domain) => {
+    if (isLocalPlaceholderDomain(domain) || !isValidHostname(domain)) return false;
+    const stats = statsMap.get(domain);
+    return !stats?.publicIp && !stats?.internalIp;
+  });
+  if (missingDnsDomains.length > 0 && (process.env["NODE_ENV"] !== "test" || options?.publicDnsLookup || options?.internalDnsLookup)) {
+    await mapWithConcurrency(
+      missingDnsDomains,
+      concurrency,
+      async (domain) => {
+        try {
+          const dual = await resolveDualDns(domain, {
+            ...(options?.publicDnsLookup ? { publicDnsLookup: options.publicDnsLookup } : {}),
+            ...(options?.internalDnsLookup ? { internalDnsLookup: options.internalDnsLookup } : {}),
+          });
+          const publicIpRecord =
+            dual.publicRecords.find((r) => !isPrivateIp(r.address)) ??
+            dual.internalRecords.find((r) => !isPrivateIp(r.address)) ??
+            null;
+          const internalIpRecord =
+            dual.internalRecords.find((r) => isPrivateIp(r.address)) ??
+            dual.publicRecords.find((r) => isPrivateIp(r.address)) ??
+            null;
+          const publicIp = publicIpRecord?.address ?? null;
+          const internalIp = internalIpRecord?.address ?? null;
+          if (publicIp || internalIp) {
+            resolvedIps.set(domain, { publicIp, internalIp });
+            const pd = prtgDomainMap.get(domain);
+            // Persist DNS IPs for PRTG-monitored domains without running an HTTP probe.
+            if (pd?.monitored && repository.recordWebsiteProbe) {
+              await repository.recordWebsiteProbe(
+                {
+                  domain,
+                  isUp: pd.state !== "down" && pd.state !== "warning",
+                  statusCode: null,
+                  latencyMs: pd.response_ms,
+                  errorMessage: null,
+                  publicIp,
+                  internalIp,
+                },
+                checkedAt,
+              );
+            }
+          }
+        } catch {
+          // Keep domain unpointed if both DoH and System DNS fail.
+        }
+      },
+      delayMs,
+    );
+  }
+
   // Tier 2 targets ONLY: not monitored in PRTG, NOT unpointed, and has a valid RFC1918 internal_ip.
   // Never touches public_ip or Cloudflare.
   const targets: Array<{ domain: string; internalIp: string; publicIp: string | null }> = [];
   for (const domain of domainKeys) {
+    if (isLocalPlaceholderDomain(domain) || !isValidHostname(domain)) continue;
     const pd = prtgDomainMap.get(domain);
     if (pd?.monitored) continue;
     const stats = statsMap.get(domain);
-    const internalIp = stats?.internalIp ?? null;
+    const fresh = resolvedIps.get(domain);
+    const internalIp = fresh?.internalIp ?? stats?.internalIp ?? null;
+    const publicIp = fresh?.publicIp ?? stats?.publicIp ?? null;
     if (!internalIp || !isAllowedInternalProbeIp(internalIp)) continue;
-    targets.push({ domain, internalIp, publicIp: stats?.publicIp ?? null });
+    targets.push({ domain, internalIp, publicIp });
   }
   if (targets.length === 0) {
     return { checked: 0, recorded: 0 };
   }
 
   let recorded = 0;
-  const checkedAt = new Date((options?.now ?? Date.now)());
-  const concurrency = options?.concurrency ?? getConfiguredProbeConcurrency();
-  const delayMs = options?.delayMs ?? getConfiguredProbeDelayMs();
 
   await mapWithConcurrency(
     targets,

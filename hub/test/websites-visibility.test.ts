@@ -884,4 +884,112 @@ describe("Website DNS & HTTP visibility probe", () => {
     assert.equal(unpointedEntry?.uptime_source, "unpointed");
     assert.equal(unpointedEntry?.http_error, false);
   });
+
+  it("resolves cold-table non-PRTG domains via Dual-DNS and runs Origin Check for internal and public_auth", async () => {
+    const repo = new InMemoryAgentRepository();
+    await repo.recordTelemetry(
+      { nodeId: "webhost-cold-dns", certFingerprintSha256: "FF:11" },
+      {
+        schema_version: "1.0.0",
+        collected_at: new Date().toISOString(),
+        agent_version: "0.2.15",
+        os_info: {
+          hostname: "webhost-cold-dns",
+          distro: "AlmaLinux",
+          version: "9.4",
+          kernel: "5.14.0",
+          arch: "x86_64",
+          uptime_seconds: 100,
+        },
+        domains: [
+          {
+            domain: "docmm.example.test",
+            docroot: "/home/docmm.example.test/public_html",
+            web_server: "lsws",
+            runtime_version: "lsphp83",
+            vhost_config_path: "/usr/local/lsws/conf/vhosts/docmm.example.test/vhconf.conf",
+          },
+          {
+            domain: "sso-app.example.test",
+            docroot: "/home/sso-app.example.test/public_html",
+            web_server: "lsws",
+            runtime_version: "lsphp83",
+            vhost_config_path: "/usr/local/lsws/conf/vhosts/sso-app.example.test/vhconf.conf",
+          },
+          {
+            domain: "ghost.example.test",
+            docroot: "/home/ghost.example.test/public_html",
+            web_server: "lsws",
+            runtime_version: "lsphp83",
+            vhost_config_path: "/usr/local/lsws/conf/vhosts/ghost.example.test/vhconf.conf",
+          },
+        ],
+        os_packages: [],
+        webroot_deltas: [],
+        persistence: { cron_entries: [], systemd_units: [] },
+        collector_warnings: [],
+      },
+    );
+
+    const summary = await runInternalOriginProbeCycle(repo, {
+      delayMs: 0,
+      publicDnsLookup: async (domain) => {
+        if (domain === "sso-app.example.test") {
+          return { address: "104.21.10.30", family: 4 };
+        }
+        const err = new Error("ETIMEOUT") as Error & { code?: string };
+        err.code = "ETIMEOUT";
+        throw err;
+      },
+      internalDnsLookup: async (domain) => {
+        if (domain === "docmm.example.test") {
+          return { address: "10.252.253.22", family: 4 };
+        }
+        if (domain === "sso-app.example.test") {
+          return { address: "10.252.253.23", family: 4 };
+        }
+        const err = new Error("ENOTFOUND") as Error & { code?: string };
+        err.code = "ENOTFOUND";
+        throw err;
+      },
+      fetchFn: async (url) => {
+        if (url.includes("sso-app.example.test")) {
+          return { status: 403, headers: { get: () => null } };
+        }
+        return { status: 200, headers: { get: () => null } };
+      },
+    });
+    assert.equal(summary.checked, 2);
+    assert.equal(summary.recorded, 2);
+
+    const listRes = await handleListWebsites(repo, undefined, {});
+    const body = listRes.body as {
+      websites: Array<{
+        domain: string;
+        visibility: string;
+        internal_ip: string | null;
+        public_ip: string | null;
+        uptime_source: string;
+        http_error: boolean;
+      }>;
+    };
+    const docmm = body.websites.find((w) => w.domain === "docmm.example.test");
+    const ssoApp = body.websites.find((w) => w.domain === "sso-app.example.test");
+    const ghost = body.websites.find((w) => w.domain === "ghost.example.test");
+
+    assert.equal(docmm?.visibility, "internal");
+    assert.equal(docmm?.internal_ip, "10.252.253.22");
+    assert.equal(docmm?.uptime_source, "origin");
+    assert.equal(docmm?.http_error, false);
+
+    assert.equal(ssoApp?.visibility, "public_auth");
+    assert.equal(ssoApp?.public_ip, "104.21.10.30");
+    assert.equal(ssoApp?.internal_ip, "10.252.253.23");
+    assert.equal(ssoApp?.uptime_source, "origin");
+    assert.equal(ssoApp?.http_error, false);
+
+    assert.equal(ghost?.visibility, "unpointed");
+    assert.equal(ghost?.uptime_source, "unpointed");
+    assert.equal(ghost?.http_error, false);
+  });
 });
