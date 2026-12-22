@@ -176,14 +176,14 @@ describe("Website DNS & HTTP visibility probe", () => {
       dnsLookup: mockDns,
       fetchFn: mockFetch,
     });
-    assert.equal(err502.visibility, "error");
+    assert.equal(err502.visibility, "public");
     assert.equal(err502.http_status, 502);
 
     const timedOut = await probeWebsiteVisibility("timeout.example.test", true, {
       dnsLookup: mockDns,
       fetchFn: mockFetch,
     });
-    assert.equal(timedOut.visibility, "error");
+    assert.equal(timedOut.visibility, "public");
     assert.equal(timedOut.http_status, null);
     assert.match(timedOut.visibility_reason, /timed out/i);
   });
@@ -725,5 +725,55 @@ describe("Website DNS & HTTP visibility probe", () => {
 
     assert.equal(/\bawait\s+api\s*\(/.test(appJs), false, "app.js must use apiCall(), not api()");
     assert.ok(appJs.includes('viewEl.classList.remove("is-loading")'));
+  });
+
+  it("keeps Public DNS badge intact when HTTP probe is down while counting it under error", async () => {
+    const repo = new InMemoryAgentRepository();
+    await repo.recordTelemetry(
+      { nodeId: "webhost-dns", certFingerprintSha256: "DD:44" },
+      {
+        schema_version: "1.0.0",
+        collected_at: new Date().toISOString(),
+        agent_version: "0.2.15",
+        os_info: {
+          hostname: "webhost-dns",
+          distro: "AlmaLinux",
+          version: "9.4",
+          kernel: "5.14.0",
+          arch: "x86_64",
+          uptime_seconds: 100,
+        },
+        domains: [
+          {
+            domain: "down-pub.example.test",
+            docroot: "/home/down-pub.example.test/public_html",
+            web_server: "lsws",
+            runtime_version: "lsphp83",
+            vhost_config_path: "/usr/local/lsws/conf/vhosts/down-pub.example.test/vhconf.conf",
+          },
+        ],
+        os_packages: [],
+        webroot_deltas: [],
+        persistence: { cron_entries: [], systemd_units: [] },
+        collector_warnings: [],
+      },
+    );
+
+    const res = await handleListWebsites(repo, undefined, {
+      publicDnsLookup: async () => ({ address: "93.184.216.34", family: 4 }),
+      internalDnsLookup: async () => ({ address: "10.252.244.10", family: 4 }),
+      fetchFn: async () => ({ status: 520, headers: { get: () => null } }),
+    });
+    assert.equal(res.statusCode, 200);
+    const body = res.body as {
+      summary: { public: number; error: number; internal: number };
+      websites: Array<{ visibility: string; http_status: number | null; http_error: boolean }>;
+    };
+    assert.equal(body.summary.public, 1);
+    assert.equal(body.summary.error, 1);
+    assert.equal(body.summary.internal, 0);
+    assert.equal(body.websites[0]?.visibility, "public");
+    assert.equal(body.websites[0]?.http_status, 520);
+    assert.equal(body.websites[0]?.http_error, true);
   });
 });

@@ -742,8 +742,13 @@
       typeof sum.internal === "number" ? sum.internal : countOf((w) => w.visibility === "internal");
     const unpointedTotal =
       typeof sum.unpointed === "number" ? sum.unpointed : countOf((w) => w.visibility === "unpointed");
+    const isSiteError = (w) =>
+      Boolean(w.http_error) ||
+      w.is_up === false ||
+      (typeof w.http_status === "number" && w.http_status >= 500) ||
+      w.visibility === "error";
     const errorTotal =
-      typeof sum.error === "number" ? sum.error : countOf((w) => w.visibility === "error");
+      typeof sum.error === "number" ? sum.error : countOf(isSiteError);
 
     const filterBtns = [
       ["website-filter-all", "all", `All (${sum.total ?? state.websites.length})`],
@@ -809,7 +814,7 @@
       if (state.websiteFilterStatus === "unpointed" && w.visibility !== "unpointed") {
         return false;
       }
-      if (state.websiteFilterStatus === "error" && w.visibility !== "error") {
+      if (state.websiteFilterStatus === "error" && !isSiteError(w)) {
         return false;
       }
       if (state.websiteFilterWebhost && w.node_id !== state.websiteFilterWebhost) {
@@ -854,20 +859,29 @@
       }
       link.className = "mono";
       link.textContent = w.domain;
-      const vis = w.visibility || "unpointed";
+      // Keep DNS pointing badge independent from HTTP uptime errors.
+      const vis =
+        w.visibility === "public" ||
+        w.visibility === "public_auth" ||
+        w.visibility === "internal" ||
+        w.visibility === "unpointed"
+          ? w.visibility
+          : w.public_ip
+            ? "public"
+            : w.internal_ip
+              ? "internal"
+              : "unpointed";
       const visLabelMap = {
         public: "Public",
         public_auth: "Public · Auth",
         internal: "Internal",
         unpointed: "Unpointed",
-        error: "Error",
       };
       const visClassMap = {
         public: "pill vis-pill vis-public",
         public_auth: "pill vis-pill vis-public-auth",
         internal: "pill vis-pill vis-internal",
         unpointed: "pill vis-pill vis-unpointed",
-        error: "pill vis-pill vis-error",
       };
       const badge = document.createElement("span");
       badge.className = visClassMap[vis] || "pill vis-pill";
@@ -4556,7 +4570,7 @@
     }
     if (websitesData && Array.isArray(websitesData.websites)) {
       for (const w of websitesData.websites) {
-        if (w.visibility === "error") {
+        if (w.http_error || w.is_up === false || w.visibility === "error") {
           attentionItems.push({
             priority: 3,
             badge: "Site Error",

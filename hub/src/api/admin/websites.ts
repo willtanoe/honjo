@@ -54,6 +54,7 @@ export interface WebsiteInventoryEntry extends WebsiteVisibilityProbe, WebsiteUp
   readonly ssl_enabled: boolean;
   readonly cert_file: string | null;
   readonly stack: WebsiteAppStackInfo | null;
+  readonly http_error: boolean;
 }
 
 export type DnsLookupFn = (domain: string) => Promise<{ address: string; family: number }>;
@@ -717,8 +718,9 @@ export async function probeWebsiteVisibility(
   }
 
   if (!probeResult) {
+    // Keep pure DNS visibility classification independent from HTTP probe errors.
     return save({
-      visibility: "error",
+      visibility: isInternalOnly ? "internal" : "public",
       resolved_ip: resolvedIp,
       public_ip: publicIp,
       internal_ip: internalIp,
@@ -732,8 +734,9 @@ export async function probeWebsiteVisibility(
 
   const { status, redirectTo } = probeResult;
   if (status >= 500) {
+    // Keep pure DNS visibility classification independent from HTTP 5xx uptime errors.
     return save({
-      visibility: "error",
+      visibility: isInternalOnly ? "internal" : "public",
       resolved_ip: resolvedIp,
       public_ip: publicIp,
       internal_ip: internalIp,
@@ -909,14 +912,12 @@ function buildProbeFromCacheOrStats(
   const fallbackProbedAt = new Date(nowMs).toISOString();
   if (stats && (stats.publicIp || stats.internalIp)) {
     const isUp = stats.isUp;
-    const visibility: WebsiteVisibility =
-      isUp === false
-        ? "error"
-        : stats.publicIp
-          ? stats.lastStatusCode === 401 || stats.lastStatusCode === 403
-            ? "public_auth"
-            : "public"
-          : "internal";
+    // Always preserve pure DNS classification; HTTP failures are reported via uptime/http_error.
+    const visibility: WebsiteVisibility = stats.publicIp
+      ? stats.lastStatusCode === 401 || stats.lastStatusCode === 403
+        ? "public_auth"
+        : "public"
+      : "internal";
     return {
       fromCache: false,
       probe: {
@@ -1094,7 +1095,7 @@ export async function handleListWebsites(
   const assets = await repository.listAssetNodes();
   const baseEntries: Omit<
     WebsiteInventoryEntry,
-    keyof WebsiteVisibilityProbe | keyof WebsiteUptimeSummary
+    keyof WebsiteVisibilityProbe | keyof WebsiteUptimeSummary | "http_error"
   >[] = [];
   const webhostCounts = new Map<string, number>();
   const phpSet = new Set<string>();
@@ -1286,12 +1287,20 @@ export async function handleListWebsites(
   const websites: WebsiteInventoryEntry[] = baseEntries.map((entry, idx) => {
     const probe = probes[idx]!;
     const stats = statsMap.get(entry.domain.trim().toLowerCase()) ?? null;
+    const summary = mapStatsToSummary(stats);
+    const liveProbeFailed =
+      (typeof probe.http_status === "number" && probe.http_status >= 500) ||
+      (probe.http_status === null &&
+        (probe.visibility === "public" || probe.visibility === "internal") &&
+        /timed out|failed|refused|reset|error|econn|tls/i.test(probe.visibility_reason));
+    const httpError = summary.is_up === false || liveProbeFailed || probe.visibility === "error";
     return {
       ...entry,
       ...probe,
       public_ip: probe.public_ip ?? stats?.publicIp ?? null,
       internal_ip: probe.internal_ip ?? stats?.internalIp ?? null,
-      ...mapStatsToSummary(stats),
+      ...summary,
+      http_error: httpError,
     };
   });
 
@@ -1301,7 +1310,7 @@ export async function handleListWebsites(
   const publicAuthCount = websites.filter((w) => w.visibility === "public_auth").length;
   const internalCount = websites.filter((w) => w.visibility === "internal").length;
   const unpointedCount = websites.filter((w) => w.visibility === "unpointed").length;
-  const errorCount = websites.filter((w) => w.visibility === "error").length;
+  const errorCount = websites.filter((w) => w.http_error).length;
 
   const webhosts = [...webhostCounts.entries()]
     .sort((a, b) => a[0].localeCompare(b[0]))
