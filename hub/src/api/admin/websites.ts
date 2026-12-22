@@ -100,8 +100,8 @@ export interface ListWebsitesOptions {
 
 const VISIBILITY_CACHE_TTL_MS = 10 * 60 * 1000;
 const MAX_VISIBILITY_CACHE_SIZE = 10_000;
-const DEFAULT_PROBE_CONCURRENCY = 2;
-const DEFAULT_PROBE_DELAY_MS = 350;
+const DEFAULT_PROBE_CONCURRENCY = 1;
+const DEFAULT_PROBE_DELAY_MS = 10_000;
 const PROBE_TIMEOUT_MS = 8000;
 const PROBE_RETRY_DELAY_MS = 500;
 const DOH_TIMEOUT_MS = 3000;
@@ -127,9 +127,9 @@ function getConfiguredProbeConcurrency(): number {
   return DEFAULT_PROBE_CONCURRENCY;
 }
 
-function getConfiguredProbeDelayMs(): number {
-  const raw = Number.parseInt(process.env["HONJO_SITE_PROBE_DELAY_MS"] ?? "", 10);
-  if (Number.isFinite(raw) && raw >= 0 && raw <= 5000) {
+export function getConfiguredProbeDelayMs(rawEnv?: string): number {
+  const raw = Number.parseInt(rawEnv ?? process.env["HONJO_SITE_PROBE_DELAY_MS"] ?? "", 10);
+  if (Number.isFinite(raw) && raw >= 0 && raw <= 60_000) {
     return raw;
   }
   return DEFAULT_PROBE_DELAY_MS;
@@ -566,8 +566,13 @@ function pinnedHttpProbeOnce(
   pinnedIp: string,
   family: number,
   path: string = "/",
-  opts?: { readonly rejectUnauthorized?: boolean; readonly timeoutMs?: number },
+  opts?: {
+    readonly rejectUnauthorized?: boolean;
+    readonly timeoutMs?: number;
+    readonly method?: "HEAD" | "GET";
+  },
 ): Promise<{ status: number; redirectTo: string | null }> {
+  const method = opts?.method ?? "HEAD";
   return new Promise((resolvePromise, rejectPromise) => {
     const reqFn = scheme === "https" ? httpsRequest : httpRequest;
     const port = scheme === "https" ? 443 : 80;
@@ -577,7 +582,7 @@ function pinnedHttpProbeOnce(
         host: pinnedIp,
         port,
         path,
-        method: "GET",
+        method,
         family: family === 6 ? 6 : 4,
         headers: {
           Host: domain,
@@ -627,40 +632,64 @@ async function runHttpProbeOnce(
   family: number,
   fetchFn?: ProbeFetchFn,
   path: string = "/",
-  opts?: { readonly rejectUnauthorized?: boolean; readonly timeoutMs?: number },
+  opts?: {
+    readonly rejectUnauthorized?: boolean;
+    readonly timeoutMs?: number;
+    readonly method?: "HEAD" | "GET";
+  },
 ): Promise<{ status: number; redirectTo: string | null }> {
+  const method = opts?.method ?? "HEAD";
   if (!fetchFn) {
-    return pinnedHttpProbeOnce(scheme, domain, pinnedIp, family, path, opts);
+    const first = await pinnedHttpProbeOnce(scheme, domain, pinnedIp, family, path, {
+      ...opts,
+      method,
+    });
+    if (method === "HEAD" && first.status === 405) {
+      return pinnedHttpProbeOnce(scheme, domain, pinnedIp, family, path, {
+        ...opts,
+        method: "GET",
+      });
+    }
+    return first;
   }
   const url = `${scheme}://${domain}${path}`;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), opts?.timeoutMs ?? PROBE_TIMEOUT_MS);
-  let res: { status: number; headers: { get(name: string): string | null } };
-  try {
-    res = await fetchFn(url, {
-      method: "GET",
-      redirect: "manual",
-      headers: {
-        "User-Agent": PROBE_USER_AGENT,
-        Accept: PROBE_ACCEPT_HEADER,
-      },
-      signal: controller.signal,
-    });
-  } finally {
-    clearTimeout(timer);
-    controller.abort();
-  }
-  const location = res.headers.get("location");
-  const isRedirect =
-    res.status === 301 ||
-    res.status === 302 ||
-    res.status === 303 ||
-    res.status === 307 ||
-    res.status === 308;
-  return {
-    status: res.status,
-    redirectTo: isRedirect && location ? location : null,
+  const runFetch = async (
+    reqMethod: "HEAD" | "GET",
+  ): Promise<{ status: number; redirectTo: string | null }> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), opts?.timeoutMs ?? PROBE_TIMEOUT_MS);
+    let res: { status: number; headers: { get(name: string): string | null } };
+    try {
+      res = await fetchFn(url, {
+        method: reqMethod,
+        redirect: "manual",
+        headers: {
+          "User-Agent": PROBE_USER_AGENT,
+          Accept: PROBE_ACCEPT_HEADER,
+        },
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+      controller.abort();
+    }
+    const location = res.headers.get("location");
+    const isRedirect =
+      res.status === 301 ||
+      res.status === 302 ||
+      res.status === 303 ||
+      res.status === 307 ||
+      res.status === 308;
+    return {
+      status: res.status,
+      redirectTo: isRedirect && location ? location : null,
+    };
   };
+  const first = await runFetch(method);
+  if (method === "HEAD" && first.status === 405) {
+    return runFetch("GET");
+  }
+  return first;
 }
 
 function describeFetchError(err: unknown): string {

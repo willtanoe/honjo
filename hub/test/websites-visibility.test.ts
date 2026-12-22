@@ -4,6 +4,7 @@ import { dirname, resolve } from "node:path";
 import { beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+  getConfiguredProbeDelayMs,
   handleGetWebsiteProbes,
   handleListWebsites,
   isLocalPlaceholderDomain,
@@ -609,9 +610,9 @@ describe("Website DNS & HTTP visibility probe", () => {
     assert.equal(metaBlocked.http_status, null);
   });
 
-  it("uses a single lightweight GET request with browser headers", async () => {
+  it("uses HEAD by default with browser headers, falls back to GET on 405, and reads HONJO_SITE_PROBE_DELAY_MS", async () => {
     const calls: Array<{ method: string | undefined; headers: Record<string, string> | undefined }> = [];
-    const res = await probeWebsiteVisibility("single-get.example.test", true, {
+    const res = await probeWebsiteVisibility("single-head.example.test", true, {
       refresh: true,
       publicDnsLookup: async () => ({ address: "104.21.10.20", family: 4 }),
       internalDnsLookup: async () => ({ address: "104.21.10.20", family: 4 }),
@@ -624,11 +625,35 @@ describe("Website DNS & HTTP visibility probe", () => {
       },
     });
     assert.equal(calls.length, 1);
-    assert.equal(calls[0]?.method, "GET");
+    assert.equal(calls[0]?.method, "HEAD");
     assert.match(calls[0]?.headers?.["User-Agent"] ?? "", /Chrome\/131/);
     assert.equal(res.visibility, "public");
     assert.equal(res.http_status, 200);
     assert.equal(typeof res.latency_ms, "number");
+
+    const fallbackMethods: Array<string | undefined> = [];
+    const fallbackRes = await probeWebsiteVisibility("head-405.example.test", true, {
+      refresh: true,
+      publicDnsLookup: async () => ({ address: "104.21.10.21", family: 4 }),
+      internalDnsLookup: async () => ({ address: "104.21.10.21", family: 4 }),
+      fetchFn: async (_url, init) => {
+        fallbackMethods.push(init.method);
+        if (init.method === "HEAD") {
+          return { status: 405, headers: { get: () => null } };
+        }
+        return { status: 200, headers: { get: () => null } };
+      },
+    });
+    assert.deepEqual(fallbackMethods, ["HEAD", "GET"]);
+    assert.equal(fallbackRes.visibility, "public");
+    assert.equal(fallbackRes.http_status, 200);
+
+    assert.equal(getConfiguredProbeDelayMs(""), 10_000);
+    assert.equal(getConfiguredProbeDelayMs("0"), 0);
+    assert.equal(getConfiguredProbeDelayMs("15000"), 15_000);
+    assert.equal(getConfiguredProbeDelayMs("60000"), 60_000);
+    assert.equal(getConfiguredProbeDelayMs("60001"), 10_000);
+    assert.equal(getConfiguredProbeDelayMs("invalid"), 10_000);
   });
 
   it("returns 200 with full domain list when DNS cache is cold and WebsiteProbeStats fails", async () => {
