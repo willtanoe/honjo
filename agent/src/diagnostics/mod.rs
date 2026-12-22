@@ -1020,7 +1020,7 @@ fn run_tail_site_logs(
 fn run_check_node_services(fs_root: &Path) -> Result<(String, bool), (DiagnosticStatus, String)> {
     let core_units = [
         "lsws", "nginx", "apache2", "httpd", "mariadb", "mysql", "mysqld", "crond", "cron", "pdns",
-        "sshd",
+        "sshd", "snmpd",
     ];
     let mut lines = Vec::new();
     let is_live = fs_root == Path::new("/");

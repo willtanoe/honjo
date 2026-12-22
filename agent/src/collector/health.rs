@@ -530,6 +530,7 @@ pub fn is_webhost_stack_service(raw: &str) -> Option<String> {
                 | "crond"
                 | "sshd"
                 | "ssh"
+                | "snmpd"
         ) {
             return Some(String::from(canonical));
         }
@@ -550,6 +551,7 @@ pub fn is_webhost_stack_service(raw: &str) -> Option<String> {
         "crond",
         "sshd",
         "ssh",
+        "snmpd",
     ];
     if STACK_EXACT.contains(&stem) {
         return Some(String::from(stem));
@@ -1022,6 +1024,47 @@ bluetooth.service enabled enabled
 
         assert_eq!(states.get("lshttpd"), Some(&HealthServiceStateKind::Active));
         assert!(!states.contains_key("lsws"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn detects_snmpd_states_without_false_positive_when_absent() {
+        let root = temp_root("snmpd");
+        let unit_dir = root.join("usr/lib/systemd/system");
+        let wants_dir = root.join("etc/systemd/system/multi-user.target.wants");
+        fs::create_dir_all(&unit_dir).expect("unit dir");
+        fs::create_dir_all(&wants_dir).expect("wants dir");
+
+        // 1) Not installed and not running -> absent (no false-positive alert).
+        let mut collector = HealthCollector::new(vec![String::from("auto")], 300);
+        let absent = collector.collect(&root, "node-snmp", "0.2.13", 3_000);
+        assert!(!absent.service_states.iter().any(|s| s.name == "snmpd"));
+
+        // 2) Installed and enabled, not running -> inactive.
+        let unit_file = unit_dir.join("snmpd.service");
+        fs::write(&unit_file, "[Unit]\n").expect("snmpd unit");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&unit_file, wants_dir.join("snmpd.service")).expect("symlink");
+        let inactive = collector.collect(&root, "node-snmp", "0.2.13", 3_010);
+        let inactive_state = inactive
+            .service_states
+            .iter()
+            .find(|s| s.name == "snmpd")
+            .map(|s| s.state);
+        assert_eq!(inactive_state, Some(HealthServiceStateKind::Inactive));
+
+        // 3) Process running in /proc -> active.
+        let proc_dir = root.join("proc/505");
+        fs::create_dir_all(&proc_dir).expect("proc dir");
+        fs::write(proc_dir.join("comm"), "snmpd\n").expect("comm");
+        let active = collector.collect(&root, "node-snmp", "0.2.13", 3_020);
+        let active_state = active
+            .service_states
+            .iter()
+            .find(|s| s.name == "snmpd")
+            .map(|s| s.state);
+        assert_eq!(active_state, Some(HealthServiceStateKind::Active));
 
         let _ = fs::remove_dir_all(&root);
     }

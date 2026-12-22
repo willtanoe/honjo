@@ -9,6 +9,7 @@ import { duplexPair } from "node:stream";
 import { connect as tlsConnect, type ConnectionOptions } from "node:tls";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { buildServicesCsv } from "../src/engine/itop/exporter.ts";
 import {
   applyHealthHeartbeatAlerts,
   createAdminServer,
@@ -511,5 +512,45 @@ describe("Phase 8: hub heartbeat persistence, evaluator, and endpoints", () => {
       resolved.map((a) => a.alertKey),
       ["service_down:postfix"],
     );
+  });
+
+  it("tracks snmpd in heartbeat alerts and exports snmpd in iTop services.csv", async () => {
+    const repo = new InMemoryAgentRepository();
+    const thresholds = resolveHealthThresholds();
+    const t1 = new Date("2026-12-22T02:00:00Z");
+
+    const downPayload = buildHealthPayload({
+      service_states: [
+        { name: "lsws", state: "active" },
+        { name: "snmpd", state: "inactive", detail: "not running" },
+      ],
+    });
+    await repo.recordHealthHeartbeat(NODE_IDENTITY, downPayload, t1);
+    await applyHealthHeartbeatAlerts(repo, "webhost-01", downPayload, thresholds, t1);
+    const open = await repo.listHealthAlerts({ status: "open" });
+    assert.ok(open.some((a) => a.alertKey === "service_down:snmpd"));
+
+    await repo.recordTelemetry(NODE_IDENTITY, {
+      schema_version: "1.0.0",
+      collected_at: t1.toISOString(),
+      agent_version: "0.2.13",
+      os_info: {
+        hostname: "webhost-01",
+        distro: "AlmaLinux",
+        version: "9.4",
+        kernel: "5.14.0",
+        arch: "x86_64",
+        uptime_seconds: 100,
+      },
+      domains: [],
+      os_packages: [],
+      webroot_deltas: [],
+      persistence: { cron_entries: [], systemd_units: [] },
+      collector_warnings: [],
+      active_services: ["lsws", "snmpd"],
+    });
+    const assets = await repo.listAssetNodes();
+    const csv = buildServicesCsv(assets);
+    assert.match(csv, /webhost-01:snmpd,webhost-01,,snmpd,production/);
   });
 });

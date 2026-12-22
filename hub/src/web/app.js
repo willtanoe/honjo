@@ -2746,6 +2746,7 @@
         redis: "Redis",
         "redis-server": "Redis",
         memcached: "Memcached",
+        snmpd: "SNMP",
       };
       const services = Array.isArray(asset.active_services) ? asset.active_services : [];
       const coreServices = [];

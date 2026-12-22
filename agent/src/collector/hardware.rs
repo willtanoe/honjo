@@ -595,6 +595,9 @@ pub(crate) fn canonical_service_name(raw: &str) -> Option<&'static str> {
     if lower == "postgres" || lower == "postgresql" {
         return Some("postgresql");
     }
+    if lower == "snmpd" || lower == "net-snmp" {
+        return Some("snmpd");
+    }
     None
 }
 
@@ -792,6 +795,7 @@ mod tests {
         assert_eq!(canonical_service_name("apache2"), Some("apache2"));
         assert_eq!(canonical_service_name("mysqld"), Some("mysql"));
         assert_eq!(canonical_service_name("postgres"), Some("postgresql"));
+        assert_eq!(canonical_service_name("snmpd"), Some("snmpd"));
         assert_eq!(canonical_service_name("cron"), None);
     }
 
