@@ -835,8 +835,20 @@ async function mapWithConcurrency<T, R>(
   return results;
 }
 
+function toIsoSafe(value: Date | string | null | undefined): string | null {
+  if (!value) return null;
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value.toISOString();
+  }
+  if (typeof value === "string") {
+    const parsed = new Date(value);
+    return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
+  }
+  return null;
+}
+
 function mapStatsToSummary(stats?: WebsiteProbeStatsRecord | null): WebsiteUptimeSummary {
-  if (!stats || stats.totalChecks <= 0) {
+  if (!stats || !Number.isFinite(stats.totalChecks) || stats.totalChecks <= 0) {
     return {
       uptime_pct: null,
       total_checks: 0,
@@ -858,10 +870,101 @@ function mapStatsToSummary(stats?: WebsiteProbeStatsRecord | null): WebsiteUptim
     is_up: stats.isUp,
     last_status_code: stats.lastStatusCode,
     last_latency_ms: stats.lastLatencyMs,
-    last_checked_at: stats.lastCheckedAt ? stats.lastCheckedAt.toISOString() : null,
-    status_since: stats.statusSince ? stats.statusSince.toISOString() : null,
-    last_down_at: stats.lastDownAt ? stats.lastDownAt.toISOString() : null,
+    last_checked_at: toIsoSafe(stats.lastCheckedAt),
+    status_since: toIsoSafe(stats.statusSince),
+    last_down_at: toIsoSafe(stats.lastDownAt),
     last_down_reason: stats.lastDownReason,
+  };
+}
+
+let backgroundRefreshRunning = false;
+
+function scheduleBackgroundWebsiteRefresh(
+  entries: ReadonlyArray<{ readonly domain: string; readonly ssl_enabled: boolean }>,
+  options?: ListWebsitesOptions,
+): void {
+  if (backgroundRefreshRunning || entries.length === 0) {
+    return;
+  }
+  backgroundRefreshRunning = true;
+  const concurrency = options?.concurrency ?? getConfiguredProbeConcurrency();
+  const delayMs = options?.delayMs ?? getConfiguredProbeDelayMs();
+  void mapWithConcurrency(
+    entries,
+    concurrency,
+    async (entry) => {
+      try {
+        await probeWebsiteVisibility(entry.domain, entry.ssl_enabled, {
+          ...options,
+          allowInternalProbe: options?.allowInternalProbe ?? true,
+          refresh: true,
+        });
+      } catch {
+        // Never allow background DNS/HTTP probe errors to surface as unhandled rejections.
+      }
+    },
+    delayMs,
+  ).finally(() => {
+    backgroundRefreshRunning = false;
+  });
+}
+
+function buildProbeFromCacheOrStats(
+  domain: string,
+  stats: WebsiteProbeStatsRecord | null,
+  nowMs: number,
+): { readonly probe: WebsiteVisibilityProbe; readonly fromCache: boolean } {
+  const key = domain.trim().toLowerCase();
+  const cached = visibilityCache.get(key);
+  if (cached && cached.expiresAt > nowMs) {
+    return { probe: cached.value, fromCache: true };
+  }
+  const fallbackProbedAt = new Date(nowMs).toISOString();
+  if (stats && (stats.publicIp || stats.internalIp)) {
+    const isUp = stats.isUp;
+    const visibility: WebsiteVisibility =
+      isUp === false
+        ? "error"
+        : stats.publicIp
+          ? stats.lastStatusCode === 401 || stats.lastStatusCode === 403
+            ? "public_auth"
+            : "public"
+          : "internal";
+    return {
+      fromCache: false,
+      probe: {
+        visibility,
+        resolved_ip: stats.internalIp ?? stats.publicIp ?? null,
+        public_ip: stats.publicIp ?? null,
+        internal_ip: stats.internalIp ?? null,
+        http_status: stats.lastStatusCode ?? null,
+        latency_ms: stats.lastLatencyMs ?? null,
+        redirect_to: null,
+        visibility_reason:
+          isUp === false
+            ? stats.lastDownReason || "Last probe failed"
+            : stats.publicIp
+              ? stats.lastStatusCode
+                ? `HTTP ${stats.lastStatusCode}`
+                : "Public DNS (cached)"
+              : `Internal-only DNS (${stats.internalIp})`,
+        probed_at: toIsoSafe(stats.lastCheckedAt) ?? fallbackProbedAt,
+      },
+    };
+  }
+  return {
+    fromCache: false,
+    probe: {
+      visibility: "unpointed",
+      resolved_ip: null,
+      public_ip: null,
+      internal_ip: null,
+      http_status: null,
+      latency_ms: null,
+      redirect_to: null,
+      visibility_reason: "Pending DNS check",
+      probed_at: fallbackProbedAt,
+    },
   };
 }
 
@@ -1063,11 +1166,29 @@ export async function handleListWebsites(
           ? rawSsl
           : Boolean(certFile) ||
             (typeof liveReason === "string" && liveReason.toLowerCase().includes("ssl"));
-      const expandedDocroot = d.docroot
+      const rawDocroot = typeof d.docroot === "string" ? d.docroot : "";
+      const expandedDocroot = rawDocroot
         .replace(/\$VH_NAME/g, d.domain)
         .replace(/\$VH_ROOT/g, `/home/${d.domain}`)
         .replace(/\$SERVER_ROOT/g, "/usr/local/lsws");
-      const rawStack = ext.appStack ?? ext.app_stack ?? null;
+      type RawStack = {
+        readonly framework?: string;
+        readonly framework_version?: string | null;
+        readonly webserver?: string;
+        readonly php_version?: string | null;
+      };
+      let rawStack: RawStack | null = null;
+      try {
+        const candidateStack = ext.appStack ?? ext.app_stack ?? null;
+        if (typeof candidateStack === "string") {
+          const parsed = JSON.parse(candidateStack) as unknown;
+          rawStack = parsed && typeof parsed === "object" ? (parsed as RawStack) : null;
+        } else if (candidateStack && typeof candidateStack === "object") {
+          rawStack = candidateStack;
+        }
+      } catch {
+        rawStack = null;
+      }
       const fallbackWebserver =
         d.webServer === "lsws"
           ? "openlitespeed"
@@ -1114,36 +1235,67 @@ export async function handleListWebsites(
     (a, b) => a.node_id.localeCompare(b.node_id) || a.domain.localeCompare(b.domain),
   );
 
-  const concurrency = options?.concurrency ?? DEFAULT_PROBE_CONCURRENCY;
-  const fallbackProbedAt = new Date((options?.now ?? Date.now)()).toISOString();
+  const nowMs = (options?.now ?? Date.now)();
+  const concurrency = options?.concurrency ?? getConfiguredProbeConcurrency();
+  const fallbackProbedAt = new Date(nowMs).toISOString();
   const domainKeys = baseEntries.map((e) => e.domain.trim().toLowerCase());
-  const statsMap = repository.getWebsiteProbeStatsMap
-    ? await repository.getWebsiteProbeStatsMap(domainKeys)
-    : new Map<string, WebsiteProbeStatsRecord>();
-
-  const probes = await mapWithConcurrency(baseEntries, concurrency, async (entry) => {
+  let statsMap = new Map<string, WebsiteProbeStatsRecord>();
+  if (repository.getWebsiteProbeStatsMap) {
     try {
-      return await probeWebsiteVisibility(entry.domain, entry.ssl_enabled, {
-        ...options,
-        allowInternalProbe: options?.allowInternalProbe ?? true,
-      });
-    } catch (err) {
-      return {
-        visibility: "error" as const,
-        resolved_ip: null,
-        public_ip: null,
-        internal_ip: null,
-        http_status: null,
-        latency_ms: null,
-        redirect_to: null,
-        visibility_reason:
-          err instanceof Error && err.message
-            ? `Probe failed: ${err.message}`
-            : "Probe failed",
-        probed_at: fallbackProbedAt,
-      };
+      statsMap = await repository.getWebsiteProbeStatsMap(domainKeys);
+    } catch {
+      // Fail-soft when WebsiteProbeStats table is empty or not migrated yet.
+      statsMap = new Map<string, WebsiteProbeStatsRecord>();
     }
-  });
+  }
+
+  const hasCustomProbeHooks = Boolean(
+    options?.dnsLookup ||
+      options?.publicDnsLookup ||
+      options?.internalDnsLookup ||
+      options?.fetchFn,
+  );
+  const runLiveInline = Boolean(options?.refresh) || hasCustomProbeHooks;
+
+  let probes: WebsiteVisibilityProbe[];
+  if (runLiveInline) {
+    probes = await mapWithConcurrency(baseEntries, concurrency, async (entry) => {
+      try {
+        return await probeWebsiteVisibility(entry.domain, entry.ssl_enabled, {
+          ...options,
+          allowInternalProbe: options?.allowInternalProbe ?? true,
+        });
+      } catch (err) {
+        return {
+          visibility: "error" as const,
+          resolved_ip: null,
+          public_ip: null,
+          internal_ip: null,
+          http_status: null,
+          latency_ms: null,
+          redirect_to: null,
+          visibility_reason:
+            err instanceof Error && err.message
+              ? `Probe failed: ${err.message}`
+              : "Probe failed",
+          probed_at: fallbackProbedAt,
+        };
+      }
+    });
+  } else {
+    const staleEntries: Array<{ domain: string; ssl_enabled: boolean }> = [];
+    probes = baseEntries.map((entry) => {
+      const stats = statsMap.get(entry.domain.trim().toLowerCase()) ?? null;
+      const { probe, fromCache } = buildProbeFromCacheOrStats(entry.domain, stats, nowMs);
+      if (!fromCache) {
+        staleEntries.push({ domain: entry.domain, ssl_enabled: entry.ssl_enabled });
+      }
+      return probe;
+    });
+    if (staleEntries.length > 0 && process.env["NODE_ENV"] !== "test") {
+      scheduleBackgroundWebsiteRefresh(staleEntries, options);
+    }
+  }
   const websites: WebsiteInventoryEntry[] = baseEntries.map((entry, idx) => {
     const probe = probes[idx]!;
     const stats = statsMap.get(entry.domain.trim().toLowerCase()) ?? null;

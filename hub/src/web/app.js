@@ -526,7 +526,11 @@
       return;
     }
     const refresh = Boolean(opts && opts.refresh);
+    const viewEl = el("view-website");
     const refreshBtn = el("btn-website-refresh");
+    if (viewEl) {
+      viewEl.classList.add("is-loading");
+    }
     if (refreshBtn && refresh) {
       refreshBtn.disabled = true;
       refreshBtn.textContent = "Probing...";
@@ -534,16 +538,17 @@
     try {
       const endpoint = refresh ? "/api/admin/websites?refresh=1" : "/api/admin/websites";
       const data = await apiCall(endpoint);
+      const safeData = data && typeof data === "object" ? data : null;
       const rawList = Array.isArray(data)
         ? data
-        : data && typeof data === "object"
-          ? data.websites ?? data.domains ?? data.items ?? []
+        : safeData
+          ? safeData.websites ?? safeData.domains ?? safeData.items ?? []
           : [];
       state.websites = Array.isArray(rawList) ? rawList : [];
       if (!["all", "public", "internal", "unpointed", "error"].includes(state.websiteFilterStatus)) {
         state.websiteFilterStatus = "all";
       }
-      state.websiteSummary = (data && !Array.isArray(data) && data.summary) || {
+      state.websiteSummary = (safeData && !Array.isArray(data) && safeData.summary) || {
         total: state.websites.length,
         live: 0,
         inactive: 0,
@@ -553,15 +558,19 @@
         unpointed: 0,
         error: 0,
       };
-      state.websiteWebhosts = Array.isArray(data.webhosts) ? data.webhosts : [];
-      state.websitePhpRuntimes = Array.isArray(data.php_runtimes) ? data.php_runtimes : [];
+      state.websiteWebhosts = safeData && Array.isArray(safeData.webhosts) ? safeData.webhosts : [];
+      state.websitePhpRuntimes = safeData && Array.isArray(safeData.php_runtimes) ? safeData.php_runtimes : [];
       if (isViewerRole()) {
         populateWebhostOptions();
       }
       renderWebsites();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load websites");
+      renderWebsites();
     } finally {
+      if (viewEl) {
+        viewEl.classList.remove("is-loading");
+      }
       if (refreshBtn && refresh) {
         refreshBtn.disabled = false;
         refreshBtn.textContent = "Refresh";
@@ -638,7 +647,7 @@
     }
 
     try {
-      const data = await api(`/api/admin/websites/${encodeURIComponent(site.domain)}/probes`);
+      const data = await apiCall(`/api/admin/websites/${encodeURIComponent(site.domain)}/probes`);
       setField("probe-drawer-public-ip", data.public_ip || site.public_ip || "-");
       setField("probe-drawer-internal-ip", data.internal_ip || site.internal_ip || "-");
       if (typeof data.uptime_pct === "number") {
@@ -713,6 +722,7 @@
     if (!tbody) {
       return;
     }
+    try {
     const sum = state.websiteSummary || {
       total: 0,
       live: 0,
@@ -997,6 +1007,16 @@
       actTd.appendChild(diagBtn);
       tr.appendChild(actTd);
 
+      tbody.appendChild(tr);
+    }
+    } catch {
+      tbody.textContent = "";
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 6;
+      td.className = "empty-cell";
+      td.textContent = "Unable to render website list right now.";
+      tr.appendChild(td);
       tbody.appendChild(tr);
     }
   }
@@ -4406,6 +4426,7 @@
     const viewer = isViewerRole();
 
     // --- Row 1: KPI Summary Cards ---
+    try {
     kpiGrid.textContent = "";
     const addKpi = ({ label, value, metaText, pillText, pillClass, targetTab }) => {
       const card = document.createElement("button");
@@ -4496,8 +4517,12 @@
         targetTab: "website",
       });
     }
+    } catch {
+      kpiGrid.textContent = "";
+    }
 
     // --- Row 2 Left: Needs Attention (max 8 items) ---
+    try {
     const attentionItems = [];
     if (accData && !viewer && Array.isArray(accData.jobs)) {
       for (const job of accData.jobs) {
@@ -4589,8 +4614,16 @@
         attentionList.appendChild(row);
       }
     }
+    } catch {
+      attentionList.textContent = "";
+      const empty = document.createElement("div");
+      empty.className = "overview-empty";
+      empty.textContent = "Unable to render priority queue.";
+      attentionList.appendChild(empty);
+    }
 
     // --- Row 2 Right: Fleet Matrix ---
+    try {
     const fleetRows = [];
     if (health && !viewer && Array.isArray(health.webhosts)) {
       for (const wh of health.webhosts) {
@@ -4693,37 +4726,62 @@
         fleetList.appendChild(row);
       }
     }
+    } catch {
+      fleetList.textContent = "";
+      const empty = document.createElement("div");
+      empty.className = "overview-empty";
+      empty.textContent = "Unable to render fleet matrix.";
+      fleetList.appendChild(empty);
+    }
   }
 
   async function loadOverview() {
     if (!state.authenticated) {
       return;
     }
-    const viewer = isViewerRole();
-    const calls = viewer
-      ? [apiCall("/api/admin/websites")]
-      : [
-          apiCall("/api/admin/health"),
-          apiCall("/api/admin/websites"),
-          apiCall("/api/admin/acc/jobs?status=pending_acc"),
-          apiCall("/api/admin/health/alerts?status=open"),
-        ];
-    const results = await Promise.allSettled(calls);
-    const val = (res) => (res && res.status === "fulfilled" ? res.value : null);
-    if (viewer) {
-      renderOverview({
-        health: null,
-        websites: val(results[0]),
-        acc: null,
-        alerts: null,
-      });
-    } else {
-      renderOverview({
-        health: val(results[0]),
-        websites: val(results[1]),
-        acc: val(results[2]),
-        alerts: val(results[3]),
-      });
+    const viewEl = el("view-overview");
+    if (viewEl) {
+      viewEl.classList.add("is-loading");
+    }
+    try {
+      const viewer = isViewerRole();
+      const calls = viewer
+        ? [apiCall("/api/admin/websites")]
+        : [
+            apiCall("/api/admin/health"),
+            apiCall("/api/admin/websites"),
+            apiCall("/api/admin/acc/jobs?status=pending_acc"),
+            apiCall("/api/admin/health/alerts?status=open"),
+          ];
+      const results = await Promise.allSettled(calls);
+      const val = (res) => (res && res.status === "fulfilled" ? res.value : null);
+      const fallbackWebsites =
+        state.websites && state.websites.length > 0
+          ? {
+              summary: state.websiteSummary,
+              webhosts: state.websiteWebhosts,
+              websites: state.websites,
+            }
+          : null;
+      if (viewer) {
+        renderOverview({
+          health: null,
+          websites: val(results[0]) || fallbackWebsites,
+          acc: null,
+          alerts: null,
+        });
+      } else {
+        renderOverview({
+          health: val(results[0]) || state.healthData || null,
+          websites: val(results[1]) || fallbackWebsites,
+          acc: val(results[2]) || (state.jobs.length > 0 ? { jobs: state.jobs } : null),
+          alerts: val(results[3]) || null,
+        });
+      }
+    } finally {
+      if (viewEl) {
+        viewEl.classList.remove("is-loading");
+      }
     }
   }
 

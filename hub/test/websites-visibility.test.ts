@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { beforeEach, describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   handleGetWebsiteProbes,
   handleListWebsites,
@@ -643,5 +646,94 @@ describe("Website DNS & HTTP visibility probe", () => {
     assert.equal(res.visibility, "public");
     assert.equal(res.http_status, 200);
     assert.equal(typeof res.latency_ms, "number");
+  });
+
+  it("returns 200 with full domain list when DNS cache is cold and WebsiteProbeStats fails", async () => {
+    const repo = new InMemoryAgentRepository();
+    await repo.recordTelemetry(
+      { nodeId: "webhost-cold", certFingerprintSha256: "CC:33" },
+      {
+        schema_version: "1.0.0",
+        collected_at: new Date().toISOString(),
+        agent_version: "0.2.15",
+        os_info: {
+          hostname: "webhost-cold",
+          distro: "AlmaLinux",
+          version: "9.4",
+          kernel: "5.14.0",
+          arch: "x86_64",
+          uptime_seconds: 100,
+        },
+        domains: [
+          {
+            domain: "cold-a.example.test",
+            docroot: "/home/cold-a.example.test/public_html",
+            web_server: "lsws",
+            runtime_version: "lsphp83",
+            vhost_config_path: "/usr/local/lsws/conf/vhosts/cold-a.example.test/vhconf.conf",
+          },
+          {
+            domain: "cold-b.example.test",
+            docroot: "/home/cold-b.example.test/public_html",
+            web_server: "lsws",
+            runtime_version: "lsphp82",
+            vhost_config_path: "/usr/local/lsws/conf/vhosts/cold-b.example.test/vhconf.conf",
+          },
+        ],
+        os_packages: [],
+        webroot_deltas: [],
+        persistence: { cron_entries: [], systemd_units: [] },
+        collector_warnings: [],
+      },
+    );
+
+    const origStatsFn = repo.getWebsiteProbeStatsMap.bind(repo);
+    repo.getWebsiteProbeStatsMap = async () => {
+      throw new Error('relation "website_probe_stats" does not exist');
+    };
+    try {
+      const res = await handleListWebsites(repo, undefined, {});
+      assert.equal(res.statusCode, 200);
+      const body = res.body as {
+        summary: { total: number };
+        websites: Array<{ domain: string; visibility: string }>;
+      };
+      assert.equal(body.summary.total, 2);
+      assert.deepEqual(
+        body.websites.map((w) => w.domain),
+        ["cold-a.example.test", "cold-b.example.test"],
+      );
+      assert.equal(body.websites[0]?.visibility, "unpointed");
+    } finally {
+      repo.getWebsiteProbeStatsMap = origStatsFn;
+    }
+  });
+
+  it("keeps Overview and Website DOM IDs aligned and uses apiCall with finally cleanup", () => {
+    const testDir = dirname(fileURLToPath(import.meta.url));
+    const indexTs = readFileSync(resolve(testDir, "../src/web/index.ts"), "utf8");
+    const appJs = readFileSync(resolve(testDir, "../src/web/app.js"), "utf8");
+
+    for (const id of [
+      "view-overview",
+      "overview-kpi-grid",
+      "overview-attention-list",
+      "overview-attention-count",
+      "overview-fleet-list",
+      "overview-fleet-count",
+      "overview-updated-at",
+      "view-website",
+      "website-tbody",
+      "website-probe-drawer",
+      "probe-drawer-docroot",
+      "probe-drawer-public-ip",
+      "probe-drawer-internal-ip",
+    ]) {
+      assert.ok(indexTs.includes(`id="${id}"`), `index.ts missing id="${id}"`);
+      assert.ok(appJs.includes(`"${id}"`), `app.js missing selector "${id}"`);
+    }
+
+    assert.equal(/\bawait\s+api\s*\(/.test(appJs), false, "app.js must use apiCall(), not api()");
+    assert.ok(appJs.includes('viewEl.classList.remove("is-loading")'));
   });
 });
