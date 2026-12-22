@@ -5,6 +5,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PrismaClient } from "@prisma/client";
 import { createAdminServer } from "./admin-server.ts";
+import { hasAdminUserInDb } from "./api/admin/auth.ts";
 import { PrismaAgentRepository, type PrismaClientLike } from "./db/repository.ts";
 import { validatePublicUrl } from "./engine/enrollment/service.ts";
 import { DirectHttpLlmClient, type LlmProviderClient } from "./engine/llm/client.ts";
@@ -183,8 +184,8 @@ function listenServer(server: Server, port: number, host: string): Promise<void>
 
 async function main(): Promise<void> {
   requireEnv("DATABASE_URL");
-  const adminToken = requireEnv("HONJO_ADMIN_TOKEN");
-  if (adminToken.length < 16) {
+  const adminToken = process.env["HONJO_ADMIN_TOKEN"]?.trim() ?? "";
+  if (adminToken.length > 0 && adminToken.length < 16) {
     throw new Error("HONJO_ADMIN_TOKEN must be at least 16 characters");
   }
 
@@ -236,6 +237,16 @@ async function main(): Promise<void> {
   await prisma.$connect();
   const repository = new PrismaAgentRepository(prisma as unknown as PrismaClientLike);
 
+  const hasDbAdmin = await hasAdminUserInDb(repository);
+  if (!hasDbAdmin && adminToken.length < 16) {
+    throw new Error(
+      "Missing required HONJO_ADMIN_TOKEN (minimum 16 characters) because no admin user exists in the database yet.",
+    );
+  }
+  if (hasDbAdmin) {
+    console.log("DB admin user detected; env HONJO_ADMIN_TOKEN / HONJO_ADMIN_PASSWORD fallback is disabled.");
+  }
+
   const agentServer = createAgentMtlsServer({
     caCertPem,
     serverCertPem,
@@ -262,7 +273,7 @@ async function main(): Promise<void> {
   }
   const allowUnsignedReleases = false;
   const adminServer = createAdminServer({
-    adminToken,
+    ...(adminToken.length >= 16 ? { adminToken } : {}),
     ...(adminUser ? { adminUser } : {}),
     ...(adminPassword !== undefined && adminPassword.length > 0 ? { adminPassword } : {}),
     repository,

@@ -359,4 +359,62 @@ describe("Phase 8: standalone admin session auth", () => {
 
     server.close();
   });
+
+  it("disables env adminToken/adminPassword fallback once a DB admin user exists and allows tokenless startup", async () => {
+    const { hashPassword } = await import("../src/auth/password.ts");
+    const { publicKeyPem, privateKeyPem } = generateEd25519KeyPairPem();
+    const repo = new InMemoryAgentRepository();
+    const signer = new Ed25519BundleSigner(privateKeyPem, publicKeyPem);
+
+    // (a) Before any DB admin exists, Bearer env adminToken still works for bootstrap.
+    const bootstrapServer = createAdminServer({
+      adminToken: ADMIN_TOKEN,
+      adminUser: ADMIN_USER,
+      adminPassword: ADMIN_PASSWORD,
+      repository: repo,
+      signer,
+      llmClient: dummyLlm(),
+    });
+    const beforeDbAdmin = await callAdmin(bootstrapServer, "GET", "/api/admin/me", {
+      headers: { authorization: `Bearer ${ADMIN_TOKEN}` },
+    });
+    assert.equal(beforeDbAdmin.statusCode, 200);
+
+    // Register a real DB admin user with a different password.
+    await repo.createUser({
+      username: "real-admin",
+      passwordHash: hashPassword("DbAdminPassword123!"),
+      role: "admin",
+      isActive: true,
+      allAccess: true,
+      allowedNodeIds: [],
+      allowedDomains: [],
+    });
+
+    // (b) Once DB admin exists, Bearer env adminToken AND env login password MUST return 401.
+    const bearerAfter = await callAdmin(bootstrapServer, "GET", "/api/admin/me", {
+      headers: { authorization: `Bearer ${ADMIN_TOKEN}` },
+    });
+    assert.equal(bearerAfter.statusCode, 401);
+
+    const envLoginAfter = await callAdmin(bootstrapServer, "POST", "/api/admin/auth/login", {
+      headers: { origin: "http://localhost" },
+      body: { username: ADMIN_USER, password: ADMIN_PASSWORD },
+    });
+    assert.equal(envLoginAfter.statusCode, 401);
+
+    // (c) Server starts normally WITHOUT adminToken or adminPassword when DB admin exists.
+    const tokenlessServer = createAdminServer({
+      repository: repo,
+      signer,
+      llmClient: dummyLlm(),
+    });
+    const dbLogin = await callAdmin(tokenlessServer, "POST", "/api/admin/auth/login", {
+      headers: { origin: "http://localhost" },
+      body: { username: "real-admin", password: "DbAdminPassword123!" },
+    });
+    assert.equal(dbLogin.statusCode, 200);
+    bootstrapServer.close();
+    tokenlessServer.close();
+  });
 });

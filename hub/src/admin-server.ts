@@ -11,6 +11,7 @@ import {
   handleAdminLogin,
   handleAdminLogout,
   handleAdminMe,
+  hasAdminUserInDb,
 } from "./api/admin/auth.ts";
 import type { ReleasesApiOptions } from "./api/admin/releases.ts";
 import { ChatRateLimiter, routeAdminApiRequest } from "./api/admin/router.ts";
@@ -72,7 +73,8 @@ const UI_ROUTES = new Set<string>([
 const CHAT_SESSION_UI_ROUTE_REGEX = /^\/chat\/[a-zA-Z0-9_-]{1,128}$/;
 
 export interface AdminServerConfig {
-  readonly adminToken: string;
+  /** Bootstrap bearer token (optional once a DB admin user exists). */
+  readonly adminToken?: string;
   /** Username for console login; defaults to HONJO_ADMIN_USER or "admin". */
   readonly adminUser?: string;
   /** Password for console login; defaults to HONJO_ADMIN_PASSWORD or adminToken. */
@@ -179,17 +181,15 @@ function writeStaticAsset(
 // Never mounts /api/agent/* and never accepts mTLS agent certificates as admin auth.
 export function createAdminServer(config: AdminServerConfig): HttpServer {
   const repository = config.repository ?? createDefaultHubRepository();
-  if (!config.adminToken || config.adminToken.length < 16) {
+  const adminToken = config.adminToken?.trim() ?? "";
+  if (adminToken.length > 0 && adminToken.length < 16) {
     throw new Error("AdminServerConfig.adminToken must be at least 16 characters");
   }
   const adminUser = (config.adminUser ?? process.env["HONJO_ADMIN_USER"] ?? "admin").trim();
   if (adminUser.length === 0) {
     throw new Error("Admin username must not be empty");
   }
-  const adminPassword = config.adminPassword ?? process.env["HONJO_ADMIN_PASSWORD"] ?? config.adminToken;
-  if (adminPassword.length === 0) {
-    throw new Error("Admin password must not be empty");
-  }
+  const adminPassword = config.adminPassword ?? process.env["HONJO_ADMIN_PASSWORD"] ?? adminToken;
   const sessions = new AdminSessionStore();
   const loginLimiter = new AdminLoginRateLimiter();
   const enrollLimiter = new EnrollmentRateLimiter(30, 60_000);
@@ -205,11 +205,6 @@ export function createAdminServer(config: AdminServerConfig): HttpServer {
     repository,
   };
   const trustProxy = process.env["HONJO_TRUST_PROXY"] === "1";
-
-  // Seed initial admin account once outside the hot login path.
-  void ensureInitialAdminUser(authConfig).catch(() => {
-    // Retry lazily on login if startup DB isn't ready yet.
-  });
 
   return createHttpServer(async (req, res) => {
     try {
@@ -505,7 +500,11 @@ export function createAdminServer(config: AdminServerConfig): HttpServer {
       }
 
       // Backward-compatible Bearer token auth for API/CLI clients.
-      const bearerAdmin = authenticateAdminRequest(req, config.adminToken);
+      const hasDbAdmin = await hasAdminUserInDb(repository);
+      const bearerAdmin =
+        !hasDbAdmin && adminToken.length >= 16
+          ? authenticateAdminRequest(req, adminToken)
+          : null;
       let admin: VerifiedAdminIdentity | null = bearerAdmin;
       if (!admin) {
         admin = authenticateAdminSession(req, sessions);

@@ -27,8 +27,17 @@ export interface AdminAuthRequestContext {
 const DUMMY_PASSWORD_HASH = hashPassword("honjo-timing-guard-dummy-password-do-not-use");
 const bootstrapLocks = new WeakMap<HubRepository, Promise<void>>();
 
+export async function hasAdminUserInDb(repository: HubRepository): Promise<boolean> {
+  if (!repository.listUsers) {
+    return false;
+  }
+  const existingUsers = await repository.listUsers();
+  return existingUsers.some((u) => u.role === "admin");
+}
+
 export async function ensureInitialAdminUser(config: AdminAuthConfig): Promise<void> {
   if (
+    !config.adminPassword ||
     !config.repository.listUsers ||
     !config.repository.createUser ||
     !config.repository.getUserByUsername
@@ -122,10 +131,9 @@ export async function handleAdminLogin(
     config.repository.createUser &&
     config.repository.getUserByUsername
   ) {
-    await ensureInitialAdminUser(config);
     const dbUser = await config.repository.getUserByUsername(username);
-    if (dbUser && dbUser.isActive) {
-      if (verifyPassword(password, dbUser.passwordHash)) {
+    if (dbUser) {
+      if (dbUser.isActive && verifyPassword(password, dbUser.passwordHash)) {
         authenticated = true;
         matchedUserId = dbUser.id;
         matchedRole = dbUser.role;
@@ -135,12 +143,24 @@ export async function handleAdminLogin(
         if (config.repository.updateUser) {
           await config.repository.updateUser(dbUser.id, { lastLoginAt: now });
         }
+      } else {
+        verifyPassword(password, DUMMY_PASSWORD_HASH);
       }
     } else {
-      // Constant-work dummy scrypt verification prevents username/status timing enumeration.
-      verifyPassword(password, DUMMY_PASSWORD_HASH);
+      const hasDbAdmin = await hasAdminUserInDb(config.repository);
+      if (!hasDbAdmin && config.adminPassword.length > 0) {
+        authenticated = verifyAdminCredentials(
+          username,
+          password,
+          config.adminUser,
+          config.adminPassword,
+        );
+      } else {
+        // Constant-work dummy scrypt verification prevents username/status timing enumeration.
+        verifyPassword(password, DUMMY_PASSWORD_HASH);
+      }
     }
-  } else {
+  } else if (config.adminPassword.length > 0) {
     authenticated = verifyAdminCredentials(
       username,
       password,
