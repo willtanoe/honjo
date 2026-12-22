@@ -14,6 +14,7 @@ import {
 } from "../src/auth/rbac.ts";
 import { InMemoryAgentRepository } from "../src/db/repository.ts";
 import type { LlmProviderClient } from "../src/engine/llm/client.ts";
+import { computePreconditionDigestForPlan } from "../src/engine/precondition.ts";
 import { Ed25519BundleSigner } from "../src/engine/signer/ed25519.ts";
 
 function makeSigner(): Ed25519BundleSigner {
@@ -536,6 +537,217 @@ describe("Multi-User RBAC & viewer Chat sandbox", () => {
       assert.equal(sessionsRes.status, 200);
       const sessionsBody = (await sessionsRes.json()) as { sessions: { node_id: string }[] };
       assert.deepEqual(sessionsBody.sessions.map((s) => s.node_id), ["node-a"]);
+    } finally {
+      await close(server);
+    }
+  });
+
+  it("supports content role with all websites, site-tier ACC approval, 403 on host endpoints/jobs, and ops escalation", async () => {
+    const repo = new InMemoryAgentRepository();
+    const now = new Date();
+    await repo.recordTelemetry(
+      { nodeId: "webhost-c", certFingerprintSha256: "CC:33" },
+      {
+        schema_version: "1.0.0",
+        collected_at: now.toISOString(),
+        agent_version: "0.2.14",
+        os_info: {
+          hostname: "webhost-c",
+          distro: "AlmaLinux",
+          version: "9.4",
+          kernel: "5.14.0",
+          arch: "x86_64",
+          uptime_seconds: 1000,
+        },
+        domains: [
+          {
+            domain: "news.example.test",
+            docroot: "/home/news.example.test/public_html",
+            web_server: "lsws",
+            runtime_version: "lsphp83",
+            vhost_config_path: "/usr/local/lsws/conf/vhosts/news.example.test/vhconf.conf",
+          },
+          {
+            domain: "blog.example.test",
+            docroot: "/home/blog.example.test/public_html",
+            web_server: "lsws",
+            runtime_version: "lsphp82",
+            vhost_config_path: "/usr/local/lsws/conf/vhosts/blog.example.test/vhconf.conf",
+          },
+        ],
+        os_packages: [],
+        webroot_deltas: [
+          {
+            domain: "news.example.test",
+            path: "/home/news.example.test/public_html/.htaccess",
+            change_type: "modified",
+            sha256: "a".repeat(64),
+            size_bytes: 128,
+            modified_at: now.toISOString(),
+          },
+        ],
+        persistence: { cron_entries: [], systemd_units: [] },
+        collector_warnings: [],
+        service_config_digests: [{ service_name: "lsws", digest: "b".repeat(64) }],
+      },
+    );
+
+    const server = createAdminServer({
+      adminToken: "super-secret-admin-token-1234",
+      repository: repo,
+      signer: makeSigner(),
+      llmClient: mockLlm,
+    });
+    const baseUrl = await listen(server);
+    try {
+      const adminHeaders = {
+        authorization: "Bearer super-secret-admin-token-1234",
+        origin: baseUrl,
+        "content-type": "application/json",
+      };
+
+      // Create content user
+      const createContent = await fetch(`${baseUrl}/api/admin/users`, {
+        method: "POST",
+        headers: adminHeaders,
+        body: JSON.stringify({
+          username: "tim-konten",
+          password: "ContentPassword123!",
+          role: "content",
+        }),
+      });
+      assert.equal(createContent.status, 201);
+
+      const contentLogin = await login(baseUrl, "tim-konten", "ContentPassword123!");
+      assert.equal(contentLogin.status, 200);
+      assert.equal(contentLogin.body["role"], "content");
+      const contentHeaders = {
+        cookie: contentLogin.cookie,
+        origin: baseUrl,
+        "content-type": "application/json",
+      };
+
+      // (a) Content user sees ALL websites
+      const sitesRes = await fetch(`${baseUrl}/api/admin/websites`, { headers: contentHeaders });
+      assert.equal(sitesRes.status, 200);
+      const sitesBody = (await sitesRes.json()) as { websites: unknown[] };
+      assert.equal(sitesBody.websites.length, 2);
+
+      // (b) Content user gets 403 on hosting endpoints and webhost-wide chat
+      assert.equal((await fetch(`${baseUrl}/api/admin/health/nodes`, { headers: contentHeaders })).status, 403);
+      assert.equal((await fetch(`${baseUrl}/api/admin/itop/assets`, { headers: contentHeaders })).status, 403);
+      assert.equal((await fetch(`${baseUrl}/api/admin/users`, { headers: contentHeaders })).status, 403);
+      assert.equal((await fetch(`${baseUrl}/api/admin/releases/status`, { headers: contentHeaders })).status, 403);
+      assert.equal(
+        (
+          await fetch(`${baseUrl}/api/admin/chat`, {
+            method: "POST",
+            headers: contentHeaders,
+            body: JSON.stringify({ node_id: "webhost-c", message: "cek server" }),
+          })
+        ).status,
+        403,
+      );
+
+      // Create site-tier ACC job (quarantine inside docroot) and host-tier ACC job (reload_svc)
+      const snap = await repo.getLatestTelemetrySnapshot("webhost-c");
+      const snapPayload = {
+        schema_version: "1.0.0" as const,
+        collected_at: snap!.collectedAt.toISOString(),
+        agent_version: snap!.agentVersion,
+        os_info: snap!.osInfoJson,
+        domains: [],
+        os_packages: snap!.osPackagesJson,
+        webroot_deltas: snap!.webrootDeltasJson,
+        persistence: snap!.persistenceJson,
+        collector_warnings: snap!.collectorWarningsJson,
+        service_config_digests: snap!.serviceConfigDigestsJson,
+      };
+      const siteDigest = computePreconditionDigestForPlan(
+        "quarantine_file",
+        "news.example.test",
+        { target_path: "/home/news.example.test/public_html/.htaccess" },
+        snapPayload,
+      );
+      const hostDigest = computePreconditionDigestForPlan(
+        "reload_svc",
+        "news.example.test",
+        { service_name: "lsws" },
+        snapPayload,
+      );
+      assert.equal(siteDigest.ok, true);
+      assert.equal(hostDigest.ok, true);
+      const siteJob = await repo.createPendingAccJob(
+        {
+          nodeId: "webhost-c",
+          domain: "news.example.test",
+          source: "llm_triage",
+          summary: "Quarantine modified .htaccess in docroot",
+          severity: "high",
+          confidence: 0.9,
+          compatibilityVerdict: "PASSED",
+          compatibilityNotes: "Inside docroot",
+          evidence: [{ source: "webroot", path: "/home/news.example.test/public_html/.htaccess", snippet: "deny" }],
+          actionType: "quarantine_file",
+          actionParams: { target_path: "/home/news.example.test/public_html/.htaccess" },
+          preconditionDigest: siteDigest.digest,
+        },
+        new Date(now.getTime() + 600_000),
+      );
+      const hostJob = await repo.createPendingAccJob(
+        {
+          nodeId: "webhost-c",
+          domain: "news.example.test",
+          source: "llm_triage",
+          summary: "Reload lsws after vhost change",
+          severity: "high",
+          confidence: 0.9,
+          compatibilityVerdict: "RESTART_REQUIRED",
+          compatibilityNotes: "Affects all sites",
+          evidence: [{ source: "vhost", path: "/usr/local/lsws/conf/httpd_config.conf", snippet: "vhost" }],
+          actionType: "reload_svc",
+          actionParams: { service_name: "lsws" },
+          preconditionDigest: hostDigest.digest,
+        },
+        new Date(now.getTime() + 600_000),
+      );
+
+      // Inbox exposes scope_tier badges
+      const inboxRes = await fetch(`${baseUrl}/api/admin/acc/jobs`, { headers: contentHeaders });
+      assert.equal(inboxRes.status, 200);
+      const inboxBody = (await inboxRes.json()) as {
+        jobs: { id: string; scope_tier: string; required_approver_role: string }[];
+      };
+      const listedSite = inboxBody.jobs.find((j) => j.id === siteJob.job.id);
+      const listedHost = inboxBody.jobs.find((j) => j.id === hostJob.job.id);
+      assert.equal(listedSite?.scope_tier, "site");
+      assert.equal(listedSite?.required_approver_role, "content");
+      assert.equal(listedHost?.scope_tier, "host");
+      assert.equal(listedHost?.required_approver_role, "operator");
+
+      // (a) Content CAN approve site-tier job inside docroot
+      const approveSite = await fetch(`${baseUrl}/api/admin/acc/jobs/${siteJob.job.id}/approve`, {
+        method: "POST",
+        headers: contentHeaders,
+        body: JSON.stringify({ confirm: true }),
+      });
+      assert.equal(approveSite.status, 200);
+
+      // (b) Content gets 403 trying to approve host-tier job
+      const approveHostByContent = await fetch(`${baseUrl}/api/admin/acc/jobs/${hostJob.job.id}/approve`, {
+        method: "POST",
+        headers: contentHeaders,
+        body: JSON.stringify({ confirm: true }),
+      });
+      assert.equal(approveHostByContent.status, 403);
+
+      // (c) Admin CAN approve escalated host-tier job
+      const approveHostByAdmin = await fetch(`${baseUrl}/api/admin/acc/jobs/${hostJob.job.id}/approve`, {
+        method: "POST",
+        headers: adminHeaders,
+        body: JSON.stringify({ confirm: true }),
+      });
+      assert.equal(approveHostByAdmin.status, 200);
     } finally {
       await close(server);
     }

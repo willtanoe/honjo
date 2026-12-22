@@ -1,4 +1,8 @@
-import { VIEWER_ALLOWED_TOOLS } from "../../auth/rbac.ts";
+import {
+  classifyAccJobScope,
+  CONTENT_ALLOWED_TOOLS,
+  VIEWER_ALLOWED_TOOLS,
+} from "../../auth/rbac.ts";
 import { randomUUID } from "node:crypto";
 import type { DiagnosticTask } from "../../contracts/types.ts";
 import { validateDiagnosticTask } from "../../contracts/validator.ts";
@@ -218,7 +222,7 @@ export async function executeScopedChatTurn(
   options?: {
     readonly diagnosticWaitMs?: number;
     readonly pollIntervalMs?: number;
-    readonly userRole?: "admin" | "operator" | "viewer";
+    readonly userRole?: "admin" | "operator" | "content" | "viewer";
     readonly canGenerateFleetReports?: boolean;
   },
 ): Promise<ScopedChatTurnResult> {
@@ -257,6 +261,7 @@ export async function executeScopedChatTurn(
   const globalPhpRuntimes =
     asset?.latestTelemetry?.hardwareInfoJson?.php_runtimes ?? [];
   const isViewer = options?.userRole === "viewer";
+  const isContent = options?.userRole === "content";
   const sourceDomains = isViewer && hasFocusDomain
     ? (asset?.domains ?? []).filter(
         (d) => d.domain.toLowerCase() === session.domain.toLowerCase(),
@@ -363,6 +368,12 @@ export async function executeScopedChatTurn(
     if (isViewer && !VIEWER_ALLOWED_TOOLS.has(call.tool)) {
       rejectedDiagnostics.push(
         `${call.tool}: viewer role is restricted to site-home read-only tools`,
+      );
+      continue;
+    }
+    if (isContent && !CONTENT_ALLOWED_TOOLS.has(call.tool)) {
+      rejectedDiagnostics.push(
+        `${call.tool}: content role is restricted to docroot tools; escalate host/vhost checks to Ops/Admin`,
       );
       continue;
     }
@@ -530,8 +541,13 @@ export async function executeScopedChatTurn(
           : null;
 
     if (policy.allowed && digestOutcome && digestOutcome.ok) {
-      const isGlobalAction =
-        policy.actionType === "reload_svc" || policy.actionType === "patch_pkg";
+      const tier = classifyAccJobScope({
+        actionType: policy.actionType,
+        domain: planDomain,
+        actionParams: policy.normalizedParams,
+      });
+      const isGlobalAction = tier.scope_tier === "host";
+      const escalatedPrefix = isContent && isGlobalAction ? "[Escalated to Ops] " : "";
       const blastRadiusNote = isGlobalAction
         ? `Global ${policy.actionType} on webhost ${session.nodeId} affects all ${siteCount} sites (global PHP runtimes: ${globalPhpRuntimes.join(", ") || "none reported"}).`
         : planDomain
@@ -542,7 +558,7 @@ export async function executeScopedChatTurn(
           nodeId: session.nodeId,
           domain: planDomain,
           source: "llm_triage",
-          summary: llmOut.proposed_plan.rationale,
+          summary: `${escalatedPrefix}${llmOut.proposed_plan.rationale}`,
           severity: "high",
           confidence: 0.85,
           compatibilityVerdict:

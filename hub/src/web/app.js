@@ -411,6 +411,14 @@
     } else if (role === "viewer" && safeTab !== "overview" && safeTab !== "website" && safeTab !== "chat") {
       safeTab = "overview";
       redirected = true;
+    } else if (
+      role === "content" &&
+      safeTab !== "website" &&
+      safeTab !== "chat" &&
+      safeTab !== "inbox"
+    ) {
+      safeTab = "website";
+      redirected = true;
     } else if (role !== "admin" && safeTab === "users") {
       safeTab = "overview";
       redirected = true;
@@ -441,12 +449,12 @@
     if (safeTab === "overview" && state.authenticated) {
       void loadOverview();
     }
-    if (safeTab === "health" && state.authenticated && !isViewerRole()) {
+    if (safeTab === "health" && state.authenticated && !isViewerOrContent()) {
       void loadHealth();
     } else {
       stopHealthPolling();
     }
-    if (safeTab === "assets" && state.authenticated && !isViewerRole()) {
+    if (safeTab === "assets" && state.authenticated && !isViewerOrContent()) {
       void loadAssets();
       void loadDiff();
     }
@@ -456,7 +464,7 @@
     if (safeTab === "users" && state.authenticated && role === "admin") {
       void loadUsers();
     }
-    if (safeTab === "laptri" && state.authenticated && !isViewerRole()) {
+    if (safeTab === "laptri" && state.authenticated && !isViewerOrContent()) {
       renderLaptri();
       void loadReports();
     }
@@ -815,8 +823,10 @@
     const role = user && user.role ? user.role : null;
     const isAdmin = role === "admin";
     const isOperator = role === "operator";
+    const isContent = role === "content";
     const isViewer = role === "viewer";
     const canSeeOps = isAdmin || isOperator;
+    const canSeeInbox = canSeeOps || isContent;
 
     const showTab = (id, visible) => {
       const t = el(id);
@@ -826,23 +836,24 @@
     };
     showTab("tab-overview", isAdmin || isOperator || isViewer);
     showTab("tab-health", canSeeOps);
-    showTab("tab-inbox", canSeeOps);
+    showTab("tab-inbox", canSeeInbox);
     showTab("tab-laptri", canSeeOps);
     showTab("tab-assets", canSeeOps);
-    showTab("tab-website", isAdmin || isOperator || isViewer);
-    showTab("tab-chat", isAdmin || isOperator || isViewer);
+    showTab("tab-website", isAdmin || isOperator || isContent || isViewer);
+    showTab("tab-chat", isAdmin || isOperator || isContent || isViewer);
     showTab("tab-users", isAdmin);
 
     const accBadge = el("pending-acc-badge");
-    if (accBadge) accBadge.hidden = !canSeeOps;
+    if (accBadge) accBadge.hidden = !canSeeInbox;
     const addHostBtn = el("btn-health-add-webhost");
     if (addHostBtn) addHostBtn.hidden = !isAdmin;
     const updateAllBtn = el("btn-health-update-all");
     if (updateAllBtn && !isAdmin) updateAllBtn.hidden = true;
     const domainInput = el("chat-domain-input");
     if (domainInput && domainInput.options && domainInput.options[0]) {
-      domainInput.options[0].hidden = isViewer;
-      if (isViewer && domainInput.value === "" && domainInput.options.length > 1) {
+      const lockSiteOnly = isViewer || isContent;
+      domainInput.options[0].hidden = lockSiteOnly;
+      if (lockSiteOnly && domainInput.value === "" && domainInput.options.length > 1) {
         domainInput.selectedIndex = 1;
       }
     }
@@ -1414,6 +1425,14 @@
   // ---------- Chat ----------
   function isViewerRole() {
     return Boolean(state.currentUser && state.currentUser.role === "viewer");
+  }
+
+  function isContentRole() {
+    return Boolean(state.currentUser && state.currentUser.role === "content");
+  }
+
+  function isViewerOrContent() {
+    return isViewerRole() || isContentRole();
   }
 
   function populateChatDomainOptions() {
@@ -2293,10 +2312,14 @@
       const sev = document.createElement("span");
       sev.className = `pill badge-${job.severity === "critical" ? "critical" : job.severity === "high" ? "high" : "medium"}`;
       sev.textContent = (job.severity || "info").toUpperCase();
+      const tierBadge = document.createElement("span");
+      const isHostTier = job.scope_tier === "host";
+      tierBadge.className = isHostTier ? "pill badge-high" : "pill badge-safe";
+      tierBadge.textContent = isHostTier ? "Escalated to Ops" : "Site Approval";
       const status = document.createElement("span");
       status.className = "muted";
       status.textContent = formatJobStatus(job);
-      bottom.append(sev, status);
+      bottom.append(sev, tierBadge, status);
 
       btn.append(top, summary, bottom);
       btn.addEventListener("click", () => {
@@ -2399,10 +2422,14 @@
     }
 
     const canAct = job.status === "pending_acc" && job.acc_decision === "pending";
+    const blockedByEscalation = isContentRole() && job.scope_tier === "host";
     const accBtn = el("btn-open-acc");
     const rejectBtn = el("btn-reject");
-    accBtn.disabled = !canAct || ttl.expired;
-    rejectBtn.disabled = !canAct;
+    accBtn.disabled = !canAct || ttl.expired || blockedByEscalation;
+    rejectBtn.disabled = !canAct || blockedByEscalation;
+    accBtn.title = blockedByEscalation
+      ? "Host-level remediation requires operator or admin approval (Escalated to Ops)."
+      : "";
 
     const confirmModal = el("acc-confirm-guard");
     const showConfirm = canAct && !ttl.expired && state.confirmingJobId === job.id;
@@ -4047,7 +4074,7 @@
   }
 
   async function loadHealth(opts) {
-    if (!state.authenticated || isViewerRole()) {
+    if (!state.authenticated || isViewerOrContent()) {
       stopHealthPolling();
       return;
     }
@@ -4095,7 +4122,7 @@
       return;
     }
     stopHealthPolling();
-    if (!state.authenticated || isViewerRole()) {
+    if (!state.authenticated || isViewerOrContent()) {
       return;
     }
     state.healthPollIntervalMs = targetMs;
@@ -4104,7 +4131,7 @@
       liveBadge.textContent = targetMs <= 2000 ? "Updating \u00b7 2s" : "Live \u00b7 30s";
     }
     state.healthPollTimer = setInterval(() => {
-      if (!state.authenticated || document.hidden || isViewerRole()) {
+      if (!state.authenticated || document.hidden || isViewerOrContent()) {
         return;
       }
       void loadHealth({ silent: true });
@@ -4520,7 +4547,13 @@
   async function enterApp() {
     try {
       const me = await apiCall("/api/admin/me");
-      if (!me || (me.role !== "admin" && me.role !== "operator" && me.role !== "viewer")) {
+      if (
+        !me ||
+        (me.role !== "admin" &&
+          me.role !== "operator" &&
+          me.role !== "content" &&
+          me.role !== "viewer")
+      ) {
         throw new Error("Invalid user role returned by /api/admin/me");
       }
       state.currentUser = me;
@@ -4534,19 +4567,27 @@
     applyRoleUi();
     const role = state.currentUser.role;
     const route = parseHashRoute();
-    const defaultTab = "overview";
+    const defaultTab = role === "content" ? "website" : "overview";
     const targetTab =
       role === "viewer" && route.tab !== "overview" && route.tab !== "website" && route.tab !== "chat"
         ? defaultTab
-        : role !== "admin" && route.tab === "users"
-          ? defaultTab
-          : route.tab || defaultTab;
+        : role === "content" &&
+            route.tab !== "website" &&
+            route.tab !== "chat" &&
+            route.tab !== "inbox"
+          ? "website"
+          : role !== "admin" && route.tab === "users"
+            ? defaultTab
+            : route.tab || defaultTab;
 
-    if (role !== "viewer") {
+    if (role !== "viewer" && role !== "content") {
       await loadJobs();
       await loadAssets();
       await loadHealth();
       startHealthPolling();
+    } else if (role === "content") {
+      await loadWebsites();
+      await loadJobs();
     } else {
       await loadWebsites();
     }

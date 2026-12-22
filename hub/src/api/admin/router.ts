@@ -45,6 +45,7 @@ import {
   forbiddenResponse,
   getEffectiveScope,
   isAdminRole,
+  isContentOrAbove,
   isOperatorOrAdmin,
 } from "../../auth/rbac.ts";
 import {
@@ -263,7 +264,7 @@ export async function routeAdminApiRequest(
   }
 
   if (pathname === "/api/admin/acc/jobs" && method === "GET") {
-    if (!isOperatorOrAdmin(admin)) return forbiddenResponse();
+    if (!isContentOrAbove(admin)) return forbiddenResponse();
     const statusParam = url.searchParams.get("status") ?? undefined;
     const severityParam = url.searchParams.get("severity") ?? undefined;
     return handleListAccJobs(
@@ -278,7 +279,7 @@ export async function routeAdminApiRequest(
 
   const approveMatch = APPROVE_JOB_REGEX.exec(pathname);
   if (approveMatch?.[1] && method === "POST") {
-    if (!isOperatorOrAdmin(admin)) return forbiddenResponse("Viewer role cannot approve remediation jobs.");
+    if (!isContentOrAbove(admin)) return forbiddenResponse("Viewer role cannot approve remediation jobs.");
     return handleApproveAccJob(
       admin,
       approveMatch[1],
@@ -290,7 +291,7 @@ export async function routeAdminApiRequest(
 
   const rejectMatch = REJECT_JOB_REGEX.exec(pathname);
   if (rejectMatch?.[1] && method === "POST") {
-    if (!isOperatorOrAdmin(admin)) return forbiddenResponse("Viewer role cannot reject remediation jobs.");
+    if (!isContentOrAbove(admin)) return forbiddenResponse("Viewer role cannot reject remediation jobs.");
     return handleRejectAccJob(
       admin,
       rejectMatch[1],

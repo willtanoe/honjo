@@ -5,7 +5,7 @@ export interface VerifiedAdminIdentity {
   readonly adminId: string;
   readonly userId?: string;
   readonly username?: string;
-  readonly role?: "admin" | "operator" | "viewer";
+  readonly role?: "admin" | "operator" | "content" | "viewer";
   readonly allAccess?: boolean;
   readonly allowedNodeIds?: readonly string[];
   readonly allowedDomains?: readonly string[];
@@ -21,7 +21,7 @@ const MAX_LOGIN_LIMITER_ENTRIES = 10_000;
 
 export interface AdminSessionMeta {
   readonly userId?: string;
-  readonly role?: "admin" | "operator" | "viewer";
+  readonly role?: "admin" | "operator" | "content" | "viewer";
   readonly allAccess?: boolean;
   readonly allowedNodeIds?: readonly string[];
   readonly allowedDomains?: readonly string[];
@@ -387,7 +387,10 @@ export function authenticateAdminSession(
     return null;
   }
   const role =
-    session.role === "admin" || session.role === "operator" || session.role === "viewer"
+    session.role === "admin" ||
+    session.role === "operator" ||
+    session.role === "content" ||
+    session.role === "viewer"
       ? session.role
       : null;
   if (!role) {

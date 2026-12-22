@@ -1,6 +1,7 @@
 import {
   canAccessDomain,
   canAccessNode,
+  classifyAccJobScope,
   forbiddenResponse,
   getEffectiveScope,
 } from "../../auth/rbac.ts";
@@ -25,11 +26,14 @@ export interface AdminHttpResponse {
 }
 
 export function serializeAccJob(job: AccJobRecord): Record<string, unknown> {
+  const tier = classifyAccJobScope(job);
   return {
     id: job.id,
     node_id: job.nodeId,
     finding_id: job.findingId,
     domain: job.domain,
+    scope_tier: tier.scope_tier,
+    required_approver_role: tier.required_approver_role,
     summary: job.summary,
     severity: job.severity,
     compatibility_verdict: job.compatibilityVerdict,
@@ -144,6 +148,13 @@ export async function handleApproveAccJob(
   }
   if (!canAccessAccJob(admin, job)) {
     return forbiddenResponse("This remediation job is outside your access scope.");
+  }
+  const jobScope = classifyAccJobScope(job);
+  const actorScope = getEffectiveScope(admin);
+  if (actorScope.role === "content" && jobScope.scope_tier === "host") {
+    return forbiddenResponse(
+      "Host-level remediation requires operator or admin approval; escalated to Ops.",
+    );
   }
   if (job.status !== "pending_acc" || job.accDecision !== "pending") {
     return {
@@ -344,6 +355,13 @@ export async function handleRejectAccJob(
   }
   if (!canAccessAccJob(admin, job)) {
     return forbiddenResponse("This remediation job is outside your access scope.");
+  }
+  const jobScope = classifyAccJobScope(job);
+  const actorScope = getEffectiveScope(admin);
+  if (actorScope.role === "content" && jobScope.scope_tier === "host") {
+    return forbiddenResponse(
+      "Host-level remediation requires operator or admin approval; escalated to Ops.",
+    );
   }
   if (job.status !== "pending_acc" || job.accDecision !== "pending") {
     return {

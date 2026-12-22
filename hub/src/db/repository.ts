@@ -233,7 +233,7 @@ export interface UserRecord {
   readonly id: string;
   readonly username: string;
   readonly passwordHash: string;
-  readonly role: "admin" | "operator" | "viewer";
+  readonly role: "admin" | "operator" | "content" | "viewer";
   readonly isActive: boolean;
   readonly allAccess: boolean;
   readonly allowedNodeIds: readonly string[];
@@ -578,7 +578,7 @@ export interface HubRepository extends AgentRepository {
   createUser?(input: {
     readonly username: string;
     readonly passwordHash: string;
-    readonly role: "admin" | "operator" | "viewer";
+    readonly role: "admin" | "operator" | "content" | "viewer";
     readonly isActive: boolean;
     readonly allAccess: boolean;
     readonly allowedNodeIds: readonly string[];
@@ -587,7 +587,7 @@ export interface HubRepository extends AgentRepository {
   updateUser?(
     id: string,
     patch: {
-      readonly role?: "admin" | "operator" | "viewer";
+      readonly role?: "admin" | "operator" | "content" | "viewer";
       readonly isActive?: boolean;
       readonly allAccess?: boolean;
       readonly allowedNodeIds?: readonly string[];
@@ -2624,7 +2624,7 @@ export class PrismaAgentRepository implements HubRepository {
   public async createUser(input: {
     readonly username: string;
     readonly passwordHash: string;
-    readonly role: "admin" | "operator" | "viewer";
+    readonly role: "admin" | "operator" | "content" | "viewer";
     readonly isActive: boolean;
     readonly allAccess: boolean;
     readonly allowedNodeIds: readonly string[];
@@ -2656,7 +2656,7 @@ export class PrismaAgentRepository implements HubRepository {
   public async updateUser(
     id: string,
     patch: {
-      readonly role?: "admin" | "operator" | "viewer";
+      readonly role?: "admin" | "operator" | "content" | "viewer";
       readonly isActive?: boolean;
       readonly allAccess?: boolean;
       readonly allowedNodeIds?: readonly string[];
@@ -4237,7 +4237,7 @@ export class InMemoryAgentRepository implements HubRepository {
   public async createUser(input: {
     readonly username: string;
     readonly passwordHash: string;
-    readonly role: "admin" | "operator" | "viewer";
+    readonly role: "admin" | "operator" | "content" | "viewer";
     readonly isActive: boolean;
     readonly allAccess: boolean;
     readonly allowedNodeIds: readonly string[];
@@ -4264,7 +4264,7 @@ export class InMemoryAgentRepository implements HubRepository {
   public async updateUser(
     id: string,
     patch: {
-      readonly role?: "admin" | "operator" | "viewer";
+      readonly role?: "admin" | "operator" | "content" | "viewer";
       readonly isActive?: boolean;
       readonly allAccess?: boolean;
       readonly allowedNodeIds?: readonly string[];

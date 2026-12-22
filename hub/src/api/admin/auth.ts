@@ -111,7 +111,7 @@ export async function handleAdminLogin(
   }
 
   let matchedUserId: string | undefined;
-  let matchedRole: "admin" | "operator" | "viewer" = "admin";
+  let matchedRole: "admin" | "operator" | "content" | "viewer" = "admin";
   let matchedAllAccess = true;
   let matchedNodeIds: readonly string[] = [];
   let matchedDomains: readonly string[] = [];
@@ -256,7 +256,10 @@ export function handleAdminMe(
     };
   }
   const role =
-    session.role === "admin" || session.role === "operator" || session.role === "viewer"
+    session.role === "admin" ||
+    session.role === "operator" ||
+    session.role === "content" ||
+    session.role === "viewer"
       ? session.role
       : null;
   if (!role) {

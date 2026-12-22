@@ -169,7 +169,7 @@ function canAccessChatSessionScope(
   if (session.domain.length > 0) {
     return canAccessDomain(identity, session.nodeId, session.domain);
   }
-  if (scope.role === "viewer") {
+  if (scope.role === "viewer" || scope.role === "content") {
     return false;
   }
   return canAccessNode(identity, session.nodeId);
@@ -280,9 +280,9 @@ export async function handleCreateChatSession(
   const scope = getEffectiveScope(admin);
 
   if (nodeId.length > 0) {
-    if (scope.role === "viewer" && domain.length === 0) {
+    if ((scope.role === "viewer" || scope.role === "content") && domain.length === 0) {
       return forbiddenResponse(
-        "Viewer role must select a specific website; webhost-wide chat is disabled.",
+        "This role must select a specific website; webhost-wide chat is disabled.",
       );
     }
     if (domain.length > 0 && !canAccessDomain(admin, nodeId, domain)) {

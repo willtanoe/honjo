@@ -609,6 +609,7 @@ export function renderOperationalConsoleHtml(cspNonce?: string): string {
             <label class="field-label" for="user-role">Role</label>
             <select id="user-role" class="select-control">
               <option value="viewer">viewer (Website + Chat only)</option>
+              <option value="content">content (Tim Konten - Website, Chat &amp; Site ACC)</option>
               <option value="operator">operator (Ops, no Users/Updates)</option>
               <option value="admin">admin (Full access)</option>
             </select>
