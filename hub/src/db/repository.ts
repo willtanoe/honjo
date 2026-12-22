@@ -1244,8 +1244,11 @@ function mapUserRow(raw: unknown): UserRecord {
     createdAt: Date;
     updatedAt: Date;
   };
-  const role =
-    row.role === "admin" || row.role === "operator" || row.role === "viewer"
+  const role: UserRecord["role"] =
+    row.role === "admin" ||
+    row.role === "operator" ||
+    row.role === "content" ||
+    row.role === "viewer"
       ? row.role
       : "viewer";
   return {

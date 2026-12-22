@@ -12,7 +12,7 @@ import {
   isAdminRole,
   isOperatorOrAdmin,
 } from "../src/auth/rbac.ts";
-import { InMemoryAgentRepository } from "../src/db/repository.ts";
+import { InMemoryAgentRepository, PrismaAgentRepository, type PrismaClientLike } from "../src/db/repository.ts";
 import type { LlmProviderClient } from "../src/engine/llm/client.ts";
 import { computePreconditionDigestForPlan } from "../src/engine/precondition.ts";
 import { Ed25519BundleSigner } from "../src/engine/signer/ed25519.ts";
@@ -905,5 +905,67 @@ describe("Multi-User RBAC & viewer Chat sandbox", () => {
     } finally {
       await close(server);
     }
+  });
+
+  it("preserves content role in PrismaAgentRepository row mapper (createUser, updateUser, listUsers, getUserByUsername)", async () => {
+    const now = new Date();
+    const rows = new Map<string, Record<string, unknown>>();
+    const makeTx = () => ({
+      user: {
+        create: async ({ data }: { data: Record<string, unknown> }) => {
+          const row = {
+            id: "u-content-1",
+            ...data,
+            lastLoginAt: null,
+            createdAt: now,
+            updatedAt: now,
+          };
+          rows.set("u-content-1", row);
+          return row;
+        },
+        update: async ({ where, data }: { where: Record<string, unknown>; data: Record<string, unknown> }) => {
+          const existing = rows.get(String(where["id"]));
+          const updated = { ...existing, ...data, updatedAt: now };
+          rows.set(String(where["id"]), updated);
+          return updated;
+        },
+        findMany: async () => [...rows.values()],
+        findUnique: async ({ where }: { where: Record<string, unknown> }) => {
+          if (where["id"]) return rows.get(String(where["id"])) ?? null;
+          if (where["username"]) {
+            return [...rows.values()].find((r) => r["username"] === where["username"]) ?? null;
+          }
+          return null;
+        },
+        findFirst: async () => null,
+        upsert: async () => null,
+        updateMany: async () => ({ count: 0 }),
+        count: async () => rows.size,
+      },
+    });
+    const fakePrisma: PrismaClientLike = {
+      $transaction: async (fn) => fn(makeTx() as unknown as Parameters<typeof fn>[0]),
+    };
+
+    const repo = new PrismaAgentRepository(fakePrisma);
+    const created = await repo.createUser({
+      username: "tim-konten",
+      passwordHash: hashPassword("secret-1234"),
+      role: "content",
+      isActive: true,
+      allAccess: false,
+      allowedNodeIds: ["webhost-01"],
+      allowedDomains: ["site-a.example.test"],
+    });
+    assert.equal(created.role, "content");
+
+    const updated = await repo.updateUser("u-content-1", { role: "content", allAccess: true });
+    assert.equal(updated?.role, "content");
+
+    const listed = await repo.listUsers();
+    assert.equal(listed[0]?.role, "content");
+
+    const fetched = await repo.getUserByUsername("tim-konten");
+    assert.equal(fetched?.role, "content");
   });
 });
