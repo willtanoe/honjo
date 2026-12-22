@@ -866,9 +866,10 @@ describe("Website DNS & HTTP visibility probe", () => {
     });
     assert.equal(summary.checked, 1);
     assert.equal(summary.recorded, 1);
-    assert.equal(probedUrls.length, 2);
+    assert.equal(probedUrls.length, 3);
     assert.equal(probedUrls[0], "https://origin-site.example.test/");
     assert.equal(probedUrls[1], "https://origin-site.example.test/");
+    assert.equal(probedUrls[2], "https://origin-site.example.test/");
 
     const listRes = await handleListWebsites(repo, undefined, {});
     const body = listRes.body as {

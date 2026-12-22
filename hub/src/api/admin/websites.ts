@@ -544,16 +544,20 @@ function resolveSameDomainRedirect(
   }
 }
 
+const ORIGIN_PROBE_TIMEOUT_MS = 4000;
+
 function pinnedHttpProbeOnce(
   scheme: "http" | "https",
   domain: string,
   pinnedIp: string,
   family: number,
   path: string = "/",
+  opts?: { readonly rejectUnauthorized?: boolean; readonly timeoutMs?: number },
 ): Promise<{ status: number; redirectTo: string | null }> {
   return new Promise((resolvePromise, rejectPromise) => {
     const reqFn = scheme === "https" ? httpsRequest : httpRequest;
     const port = scheme === "https" ? 443 : 80;
+    const timeoutMs = opts?.timeoutMs ?? PROBE_TIMEOUT_MS;
     const req = reqFn(
       {
         host: pinnedIp,
@@ -566,8 +570,13 @@ function pinnedHttpProbeOnce(
           "User-Agent": PROBE_USER_AGENT,
           Accept: PROBE_ACCEPT_HEADER,
         },
-        ...(scheme === "https" ? { servername: domain } : {}),
-        timeout: PROBE_TIMEOUT_MS,
+        ...(scheme === "https"
+          ? {
+              servername: domain,
+              ...(opts?.rejectUnauthorized === false ? { rejectUnauthorized: false } : {}),
+            }
+          : {}),
+        timeout: timeoutMs,
       },
       (res) => {
         const status = res.statusCode ?? 0;
@@ -604,13 +613,14 @@ async function runHttpProbeOnce(
   family: number,
   fetchFn?: ProbeFetchFn,
   path: string = "/",
+  opts?: { readonly rejectUnauthorized?: boolean; readonly timeoutMs?: number },
 ): Promise<{ status: number; redirectTo: string | null }> {
   if (!fetchFn) {
-    return pinnedHttpProbeOnce(scheme, domain, pinnedIp, family, path);
+    return pinnedHttpProbeOnce(scheme, domain, pinnedIp, family, path, opts);
   }
   const url = `${scheme}://${domain}${path}`;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), opts?.timeoutMs ?? PROBE_TIMEOUT_MS);
   let res: { status: number; headers: { get(name: string): string | null } };
   try {
     res = await fetchFn(url, {
@@ -1139,6 +1149,7 @@ export async function runInternalOriginProbeCycle(
       let latencyMs: number | null = null;
       let errorMessage: string | null = null;
       try {
+        const originOpts = { rejectUnauthorized: false, timeoutMs: ORIGIN_PROBE_TIMEOUT_MS };
         let res: { status: number; redirectTo: string | null };
         try {
           res = await runHttpProbeOnce(
@@ -1148,9 +1159,10 @@ export async function runInternalOriginProbeCycle(
             4,
             options?.fetchFn,
             "/",
+            originOpts,
           );
         } catch {
-          // Fallback to HTTP only when HTTPS fails at socket/TLS level.
+          // Fallback to HTTP port 80 when internal HTTPS fails (ECONNREFUSED, ECONNRESET, ETIMEDOUT, or TLS error).
           res = await runHttpProbeOnce(
             "http",
             target.domain,
@@ -1158,12 +1170,15 @@ export async function runInternalOriginProbeCycle(
             4,
             options?.fetchFn,
             "/",
+            originOpts,
           );
         }
-        // Follow at most 1x same-domain redirect so latency reflects actual HTTPS + PHP/app origin.
-        if (res.redirectTo) {
+        // Follow at most 2x same-domain redirects against internal_ip so latency reflects actual PHP/app origin.
+        // If following a redirect fails (e.g. HTTPS redirect unreachable), keep the initial 3xx response as Up.
+        for (let hop = 0; hop < 2 && res.redirectTo; hop++) {
           const next = resolveSameDomainRedirect(target.domain, res.redirectTo);
-          if (next) {
+          if (!next) break;
+          try {
             res = await runHttpProbeOnce(
               next.scheme,
               target.domain,
@@ -1171,7 +1186,10 @@ export async function runInternalOriginProbeCycle(
               4,
               options?.fetchFn,
               next.path,
+              originOpts,
             );
+          } catch {
+            break;
           }
         }
         latencyMs = Math.max(0, Date.now() - startMs);

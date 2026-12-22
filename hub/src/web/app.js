@@ -5473,16 +5473,28 @@
       if (!data) return;
       const summary = data.summary || {};
 
+      const totalCount = Number(summary.total || 0);
+      const degradedCount = Number(summary.degraded || 0);
+      const downCount = Number(summary.down || 0);
+      let bannerStatus = "operational";
+      let bannerLabel = "All Websites Operational";
+      if (downCount > 0 && totalCount > 0 && downCount * 2 >= totalCount) {
+        bannerStatus = "outage";
+        bannerLabel = "Major Outage";
+      } else if (degradedCount > 0 || downCount > 0) {
+        bannerStatus = "degraded";
+        bannerLabel = "Partial Service Degradation";
+      }
+
       if (banner) {
         banner.classList.remove(
           "status-banner-operational",
           "status-banner-degraded",
           "status-banner-outage",
         );
-        const st = data.overall_status === "outage" ? "outage" : data.overall_status === "degraded" ? "degraded" : "operational";
-        banner.classList.add(`status-banner-${st}`);
+        banner.classList.add(`status-banner-${bannerStatus}`);
       }
-      if (bannerTitle) bannerTitle.textContent = data.overall_label || "All Websites Operational";
+      if (bannerTitle) bannerTitle.textContent = bannerLabel;
       if (bannerUpdated) bannerUpdated.textContent = formatPublicStatusDateTime(data.generated_at);
       if (countOperational) countOperational.textContent = String(summary.operational || 0);
       if (countDegraded) countDegraded.textContent = String(summary.degraded || 0);

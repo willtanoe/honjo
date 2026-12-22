@@ -261,8 +261,9 @@ describe("Public high-density /status page (websites only)", () => {
       assert.doesNotMatch(rawJson, /"cert_file"/);
 
       const data = JSON.parse(rawJson) as PublicStatusResponse;
-      assert.equal(data.overall_status, "outage");
-      assert.equal(data.overall_label, "Major Outage");
+      // 1 of 4 down (< 50%) -> Partial Service Degradation (yellow), not Major Outage.
+      assert.equal(data.overall_status, "degraded");
+      assert.equal(data.overall_label, "Partial Service Degradation");
       assert.equal(data.refresh_interval_seconds, 60);
       assert.deepEqual(data.summary, {
         total: 4,
@@ -367,7 +368,107 @@ describe("Public high-density /status page (websites only)", () => {
     const warnRes = await handleGetPublicStatus(repo);
     const warnData = warnRes.body as unknown as PublicStatusResponse;
     assert.equal(warnData.overall_status, "degraded");
-    assert.equal(warnData.overall_label, "Partial Degradation");
+    assert.equal(warnData.overall_label, "Partial Service Degradation");
+
+    await repo.recordWebsiteProbe(
+      {
+        domain: "ok.telkomuniversity.ac.id",
+        isUp: false,
+        statusCode: 502,
+        latencyMs: null,
+        errorMessage: "Origin HTTP 502",
+        publicIp: "93.184.216.10",
+        internalIp: "10.0.0.10",
+      },
+      new Date("2026-12-22T07:02:00.000Z"),
+    );
+    const outageRes = await handleGetPublicStatus(repo);
+    const outageData = outageRes.body as unknown as PublicStatusResponse;
+    // 1 of 1 down (>= 50%) -> Major Outage (red).
+    assert.equal(outageData.overall_status, "outage");
+    assert.equal(outageData.overall_label, "Major Outage");
+  });
+
+  it("falls back to HTTP when internal HTTPS fails with ECONNREFUSED and keeps 3xx as Up if redirect fails", async () => {
+    const websitesSrc = readFileSync(resolve(TEST_DIR, "../src/api/admin/websites.ts"), "utf8");
+    assert.match(websitesSrc, /rejectUnauthorized:\s*false/);
+    assert.match(websitesSrc, /ORIGIN_PROBE_TIMEOUT_MS\s*=\s*4000/);
+
+    const repo = new InMemoryAgentRepository();
+    await repo.recordTelemetry(
+      { nodeId: "webhost-c", certFingerprintSha256: "d".repeat(64) },
+      {
+        schema_version: "1.0.0",
+        agent_version: "0.2.15",
+        collected_at: "2026-12-22T06:00:00.000Z",
+        os_info: {
+          hostname: "webhost-c.internal",
+          distro: "Ubuntu",
+          version: "22.04",
+          kernel: "5.15.0",
+          arch: "x86_64",
+          uptime_seconds: 1000,
+        },
+        domains: [
+          {
+            domain: "http-only.telkomuniversity.ac.id",
+            docroot: "/home/http-only/public_html",
+            web_server: "lsws",
+            runtime_version: "lsphp82",
+            vhost_config_path: "/usr/local/lsws/conf/vhosts/http-only/vhconf.conf",
+            is_live: true,
+            php_runtime: "lsphp82",
+            ssl_enabled: false,
+          },
+        ],
+        os_packages: [],
+        webroot_deltas: [],
+        persistence: { cron_entries: [], systemd_units: [] },
+        collector_warnings: [],
+      },
+    );
+    await repo.recordWebsiteProbe(
+      {
+        domain: "http-only.telkomuniversity.ac.id",
+        isUp: true,
+        statusCode: 200,
+        latencyMs: 20,
+        errorMessage: null,
+        publicIp: "93.184.216.55",
+        internalIp: "10.252.244.55",
+      },
+      new Date("2026-12-22T07:50:00.000Z"),
+    );
+
+    const calls: string[] = [];
+    const summary = await runInternalOriginProbeCycle(repo, {
+      delayMs: 0,
+      now: () => Date.parse("2026-12-22T07:55:00.000Z"),
+      fetchFn: async (url) => {
+        calls.push(url);
+        if (url.startsWith("https://")) {
+          const err = new Error("connect ECONNREFUSED 10.252.244.55:443") as Error & { code?: string };
+          err.code = "ECONNREFUSED";
+          throw err;
+        }
+        return {
+          status: 301,
+          headers: { get: () => "https://http-only.telkomuniversity.ac.id/" },
+        };
+      },
+    });
+
+    assert.equal(summary.checked, 1);
+    assert.equal(summary.recorded, 1);
+    assert.deepEqual(calls, [
+      "https://http-only.telkomuniversity.ac.id/",
+      "http://http-only.telkomuniversity.ac.id/",
+      "https://http-only.telkomuniversity.ac.id/",
+    ]);
+
+    const statusRes = await handleGetPublicStatus(repo);
+    const data = statusRes.body as unknown as PublicStatusResponse;
+    assert.equal(data.websites[0]?.status, "operational");
   });
 
   it("runs HTTPS origin check with 1x same-domain redirect for PRTG-monitored domains while keeping PRTG status", async () => {

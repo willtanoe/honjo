@@ -247,13 +247,18 @@ export async function handleGetPublicStatus(
   const degraded = websites.filter((w) => w.status === "degraded").length;
   const down = websites.filter((w) => w.status === "down").length;
 
+  const total = websites.length;
   const overallStatus: PublicStatusResponse["overall_status"] =
-    down > 0 ? "outage" : degraded > 0 ? "degraded" : "operational";
+    down === 0 && degraded === 0
+      ? "operational"
+      : down > 0 && down * 2 >= total
+        ? "outage"
+        : "degraded";
   const overallLabel =
     overallStatus === "outage"
       ? "Major Outage"
       : overallStatus === "degraded"
-        ? "Partial Degradation"
+        ? "Partial Service Degradation"
         : "All Websites Operational";
 
   const allUptimes = websites
