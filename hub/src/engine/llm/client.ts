@@ -31,6 +31,11 @@ export interface HostedDomainContextItem {
   readonly docroot: string;
   readonly is_live: boolean | null;
   readonly php_runtime: string | null;
+  readonly app_stack?: {
+    readonly framework?: string;
+    readonly framework_version?: string | null;
+    readonly webserver?: string;
+  } | null;
 }
 
 export interface ScopedChatTurnInput {
@@ -190,7 +195,10 @@ export function formatHostedDomainsContext(
     const status =
       d.is_live === true ? "live" : d.is_live === false ? "inactive" : "unknown";
     const php = d.php_runtime ?? "host-default";
-    return `- ${d.domain} | status=${status} | php=${php} | docroot=${d.docroot}`;
+    const stackLabel = d.app_stack?.framework
+      ? `${d.app_stack.framework}${d.app_stack.framework_version ? ` ${d.app_stack.framework_version}` : ""}`
+      : "unknown";
+    return `- ${d.domain} | status=${status} | stack=${stackLabel} | php=${php} | docroot=${d.docroot}`;
   });
   return `Hosted sites inventory (${domains.length} total, showing up to 50):\n${lines.join("\n")}`;
 }

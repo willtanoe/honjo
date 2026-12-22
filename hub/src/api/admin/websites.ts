@@ -18,6 +18,13 @@ export interface WebsiteVisibilityProbe {
   readonly probed_at: string;
 }
 
+export interface WebsiteAppStackInfo {
+  readonly framework: string;
+  readonly framework_version: string | null;
+  readonly webserver: string;
+  readonly php_version: string | null;
+}
+
 export interface WebsiteInventoryEntry extends WebsiteVisibilityProbe {
   readonly node_id: string;
   readonly agent_version: string | null;
@@ -30,6 +37,7 @@ export interface WebsiteInventoryEntry extends WebsiteVisibilityProbe {
   readonly web_server: string;
   readonly ssl_enabled: boolean;
   readonly cert_file: string | null;
+  readonly stack: WebsiteAppStackInfo | null;
 }
 
 export type DnsLookupFn = (domain: string) => Promise<{ address: string; family: number }>;
@@ -580,6 +588,18 @@ export async function handleListWebsites(
         ssl_enabled?: boolean | null;
         certFile?: string | null;
         cert_file?: string | null;
+        appStack?: {
+          readonly framework?: string;
+          readonly framework_version?: string | null;
+          readonly webserver?: string;
+          readonly php_version?: string | null;
+        } | null;
+        app_stack?: {
+          readonly framework?: string;
+          readonly framework_version?: string | null;
+          readonly webserver?: string;
+          readonly php_version?: string | null;
+        } | null;
       };
       const phpRuntime = ext.phpRuntime ?? ext.php_runtime ?? d.runtimeVersion ?? null;
       if (phpRuntime) {
@@ -598,6 +618,29 @@ export async function handleListWebsites(
         .replace(/\$VH_NAME/g, d.domain)
         .replace(/\$VH_ROOT/g, `/home/${d.domain}`)
         .replace(/\$SERVER_ROOT/g, "/usr/local/lsws");
+      const rawStack = ext.appStack ?? ext.app_stack ?? null;
+      const fallbackWebserver =
+        d.webServer === "lsws"
+          ? "openlitespeed"
+          : d.webServer === "apache2"
+            ? "apache"
+            : d.webServer || "unknown";
+      const stack: WebsiteAppStackInfo = rawStack && typeof rawStack.framework === "string"
+        ? {
+            framework: rawStack.framework,
+            framework_version:
+              typeof rawStack.framework_version === "string" ? rawStack.framework_version : null,
+            webserver:
+              typeof rawStack.webserver === "string" ? rawStack.webserver : fallbackWebserver,
+            php_version:
+              typeof rawStack.php_version === "string" ? rawStack.php_version : null,
+          }
+        : {
+            framework: "unknown",
+            framework_version: null,
+            webserver: fallbackWebserver,
+            php_version: null,
+          };
       baseEntries.push({
         node_id: nodeId,
         agent_version: agentVersion,
@@ -610,6 +653,7 @@ export async function handleListWebsites(
         web_server: d.webServer,
         ssl_enabled: sslEnabled,
         cert_file: certFile,
+        stack,
       });
     }
     if (visibleCount > 0) {

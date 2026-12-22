@@ -325,6 +325,7 @@ mod tests {
             php_source: None,
             ssl_enabled: None,
             cert_file: None,
+            app_stack: None,
         }
     }
 

@@ -313,6 +313,41 @@
         "cert_file": {
           "type": ["string", "null"],
           "maxLength": 4096
+        },
+        "app_stack": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["framework", "webserver"],
+          "properties": {
+            "framework": {
+              "type": "string",
+              "enum": [
+                "wordpress",
+                "laravel",
+                "codeigniter",
+                "moodle",
+                "joomla",
+                "drupal",
+                "nextjs",
+                "nodejs",
+                "php",
+                "static",
+                "unknown"
+              ]
+            },
+            "framework_version": {
+              "type": ["string", "null"],
+              "maxLength": 64
+            },
+            "webserver": {
+              "type": "string",
+              "enum": ["openlitespeed", "litespeed", "nginx", "apache", "unknown"]
+            },
+            "php_version": {
+              "type": ["string", "null"],
+              "maxLength": 32
+            }
+          }
         }
       }
     },

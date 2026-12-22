@@ -266,12 +266,18 @@ export async function executeScopedChatTurn(
     const ext = d as unknown as {
       isLive?: boolean | null;
       phpRuntime?: string | null;
+      appStack?: {
+        framework?: string;
+        framework_version?: string | null;
+        webserver?: string;
+      } | null;
     };
     return {
       domain: d.domain,
       docroot: d.docroot,
       is_live: typeof ext.isLive === "boolean" ? ext.isLive : null,
       php_runtime: ext.phpRuntime ?? d.runtimeVersion ?? null,
+      app_stack: ext.appStack ?? null,
     };
   });
 

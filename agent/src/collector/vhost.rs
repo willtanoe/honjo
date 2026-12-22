@@ -6,7 +6,9 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use crate::contracts::{CollectorSource, CollectorWarning, DomainInventoryItem, WebServerKind};
+use crate::contracts::{
+    CollectorSource, CollectorWarning, DomainAppStack, DomainInventoryItem, WebServerKind,
+};
 
 const MAX_VHOST_FILE_BYTES: u64 = 256 * 1024;
 const MAX_VHOST_FILES_PER_DIR: usize = 2_000;
@@ -359,6 +361,12 @@ fn discover_lsws_from_httpd_config(
             } else {
                 live_reason
             };
+            let app_stack = detect_docroot_app_stack(
+                root,
+                &resolved_docroot,
+                WebServerKind::Lsws,
+                php_runtime.as_deref(),
+            );
             out.push(DomainInventoryItem {
                 domain,
                 docroot: resolved_docroot.clone(),
@@ -371,6 +379,7 @@ fn discover_lsws_from_httpd_config(
                 php_source: php_source.clone(),
                 ssl_enabled: Some(ssl_enabled),
                 cert_file: cert_file.clone(),
+                app_stack: Some(app_stack),
             });
         }
     }
@@ -1073,6 +1082,12 @@ fn build_items(
             php_source: None,
             ssl_enabled: None,
             cert_file: None,
+            app_stack: Some(DomainAppStack {
+                framework: String::from("unknown"),
+                framework_version: None,
+                webserver: String::from(webserver_label(web_server)),
+                php_version: normalize_php_version_label(runtime_version.as_deref()),
+            }),
         });
     }
     Ok(out)
@@ -1138,6 +1153,307 @@ fn normalize_php_digits(raw: &str) -> Option<String> {
         return Some(format!("{major}.{minor}"));
     }
     None
+}
+
+const MAX_STACK_MARKER_BYTES: u64 = 128 * 1024;
+
+fn webserver_label(kind: WebServerKind) -> &'static str {
+    match kind {
+        WebServerKind::Lsws => "openlitespeed",
+        WebServerKind::Nginx => "nginx",
+        WebServerKind::Apache2 => "apache",
+        WebServerKind::Unknown => "unknown",
+    }
+}
+
+fn normalize_php_version_label(runtime: Option<&str>) -> Option<String> {
+    let raw = runtime?.trim().to_ascii_lowercase();
+    if let Some(rest) = raw.strip_prefix("lsphp") {
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if digits.len() == 2 {
+            let mut chars = digits.chars();
+            let major = chars.next()?;
+            let minor = chars.next()?;
+            return Some(format!("{major}.{minor}"));
+        }
+    }
+    if let Some(pos) = raw.find(|c: char| c.is_ascii_digit()) {
+        let tail = &raw[pos..];
+        let mut parts = tail.split('.');
+        if let (Some(maj), Some(min)) = (parts.next(), parts.next()) {
+            let maj_d: String = maj.chars().take_while(|c| c.is_ascii_digit()).collect();
+            let min_d: String = min.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if !maj_d.is_empty() && !min_d.is_empty() {
+                return Some(format!("{maj_d}.{min_d}"));
+            }
+        }
+    }
+    None
+}
+
+fn read_bounded_marker(canon_docroot: &Path, rel: &str) -> Option<String> {
+    let candidate = canon_docroot.join(rel);
+    let canon = fs::canonicalize(&candidate).ok()?;
+    if !canon.starts_with(canon_docroot) {
+        return None;
+    }
+    let meta = fs::metadata(&canon).ok()?;
+    if !meta.is_file() || meta.len() > MAX_STACK_MARKER_BYTES {
+        return None;
+    }
+    let file = File::open(&canon).ok()?;
+    let mut buf = Vec::new();
+    file.take(MAX_STACK_MARKER_BYTES + 1)
+        .read_to_end(&mut buf)
+        .ok()?;
+    if buf.len() as u64 > MAX_STACK_MARKER_BYTES {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+fn marker_exists_in_docroot(canon_docroot: &Path, rel: &str) -> bool {
+    let candidate = canon_docroot.join(rel);
+    fs::canonicalize(&candidate)
+        .map(|canon| canon.starts_with(canon_docroot))
+        .unwrap_or(false)
+}
+
+fn extract_php_single_var_version(content: &str, var_name: &str) -> Option<String> {
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with(var_name) {
+            continue;
+        }
+        let Some((_, rhs)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let cleaned = rhs
+            .trim()
+            .trim_end_matches(';')
+            .trim()
+            .trim_matches(|c| c == '\'' || c == '"');
+        if !cleaned.is_empty() && cleaned.len() <= 32 {
+            return Some(cleaned.to_string());
+        }
+    }
+    None
+}
+
+fn extract_json_dep_version(content: &str, pkg_name: &str) -> Option<String> {
+    let parsed: serde_json::Value = serde_json::from_str(content).ok()?;
+    for section in ["require", "dependencies", "devDependencies", "require-dev"] {
+        if let Some(ver) = parsed
+            .get(section)
+            .and_then(|obj| obj.get(pkg_name))
+            .and_then(|v| v.as_str())
+        {
+            let trimmed = ver
+                .trim()
+                .trim_start_matches(['^', '~', 'v', 'V', '>', '<', '='])
+                .trim();
+            if !trimmed.is_empty() && trimmed.len() <= 32 {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    // composer.lock packages array
+    if let Some(pkgs) = parsed.get("packages").and_then(|v| v.as_array()) {
+        for pkg in pkgs {
+            if pkg.get("name").and_then(|v| v.as_str()) == Some(pkg_name) {
+                if let Some(ver) = pkg.get("version").and_then(|v| v.as_str()) {
+                    let trimmed = ver.trim().trim_start_matches(['v', 'V']).trim();
+                    if !trimmed.is_empty() && trimmed.len() <= 32 {
+                        return Some(trimmed.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Pure filesystem fingerprinting for a website docroot (zero subprocesses, bounded reads).
+pub fn detect_docroot_app_stack(
+    root: &Path,
+    docroot: &str,
+    web_server: WebServerKind,
+    php_runtime: Option<&str>,
+) -> DomainAppStack {
+    let webserver = String::from(webserver_label(web_server));
+    let php_version = normalize_php_version_label(php_runtime);
+    let fallback = |fw: &str| DomainAppStack {
+        framework: String::from(fw),
+        framework_version: None,
+        webserver: webserver.clone(),
+        php_version: php_version.clone(),
+    };
+
+    let rel_docroot = docroot.trim_start_matches('/');
+    let docroot_path = root.join(rel_docroot);
+    let Ok(canon_docroot) = fs::canonicalize(&docroot_path) else {
+        return fallback("unknown");
+    };
+    if !canon_docroot.is_dir() {
+        return fallback("unknown");
+    }
+
+    // Check docroot itself and Laravel's parent (when docroot is .../public).
+    let parent_canon = if canon_docroot
+        .file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case("public"))
+    {
+        canon_docroot.parent().map(Path::to_path_buf)
+    } else {
+        None
+    };
+
+    // 1. WordPress
+    if let Some(wp_ver_text) = read_bounded_marker(&canon_docroot, "wp-includes/version.php") {
+        let ver = extract_php_single_var_version(&wp_ver_text, "$wp_version");
+        return DomainAppStack {
+            framework: String::from("wordpress"),
+            framework_version: ver,
+            webserver,
+            php_version,
+        };
+    }
+    if marker_exists_in_docroot(&canon_docroot, "wp-config.php")
+        || marker_exists_in_docroot(&canon_docroot, "wp-login.php")
+    {
+        return fallback("wordpress");
+    }
+
+    // 2. Laravel (docroot or parent when docroot ends in /public)
+    for base in [Some(canon_docroot.as_path()), parent_canon.as_deref()]
+        .into_iter()
+        .flatten()
+    {
+        let has_artisan = marker_exists_in_docroot(base, "artisan");
+        let composer_json = read_bounded_marker(base, "composer.json");
+        let is_laravel = has_artisan
+            || composer_json
+                .as_deref()
+                .is_some_and(|c| c.contains("laravel/framework"));
+        if is_laravel {
+            let ver = read_bounded_marker(base, "composer.lock")
+                .and_then(|lock| extract_json_dep_version(&lock, "laravel/framework"))
+                .or_else(|| {
+                    composer_json
+                        .as_deref()
+                        .and_then(|cj| extract_json_dep_version(cj, "laravel/framework"))
+                });
+            return DomainAppStack {
+                framework: String::from("laravel"),
+                framework_version: ver,
+                webserver,
+                php_version,
+            };
+        }
+    }
+
+    // 3. Moodle
+    if let Some(moodle_ver) = read_bounded_marker(&canon_docroot, "version.php") {
+        if moodle_ver.contains("MOODLE_INTERNAL")
+            || marker_exists_in_docroot(&canon_docroot, "lib/moodlelib.php")
+        {
+            let ver = extract_php_single_var_version(&moodle_ver, "$release")
+                .map(|s| s.split_whitespace().next().unwrap_or(&s).to_string());
+            return DomainAppStack {
+                framework: String::from("moodle"),
+                framework_version: ver,
+                webserver,
+                php_version,
+            };
+        }
+    }
+
+    // 4. CodeIgniter (CI4 or CI3)
+    if (marker_exists_in_docroot(&canon_docroot, "spark")
+        && marker_exists_in_docroot(&canon_docroot, "app/Config/App.php"))
+        || marker_exists_in_docroot(&canon_docroot, "system/core/CodeIgniter.php")
+    {
+        let ver =
+            read_bounded_marker(&canon_docroot, "system/core/CodeIgniter.php").and_then(|ci| {
+                ci.lines()
+                    .find(|l| l.contains("CI_VERSION"))
+                    .and_then(|l| l.split(',').nth(1))
+                    .map(|v| {
+                        v.trim()
+                            .trim_end_matches(");")
+                            .trim_matches(|c| c == '\'' || c == '"' || c == ' ')
+                            .to_string()
+                    })
+                    .filter(|v| !v.is_empty() && v.len() <= 32)
+            });
+        return DomainAppStack {
+            framework: String::from("codeigniter"),
+            framework_version: ver,
+            webserver,
+            php_version,
+        };
+    }
+
+    // 5. Joomla
+    if marker_exists_in_docroot(&canon_docroot, "administrator/components/com_content")
+        || (marker_exists_in_docroot(&canon_docroot, "configuration.php")
+            && marker_exists_in_docroot(&canon_docroot, "libraries/src/Version.php"))
+    {
+        return fallback("joomla");
+    }
+
+    // 6. Drupal
+    if marker_exists_in_docroot(&canon_docroot, "core/lib/Drupal.php")
+        || (marker_exists_in_docroot(&canon_docroot, "sites/default/settings.php")
+            && marker_exists_in_docroot(&canon_docroot, "misc/drupal.js"))
+    {
+        return fallback("drupal");
+    }
+
+    // 7. Next.js / Node.js
+    let pkg_json = read_bounded_marker(&canon_docroot, "package.json");
+    if marker_exists_in_docroot(&canon_docroot, "next.config.js")
+        || marker_exists_in_docroot(&canon_docroot, "next.config.mjs")
+        || marker_exists_in_docroot(&canon_docroot, "next.config.ts")
+        || pkg_json.as_deref().is_some_and(|p| p.contains("\"next\""))
+    {
+        let ver = pkg_json
+            .as_deref()
+            .and_then(|p| extract_json_dep_version(p, "next"));
+        return DomainAppStack {
+            framework: String::from("nextjs"),
+            framework_version: ver,
+            webserver,
+            php_version,
+        };
+    }
+    if pkg_json.is_some() {
+        return fallback("nodejs");
+    }
+
+    // 8. Custom PHP
+    if marker_exists_in_docroot(&canon_docroot, "index.php") {
+        return fallback("php");
+    }
+    if let Ok(entries) = fs::read_dir(&canon_docroot) {
+        let has_php = entries.take(64).flatten().any(|e| {
+            e.path()
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("php"))
+        });
+        if has_php {
+            return fallback("php");
+        }
+    }
+
+    // 9. Static HTML
+    if marker_exists_in_docroot(&canon_docroot, "index.html")
+        || marker_exists_in_docroot(&canon_docroot, "index.htm")
+    {
+        return fallback("static");
+    }
+
+    fallback("unknown")
 }
 
 #[cfg(test)]
@@ -1501,5 +1817,78 @@ vhssl {
             d.cert_file.as_deref(),
             Some("/etc/letsencrypt/live/site-c.example.test/fullchain.pem")
         );
+    }
+
+    #[test]
+    fn fingerprints_wordpress_laravel_static_and_empty_docroots() {
+        let root = make_temp_root("app-stack");
+
+        // WordPress 6.7.1
+        let wp_dir = root.join("home/wp.example.test/public_html/wp-includes");
+        fs::create_dir_all(&wp_dir).expect("wp dir");
+        fs::write(
+            wp_dir.join("version.php"),
+            "<?php\n$wp_version = '6.7.1';\n",
+        )
+        .expect("wp version");
+        let wp = detect_docroot_app_stack(
+            &root,
+            "/home/wp.example.test/public_html",
+            WebServerKind::Lsws,
+            Some("lsphp83"),
+        );
+        assert_eq!(wp.framework, "wordpress");
+        assert_eq!(wp.framework_version.as_deref(), Some("6.7.1"));
+        assert_eq!(wp.webserver, "openlitespeed");
+        assert_eq!(wp.php_version.as_deref(), Some("8.3"));
+
+        // Laravel 11.x (docroot at /public)
+        let lv_root = root.join("home/laravel.example.test");
+        fs::create_dir_all(lv_root.join("public")).expect("lv public");
+        fs::write(lv_root.join("artisan"), "#!/usr/bin/env php\n").expect("artisan");
+        fs::write(
+            lv_root.join("composer.json"),
+            r#"{"require":{"laravel/framework":"^11.9"}}"#,
+        )
+        .expect("composer");
+        let lv = detect_docroot_app_stack(
+            &root,
+            "/home/laravel.example.test/public",
+            WebServerKind::Nginx,
+            Some("php8.2"),
+        );
+        assert_eq!(lv.framework, "laravel");
+        assert_eq!(lv.framework_version.as_deref(), Some("11.9"));
+        assert_eq!(lv.webserver, "nginx");
+        assert_eq!(lv.php_version.as_deref(), Some("8.2"));
+
+        // Static HTML
+        let st_dir = root.join("home/static.example.test/public_html");
+        fs::create_dir_all(&st_dir).expect("static dir");
+        fs::write(st_dir.join("index.html"), "<!doctype html><h1>ok</h1>").expect("index.html");
+        let st = detect_docroot_app_stack(
+            &root,
+            "/home/static.example.test/public_html",
+            WebServerKind::Apache2,
+            None,
+        );
+        assert_eq!(st.framework, "static");
+        assert_eq!(st.framework_version, None);
+        assert_eq!(st.webserver, "apache");
+        assert_eq!(st.php_version, None);
+
+        // Empty directory -> unknown
+        let em_dir = root.join("home/empty.example.test/public_html");
+        fs::create_dir_all(&em_dir).expect("empty dir");
+        let em = detect_docroot_app_stack(
+            &root,
+            "/home/empty.example.test/public_html",
+            WebServerKind::Unknown,
+            None,
+        );
+        assert_eq!(em.framework, "unknown");
+        assert_eq!(em.framework_version, None);
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

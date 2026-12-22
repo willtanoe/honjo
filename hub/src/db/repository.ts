@@ -57,6 +57,7 @@ export interface DomainInventoryRecord {
   readonly phpSource?: string | null;
   readonly sslEnabled?: boolean | null;
   readonly certFile?: string | null;
+  readonly appStack?: Record<string, unknown> | null;
   readonly updatedAt: Date;
 }
 
@@ -1394,6 +1395,7 @@ function mapDomainRow(raw: unknown): DomainInventoryRecord {
     readonly phpSource?: string | null;
     readonly sslEnabled?: boolean | null;
     readonly certFile?: string | null;
+    readonly appStackJson?: Record<string, unknown> | null;
   };
   return {
     id: row.id,
@@ -1409,6 +1411,7 @@ function mapDomainRow(raw: unknown): DomainInventoryRecord {
     phpSource: row.phpSource ?? null,
     sslEnabled: row.sslEnabled ?? null,
     certFile: row.certFile ?? null,
+    appStack: row.appStackJson ?? null,
     updatedAt: row.updatedAt,
   };
 }
@@ -1639,6 +1642,7 @@ export class PrismaAgentRepository implements HubRepository {
             phpSource: dom.php_source ?? null,
             sslEnabled: dom.ssl_enabled ?? null,
             certFile: dom.cert_file ?? null,
+            appStackJson: dom.app_stack ? (dom.app_stack as unknown as Record<string, unknown>) : null,
           },
           update: {
             docroot: dom.docroot,
@@ -1651,6 +1655,7 @@ export class PrismaAgentRepository implements HubRepository {
             phpSource: dom.php_source ?? null,
             sslEnabled: dom.ssl_enabled ?? null,
             certFile: dom.cert_file ?? null,
+            appStackJson: dom.app_stack ? (dom.app_stack as unknown as Record<string, unknown>) : null,
           },
         });
       }
@@ -4783,6 +4788,7 @@ export class InMemoryAgentRepository implements HubRepository {
         phpSource: dom.php_source ?? null,
         sslEnabled: dom.ssl_enabled ?? null,
         certFile: dom.cert_file ?? null,
+        appStack: dom.app_stack ? (dom.app_stack as unknown as Record<string, unknown>) : null,
         updatedAt: now,
       });
     }

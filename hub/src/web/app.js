@@ -724,6 +724,44 @@
       }
       badge.style.marginLeft = "8px";
       siteTd.append(link, badge);
+      const stack = w.stack && typeof w.stack === "object" ? w.stack : null;
+      if (stack && stack.framework && stack.framework !== "unknown") {
+        const fwLabels = {
+          wordpress: "WordPress",
+          laravel: "Laravel",
+          codeigniter: "CodeIgniter",
+          moodle: "Moodle",
+          joomla: "Joomla",
+          drupal: "Drupal",
+          nextjs: "Next.js",
+          nodejs: "Node.js",
+          php: "PHP",
+          static: "Static HTML",
+        };
+        const wsLabels = {
+          openlitespeed: "OLS",
+          litespeed: "LSWS",
+          nginx: "Nginx",
+          apache: "Apache",
+        };
+        const stackRow = document.createElement("div");
+        stackRow.className = "website-stack-row";
+        const fwBadge = document.createElement("span");
+        fwBadge.className = "pill website-stack-badge mono";
+        const fwName = fwLabels[stack.framework] || stack.framework;
+        fwBadge.textContent = stack.framework_version
+          ? `${fwName} ${stack.framework_version}`
+          : fwName;
+        stackRow.appendChild(fwBadge);
+        const wsLabel = wsLabels[stack.webserver];
+        if (wsLabel) {
+          const wsBadge = document.createElement("span");
+          wsBadge.className = "pill website-ws-badge mono";
+          wsBadge.textContent = wsLabel;
+          stackRow.appendChild(wsBadge);
+        }
+        siteTd.appendChild(stackRow);
+      }
       if (w.is_live === false && w.live_reason) {
         const sub = document.createElement("div");
         sub.className = "view-sub";

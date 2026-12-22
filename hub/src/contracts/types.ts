@@ -65,6 +65,33 @@ export interface OsInfo {
 
 export type WebServerKind = "nginx" | "apache2" | "lsws" | "unknown";
 
+export type AppFrameworkKind =
+  | "wordpress"
+  | "laravel"
+  | "codeigniter"
+  | "moodle"
+  | "joomla"
+  | "drupal"
+  | "nextjs"
+  | "nodejs"
+  | "php"
+  | "static"
+  | "unknown";
+
+export type AppWebserverKind =
+  | "openlitespeed"
+  | "litespeed"
+  | "nginx"
+  | "apache"
+  | "unknown";
+
+export interface DomainAppStack {
+  readonly framework: AppFrameworkKind;
+  readonly framework_version?: string | null;
+  readonly webserver: AppWebserverKind;
+  readonly php_version?: string | null;
+}
+
 export interface DomainInventoryItem {
   readonly domain: string;
   readonly docroot: string;
@@ -77,6 +104,7 @@ export interface DomainInventoryItem {
   readonly php_source?: string | null;
   readonly ssl_enabled?: boolean | null;
   readonly cert_file?: string | null;
+  readonly app_stack?: DomainAppStack | null;
 }
 
 export type PackageManagerKind = "dpkg" | "apk" | "rpm";

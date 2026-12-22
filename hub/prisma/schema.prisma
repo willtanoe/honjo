@@ -102,6 +102,7 @@ model DomainInventory {
   phpSource       String?  @map("php_source")
   sslEnabled      Boolean? @map("ssl_enabled")
   certFile        String?  @map("cert_file")
+  appStackJson    Json?    @map("app_stack_json")
   discoveredAt    DateTime @default(now()) @map("discovered_at")
   updatedAt       DateTime @updatedAt @map("updated_at")
 
